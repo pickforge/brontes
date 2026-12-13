@@ -554,9 +554,7 @@ function openNestedContainers(rest, containers, inPara, startCol = 0) {
 
 function canLazyContinue(state, matched, rest, col) {
   if (state.containerParaLines.length === 0) return false;
-  if (state.containers[matched]?.kind === "list" && listMarkerIndent(rest, col) !== null) {
-    return false;
-  }
+  if (listMarkerIndent(rest, col) !== null) return false;
   if (canInterruptParagraph(expandLeadingIndent(rest, col))) return false;
   for (let i = matched; i < state.containers.length; i += 1) {
     if (state.containers[i].kind === "list" && state.containers[i].sawBlank) return false;
@@ -599,13 +597,12 @@ function updateContainerLeaf(inner, wasInPara, allowSetext, state, col = 0) {
         state.containerParaLines = [];
         return;
       }
-      state.containerParaLines = [];
-    } else if (!canInterruptParagraph(expanded)) {
+    }
+    if (!canInterruptParagraph(expanded)) {
       state.containerParaLines.push(inner);
       return;
-    } else {
-      state.containerParaLines = [];
     }
+    state.containerParaLines = [];
   }
   const fence = parseOpeningFence(expanded);
   if (fence !== null) {
@@ -653,10 +650,14 @@ function stepContainerLine(line, state) {
 function stepOpenHtmlBlock(line, state) {
   const closes = state.htmlBlock.close(line);
   if (!state.htmlBlock.isComment) {
+    markSectionCodeBlock(state);
     pushBodyLine(state, line);
   } else if (closes) {
     const after = stripClosedInlineComments(line.slice(line.indexOf("-->") + 3));
-    if (after.trim().length > 0) pushBodyLine(state, after);
+    if (after.trim().length > 0) {
+      markSectionCodeBlock(state);
+      pushBodyLine(state, after);
+    }
   }
   if (closes) state.htmlBlock = null;
 }
@@ -667,10 +668,14 @@ function tryOpenHtmlBlock(line, state) {
   flushParagraph(state);
   if (!html.closesOnSameLine) state.htmlBlock = html;
   if (!html.isComment) {
+    markSectionCodeBlock(state);
     pushBodyLine(state, line);
   } else if (html.closesOnSameLine) {
     const visible = stripClosedInlineComments(line);
-    if (visible.trim().length > 0) pushBodyLine(state, visible);
+    if (visible.trim().length > 0) {
+      markSectionCodeBlock(state);
+      pushBodyLine(state, visible);
+    }
   }
   return true;
 }
@@ -700,10 +705,7 @@ function tryConsumeSetext(line, state) {
   if (state.paraLines.length === 0) return false;
   if (!SETEXT_UNDERLINE_RE.test(line)) return false;
   const remaining = stripLeadingLinkRefDefs(state.paraLines.join("\n"));
-  if (remaining.trim().length === 0) {
-    state.paraLines = [];
-    return false;
-  }
+  if (remaining.trim().length === 0) return false;
   if (/^[ ]{0,3}-+[ \t]*$/.test(line)) {
     const text = normalizeClause(stripClosedInlineComments(remaining));
     state.paraLines = [];
