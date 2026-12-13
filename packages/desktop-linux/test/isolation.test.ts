@@ -32,8 +32,12 @@ function resolveBunBinary(): string {
   const probe = spawnSync("bun", ["-e", "process.stdout.write(process.execPath)"], {
     encoding: "utf8",
     timeout: 5_000,
+    killSignal: "SIGKILL",
   });
-  const resolved = probe.status === 0 ? probe.stdout.trim() : "";
+  const resolved =
+    probe.error === undefined && probe.status === 0 && probe.signal === null
+      ? probe.stdout.trim()
+      : "";
   if (resolved !== "") return resolved;
   const detail = probe.error
     ? String(probe.error)
