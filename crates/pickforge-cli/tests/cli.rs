@@ -881,6 +881,10 @@ fn monorepo_and_hybrid_projects_require_explicit_pack_while_flutter_android_subd
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the fake node binary cannot print a version on Windows"
+)]
 fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
     let temp = TempDir::new().unwrap();
     let app = temp.path().join("next16-app");
