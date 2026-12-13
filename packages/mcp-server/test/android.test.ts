@@ -1116,6 +1116,7 @@ process.exit(0);
     const modeFile = path.join(tapDirs.root, "display-mode");
     const countFile = path.join(tapDirs.root, "probe-count");
     const capturedMarker = path.join(tapDirs.root, "slow-captured");
+    const flippedMarker = path.join(tapDirs.root, "flip-tapped");
     fs.writeFileSync(modeFile, "landscape-override");
     fs.writeFileSync(countFile, "0");
 
@@ -1135,7 +1136,7 @@ process.exit(0);
         '    elif [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then',
         "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=200x100' '  DisplayRotation' '    mRotation=1' '    mCurrentRotation=ROTATION_90'",
         '    elif [ "$MODE" = "flip-180" ]; then',
-        '      if [ "$N" -le 2 ]; then ROT=ROTATION_0; else ROT=ROTATION_180; fi',
+        `      if [ -f '${flippedMarker}' ]; then ROT=ROTATION_180; else ROT=ROTATION_0; fi`,
         "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=100x200' \"    mCurrentRotation=$ROT\"",
         '    elif [ "$MODE" = "ambiguous" ]; then',
         "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=100x200' '    mCurrentRotation=ROTATION_0' '  Display: mDisplayId=1' '    cur=100x200' '    mCurrentRotation=ROTATION_0'",
@@ -1147,7 +1148,7 @@ process.exit(0);
         '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ] || [ "$MODE" = "slow-capture" ]; then',
         "      printf '%s\\n' '  Display Devices: size=1' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:0\", 1080 x 2400, type INTERNAL}' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' '    mBaseDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId \"local:0\"}' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 200 x 100, rotation 1, type INTERNAL, uniqueId \"local:0\"}'",
         '    elif [ "$MODE" = "flip-180" ]; then',
-        '      if [ "$N" -le 2 ]; then ROTI=0; else ROTI=2; fi',
+        `      if [ -f '${flippedMarker}' ]; then ROTI=2; else ROTI=0; fi`,
         "      printf '%s\\n' '  Display Devices: size=1' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:0\", 1080 x 2400, type INTERNAL}' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' \"    mOverrideDisplayInfo=DisplayInfo{\\\"Built-in\\\", displayId 0, real 100 x 200, rotation $ROTI, type INTERNAL, uniqueId \\\"local:0\\\"}\"",
         '    elif [ "$MODE" = "ambiguous" ]; then',
         "      printf '%s\\n' '  Display Devices: size=2' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:0\", 1080 x 2400, type INTERNAL}' '    DisplayDeviceInfo{\"HDMI\": uniqueId=\"ext:1\", 100 x 200, type EXTERNAL}' '  Logical Displays: size=2' '  Display 0:' '    mDisplayId=0' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 100 x 200, rotation 0, type INTERNAL, uniqueId \"local:0\"}' '  Display 1:' '    mDisplayId=1' '    mBaseDisplayInfo=DisplayInfo{\"HDMI\", displayId 1, real 100 x 200, rotation 0, type EXTERNAL, uniqueId \"ext:1\"}'",
@@ -1161,7 +1162,8 @@ process.exit(0);
         "      echo 'Physical size: 100x200'",
         '    fi ;;',
         '  *"input tap"*)',
-        '    if [ "$MODE" = "tap-fail" ]; then echo "tap rejected" >&2; exit 1; fi ;;',
+        '    if [ "$MODE" = "tap-fail" ]; then echo "tap rejected" >&2; exit 1; fi',
+        `    if [ "$MODE" = "flip-180" ]; then touch '${flippedMarker}'; fi ;;`,
         '  *"screencap -p"*)',
         '    if [ "$MODE" = "capture-fail" ]; then exit 1; fi',
         `    if [ "$MODE" = "slow-capture" ]; then touch '${capturedMarker}'; cat '${pngLarge}'; exit 0; fi`,
@@ -1196,7 +1198,7 @@ process.exit(0);
         y: 50,
       });
 
-      // 2. Rotation changes 0 -> 180 mid-tap (same 100x200 dims): tap succeeds, stays unmarked.
+      // 2. Rotation changes 0 -> 180 at the tap (same 100x200 dims): tap succeeds, stays unmarked.
       fs.writeFileSync(modeFile, "flip-180");
       fs.writeFileSync(countFile, "0");
       const flipTap = parseToolJson(
