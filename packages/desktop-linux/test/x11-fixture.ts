@@ -31,7 +31,7 @@ export class FakeXServer {
   notify = true;
   collapseGroups = false;
   private readonly server: net.Server;
-  private readonly waiting: { client: Client; request: Buffer }[] = [];
+  private readonly waiting: { client: Client; request: Buffer; sequence: number }[] = [];
 
   constructor(readonly socketPath: string) {
     for (let cp = 32; cp <= 126; cp++) this.rows.set(cp, [cp]);
@@ -90,7 +90,7 @@ export class FakeXServer {
         this.respond(client, -1, this.setupReply());
       } else {
         client.sequence++;
-        this.dispatch(client, packet);
+        this.dispatch(client, packet, client.sequence);
       }
     }
   }
@@ -109,9 +109,9 @@ export class FakeXServer {
     return reply;
   }
 
-  private dispatch(client: Client, packet: Buffer): void {
+  private dispatch(client: Client, packet: Buffer, sequence: number): void {
     if (this.grab && this.grab !== client.socket) {
-      this.waiting.push({ client, request: packet });
+      this.waiting.push({ client, request: packet, sequence });
       return;
     }
     const opcode = packet[0]!;
@@ -120,7 +120,7 @@ export class FakeXServer {
     if (opcode === 37) { this.release(); return; }
     if (opcode === 100) { this.change(packet); return; }
     const reply = this.makeReply(opcode, packet);
-    reply.writeUInt16LE(client.sequence, 2);
+    reply.writeUInt16LE(sequence, 2);
     this.respond(client, opcode, reply);
   }
 
@@ -129,7 +129,7 @@ export class FakeXServer {
     const count = this.waiting.length;
     for (let i = 0; i < count; i++) {
       const item = this.waiting.shift()!;
-      if (!item.client.socket.destroyed) this.dispatch(item.client, item.request);
+      if (!item.client.socket.destroyed) this.dispatch(item.client, item.request, item.sequence);
     }
   }
 

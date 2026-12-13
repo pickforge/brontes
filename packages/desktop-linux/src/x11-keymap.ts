@@ -133,23 +133,23 @@ function sameReply(a: Buffer, b: Buffer): boolean {
 }
 
 /** Returns `previous` itself only when every reply is byte-identical to it,
- * so a plan made from `previous` also holds for this read.
+ * so a plan made from `previous` also holds for this read. Pipelines all three
+ * independent keymap reads into one round trip and skips parsing on match.
  */
 export async function readKeymap(wire: X11Wire, opcode: number, min: number, max: number, previous?: KeymapRead): Promise<KeymapRead> {
-  const modifierReply = await wire.reply(request(119));
-  const { modifiers, modifierMask } = parseModifiers(modifierReply);
-  if ([...modifiers.keys()].some((code) => code < min || code > max)) throw typingFailure();
   const core = request(101, 8);
   core[4] = min;
   core[5] = max - min + 1;
-  const coreReply = await wire.reply(core);
-  const rows = parseCoreMap(coreReply, max - min + 1);
   const xkb = request(opcode, 28, 8);
   xkb.writeUInt16LE(0x100, 4); // XkbUseCoreKbd
   xkb.writeUInt16LE(3, 6); // All key types and symbols, no unrelated components.
-  const replies: KeymapRead["replies"] = [modifierReply, coreReply, await wire.reply(xkb)];
+  const [modifierReply, coreReply, xkbReply] = await wire.replies([request(119), core, xkb]);
+  const replies: KeymapRead["replies"] = [modifierReply!, coreReply!, xkbReply!];
   if (previous && previous.keyboard.min === min && previous.keyboard.max === max
     && replies.every((reply, i) => sameReply(reply, previous.replies[i]))) return previous;
+  const { modifiers, modifierMask } = parseModifiers(replies[0]);
+  if ([...modifiers.keys()].some((code) => code < min || code > max)) throw typingFailure();
+  const rows = parseCoreMap(replies[1], max - min + 1);
   return { keyboard: { min, max, rows, modifiers, modifierMask, ...parseXkbMap(replies[2], min, max, () => wire.check()) }, replies };
 }
 
