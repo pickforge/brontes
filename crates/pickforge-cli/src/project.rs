@@ -1429,7 +1429,8 @@ fn find_brace_group(pattern: &str) -> Result<Option<BraceGroup<'_>>, ()> {
             if alts.len() >= 2 {
                 return Ok(Some((i, end, alts)));
             }
-            if pattern[i + 1..end].contains("..") {
+            let inner = &pattern[i + 1..end];
+            if inner.contains("..") || inner.contains('{') {
                 return Err(());
             }
             i = end + 1;
@@ -1517,6 +1518,9 @@ fn yaml_glob_segment_matches(pattern: &str, text: &str) -> Result<bool, ()> {
     let p: Vec<char> = pattern.chars().collect();
     validate_glob_segment_chars(&p)?;
     let t: Vec<char> = text.chars().collect();
+    if t.first() == Some(&'.') && p.first() != Some(&'.') {
+        return Ok(false);
+    }
     let (mut pi, mut ti) = (0usize, 0usize);
     let mut star_pi: Option<usize> = None;
     let mut star_ti = 0usize;
@@ -1560,7 +1564,7 @@ fn match_workspace_parts(pat: &[&str], rel: &[&str]) -> Result<bool, ()> {
             if match_workspace_parts(&pat[1..], rel)? {
                 return Ok(true);
             }
-            if rel.is_empty() {
+            if rel.is_empty() || rel[0].starts_with('.') {
                 return Ok(false);
             }
             match_workspace_parts(pat, &rel[1..])
@@ -1606,17 +1610,28 @@ fn workspace_pattern_matches_rel(pattern: &str, rel_parts: &[&str]) -> Result<bo
     Ok(matched)
 }
 
+fn split_workspace_pattern(raw: &str) -> Result<(bool, &str), ()> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("!(") {
+        return Err(());
+    }
+    Ok(match trimmed.strip_prefix('!') {
+        Some(neg) => (true, neg),
+        None => (false, trimmed),
+    })
+}
+
 fn pnpm_patterns_include(patterns: &[String], rel_parts: &[&str]) -> Result<bool, ()> {
     let mut excluded = false;
     let mut included = false;
     for raw in patterns {
-        let trimmed = raw.trim();
-        if let Some(neg) = trimmed.strip_prefix('!') {
-            if workspace_pattern_matches_rel(neg, rel_parts)? {
+        let (is_neg, pattern) = split_workspace_pattern(raw)?;
+        if workspace_pattern_matches_rel(pattern, rel_parts)? {
+            if is_neg {
                 excluded = true;
+            } else {
+                included = true;
             }
-        } else if workspace_pattern_matches_rel(trimmed, rel_parts)? {
-            included = true;
         }
     }
     Ok(included && !excluded)
@@ -1639,13 +1654,9 @@ fn workspace_patterns_include(
     }
     let mut matched = false;
     for raw in patterns {
-        let trimmed = raw.trim();
-        if let Some(neg) = trimmed.strip_prefix('!') {
-            if workspace_pattern_matches_rel(neg, &rel_parts)? {
-                matched = false;
-            }
-        } else if workspace_pattern_matches_rel(trimmed, &rel_parts)? {
-            matched = true;
+        let (is_neg, pattern) = split_workspace_pattern(raw)?;
+        if workspace_pattern_matches_rel(pattern, &rel_parts)? {
+            matched = !is_neg;
         }
     }
     Ok(matched)
@@ -1777,19 +1788,15 @@ fn is_pnpm_active_manager(
 
 fn read_package_json_override_next_specs(
     root: &serde_json::Map<String, serde_json::Value>,
-    skip_pnpm_overrides: bool,
+    skip_legacy_pnpm_overrides: bool,
 ) -> Option<Vec<String>> {
     let mut specs = Vec::new();
-    let is_explicit_pnpm = declared_package_manager(root) == Some("pnpm");
-    if !(skip_pnpm_overrides && is_explicit_pnpm) {
-        if let Some(overrides) = root.get("overrides") {
+    for section in ["overrides", "resolutions"] {
+        if let Some(overrides) = root.get(section) {
             collect_json_override_next_specs(overrides, &mut specs, 0)?;
         }
     }
-    if !skip_pnpm_overrides {
-        if let Some(resolutions) = root.get("resolutions") {
-            collect_json_override_next_specs(resolutions, &mut specs, 0)?;
-        }
+    if !skip_legacy_pnpm_overrides {
         if let Some(pnpm_overrides) = root
             .get("pnpm")
             .and_then(|pnpm| pnpm.as_object())
@@ -1932,7 +1939,17 @@ fn check_pnpm_workspace_file(dir: &Path, rel: &Path, is_root: bool) -> PnpmWorks
 }
 
 fn check_workspace_ancestor(dir: &Path, rel: &Path, depth: usize) -> WorkspaceAncestorCheck {
-    let pnpm_status = check_pnpm_workspace_file(dir, rel, depth == 0);
+    let has_pnpm_file = std::fs::symlink_metadata(dir.join("pnpm-workspace.yaml")).is_ok();
+    let pkg_root = read_ancestor_package_json_root(dir);
+    let pnpm_active = match &pkg_root {
+        Ok(Some(root)) => is_pnpm_active_manager(dir, root, has_pnpm_file),
+        _ => has_pnpm_file,
+    };
+    let pnpm_status = if pnpm_active {
+        check_pnpm_workspace_file(dir, rel, depth == 0)
+    } else {
+        PnpmWorkspaceStatus::Missing
+    };
     match pnpm_status {
         PnpmWorkspaceStatus::InvalidOrUncertain
         | PnpmWorkspaceStatus::PresentOwned {
@@ -1974,13 +1991,19 @@ pub fn detect_nextjs(project_dir: &Path) -> bool {
     let Some(text) = read_bounded_utf8_file(&pkg_path, PACKAGE_JSON_MAX_BYTES) else {
         return false;
     };
-    let skip_root_pnpm_overrides = matches!(
-        check_pnpm_workspace_file(project_dir, Path::new(""), true),
-        PnpmWorkspaceStatus::PresentOwned {
-            allows_nextjs_16_plus: true,
-            has_yaml_overrides: true,
-        }
-    );
+    let has_pnpm_file = std::fs::symlink_metadata(project_dir.join("pnpm-workspace.yaml")).is_ok();
+    let root_pnpm_active = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .is_some_and(|root| is_pnpm_active_manager(project_dir, &root, has_pnpm_file));
+    let skip_root_pnpm_overrides = root_pnpm_active
+        && matches!(
+            check_pnpm_workspace_file(project_dir, Path::new(""), true),
+            PnpmWorkspaceStatus::PresentOwned {
+                allows_nextjs_16_plus: true,
+                has_yaml_overrides: true,
+            }
+        );
     let Some(specs) = read_package_json_next_specs(&text, skip_root_pnpm_overrides) else {
         return false;
     };
@@ -2252,13 +2275,54 @@ mod nextjs_override_tests {
         .unwrap();
         assert!(!detect_nextjs(&app));
 
-        // Unsupported extglob syntax also fails closed.
+        // Unsupported extglob syntax (including leading `!(...)`) and nested singleton braces fail closed.
         std::fs::write(
             root.path().join("pnpm-workspace.yaml"),
             "packages:\n  - 'apps/@(web|admin)'\noverrides:\n  next: '15.5.0'\n",
         )
         .unwrap();
         assert!(!detect_nextjs(&app));
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - '!(legacy)/*'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/{x{web,admin}}'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // Wildcard exclusions must not match dot-directories unless explicitly dotted.
+        let dot_app = root.path().join("apps/.web");
+        std::fs::create_dir_all(&dot_app).unwrap();
+        std::fs::write(
+            dot_app.join("package.json"),
+            r#"{"name":"dot-web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/.web'\n  - '!apps/*'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&dot_app));
+
+        let dot_nested = root.path().join("apps/.cache/web");
+        std::fs::create_dir_all(&dot_nested).unwrap();
+        std::fs::write(
+            dot_nested.join("package.json"),
+            r#"{"name":"dot-nested","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/.cache/web'\n  - '!apps/**/web'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&dot_nested));
     }
 
     #[test]
@@ -2336,6 +2400,20 @@ mod nextjs_override_tests {
         std::fs::write(
             root.path().join("pnpm-workspace.yaml"),
             "packages:\n  - 'apps/*'\noverrides: {}\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+        assert!(!detect_nextjs(root.path()));
+
+        // Declared Yarn workspace must honor Yarn resolutions even with a stale pnpm-workspace.yaml.
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"ws","packageManager":"yarn@4.9.2","workspaces":["apps/*"],"dependencies":{"next":"16.5.1"},"resolutions":{"next":"15.5.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\noverrides:\n  react: '19.0.0'\n",
         )
         .unwrap();
         assert!(!detect_nextjs(&app));
