@@ -644,13 +644,22 @@ pub(super) fn render_rule_results(out: &mut String, rules: &[RuleResult]) {
             let links: Vec<String> = rule
                 .evidence
                 .iter()
-                .map(|link| match &link.path {
-                    Some(path) => format!(
-                        "[{}]({})",
-                        normalize_markdown(&link.label),
-                        normalize_markdown(path),
-                    ),
-                    None => format!("{} (unavailable)", normalize_markdown(&link.label)),
+                .map(|link| {
+                    let slot = format!(
+                        "{} #{}",
+                        normalize_markdown(&link.phase),
+                        link.artifact_index
+                    );
+                    match &link.path {
+                        Some(path) => format!(
+                            "[{}]({}) ({slot})",
+                            normalize_markdown(&link.label),
+                            normalize_markdown(path),
+                        ),
+                        None => {
+                            format!("{} ({slot}, unavailable)", normalize_markdown(&link.label))
+                        }
+                    }
                 })
                 .collect();
             out.push_str(&links.join(", "));

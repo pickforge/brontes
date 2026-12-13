@@ -1178,4 +1178,7 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
     assert_eq!(link["artifactIndex"], 1);
     assert_eq!(link["status"], "unavailable");
     assert_eq!(link["label"], "Tree token=[REDACTED]");
+    let unavail_report = std::fs::read_to_string(&unavail_rec.report_path).unwrap();
+    assert!(unavail_report.contains(r"[before #1] Tree token=\[REDACTED\]"));
+    assert!(unavail_report.contains(r"Tree token=\[REDACTED\] (before #1, unavailable)"));
 }

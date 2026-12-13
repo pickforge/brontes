@@ -2151,6 +2151,7 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
     );
     render_observations(&mut out, &doc.before.observations);
     render_capture(&mut out, &doc.before.capture);
+    let show_slots = !doc.rule_results.is_empty();
     for step in doc.steps {
         out.push_str("\n## Step: ");
         out.push_str(&normalize_markdown(&step.label));
@@ -2160,7 +2161,14 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
         render_observations(&mut out, &step.observations);
         render_capture(&mut out, &step.capture);
         out.push_str("\n### Artifacts\n\n");
-        render_artifacts(&mut out, step.artifacts.iter());
+        let step_phase = format!("step:{}", step.label);
+        render_artifacts(
+            &mut out,
+            step.artifacts
+                .iter()
+                .enumerate()
+                .map(|(idx, art)| (show_slots.then_some((step_phase.as_str(), idx)), art)),
+        );
     }
     out.push_str("\n## After\n\n");
     out.push_str(&normalize_markdown(&doc.after.summary));
@@ -2194,7 +2202,18 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
     out.push_str("\n## Artifacts\n\n");
     render_artifacts(
         &mut out,
-        doc.before.artifacts.iter().chain(&doc.after.artifacts),
+        doc.before
+            .artifacts
+            .iter()
+            .enumerate()
+            .map(|(idx, art)| (show_slots.then_some(("before", idx)), art))
+            .chain(
+                doc.after
+                    .artifacts
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, art)| (show_slots.then_some(("after", idx)), art)),
+            ),
     );
     out.push_str("\n## Limitations\n\n");
     render_list(
@@ -2203,18 +2222,24 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
     );
     out
 }
-fn render_artifacts<'a>(out: &mut String, artifacts: impl Iterator<Item = &'a Artifact>) {
+fn render_artifacts<'a>(
+    out: &mut String,
+    artifacts: impl Iterator<Item = (Option<(&'a str, usize)>, &'a Artifact)>,
+) {
     let artifacts = artifacts.collect::<Vec<_>>();
     if artifacts.is_empty() {
         out.push_str("- None\n");
         return;
     }
-    for artifact in artifacts {
+    for (slot, artifact) in artifacts {
+        let prefix = slot
+            .map(|(phase, idx)| format!("[{} #{}] ", normalize_markdown(phase), idx))
+            .unwrap_or_default();
         match artifact {
-            Artifact::Image(image) => render_image(out, image),
+            Artifact::Image(image) => render_image(out, &prefix, image),
             // Text artifacts are linked, never inlined: imported HTML or XML stays inert.
             Artifact::Text(text) => out.push_str(&format!(
-                "- [{}]({}) ({} from {}, {}, captured at {}, {} bytes, `{}`)\n",
+                "- {prefix}[{}]({}) ({} from {}, {}, captured at {}, {} bytes, `{}`)\n",
                 normalize_markdown(&text.label),
                 normalize_markdown(&text.path),
                 text.kind.name(),
@@ -2225,7 +2250,7 @@ fn render_artifacts<'a>(out: &mut String, artifacts: impl Iterator<Item = &'a Ar
                 text.sha256,
             )),
             Artifact::Unavailable(missing) => out.push_str(&format!(
-                "- {} ({} from {}): unavailable at {}, {}\n",
+                "- {prefix}{} ({} from {}): unavailable at {}, {}\n",
                 normalize_markdown(&missing.label),
                 missing.kind.name(),
                 missing.origin.name(),
@@ -2235,11 +2260,11 @@ fn render_artifacts<'a>(out: &mut String, artifacts: impl Iterator<Item = &'a Ar
         }
     }
 }
-fn render_image(out: &mut String, artifact: &ImageArtifact) {
+fn render_image(out: &mut String, prefix: &str, artifact: &ImageArtifact) {
     // The full capture is the evidence and is always what the entry links and hashes.
     // A preview is a derivative offered alongside it, never in place of it.
     out.push_str(&format!(
-        "- [{}]({}) ({}x{}, {} bytes, `{}`)\n",
+        "- {prefix}[{}]({}) ({}x{}, {} bytes, `{}`)\n",
         normalize_markdown(&artifact.label),
         normalize_markdown(&artifact.path),
         artifact.width,

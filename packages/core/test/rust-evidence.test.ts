@@ -361,10 +361,12 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
     "passed (not found in this run; log search is not proof of absence)",
   );
 
-  // Indexed links (phase + artifactIndex) preserve exact artifact identity when redacted labels
-  // collide, and reject mismatched phase, out-of-range index, or partial identity fields.
+  // Indexed links (phase + artifactIndex) preserve exact artifact identity even with an
+  // earlier screenshot shifting text-artifact positions; omitting slot fields on ambiguous
+  // same-label captures or tampering slot fields marks the run corrupt.
   const indexedDoc = structuredClone(doc);
   indexedDoc.before.artifacts = [
+    doc.before.artifacts.at(-1),
     { kind: "tree", origin: "android-ui-tree", label: "Tree token=[REDACTED]", status: "unavailable", reason: "first", capturedAt: "2026-04-14T10:00:00Z" },
     { kind: "tree", origin: "android-ui-tree", label: "Tree token=[REDACTED]", status: "unavailable", reason: "second", capturedAt: "2026-04-14T10:00:01Z" },
   ];
@@ -372,18 +374,27 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
     {
       ...doc.ruleResults[2],
       phase: "before",
-      evidence: [{ phase: "before", artifactIndex: 1, label: "Tree token=[REDACTED]", status: "unavailable" }],
+      evidence: [{ phase: "before", artifactIndex: 2, label: "Tree token=[REDACTED]", status: "unavailable" }],
     },
   ];
   fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(indexedDoc));
   const indexedRun = await readRustEvidenceRun(dir);
   expect(indexedRun?.state).toBe("valid");
+  expect(indexedRun!.artifacts.filter((a) => a.phase === "before").map((a) => a.artifactIndex)).toEqual([1, 2]);
   expect(indexedRun!.ruleResults[0]!.evidence[0]).toEqual({
     phase: "before",
-    artifactIndex: 1,
+    artifactIndex: 2,
     label: "Tree token=[REDACTED]",
     status: "unavailable",
   });
+  const indexedReport = renderRustEvidenceReport(indexedRun!).join("\n");
+  expect(indexedReport).toContain("- before #2: Tree token=[REDACTED]");
+  expect(indexedReport).toContain("before #2: Tree token=[REDACTED] (unavailable)");
+  // Omitting both phase and artifactIndex when two captures share the same label is corrupt.
+  const ambiguousUnindexed = structuredClone(indexedDoc);
+  ambiguousUnindexed.ruleResults[0].evidence = [{ label: "Tree token=[REDACTED]", status: "unavailable" }];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(ambiguousUnindexed));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
   await assertCorrupt((c) => {
     c.ruleResults[0].evidence = [{ phase: "after", artifactIndex: 0, label: treeArt.label, path: treeArt.path, status: "captured" }];
   });

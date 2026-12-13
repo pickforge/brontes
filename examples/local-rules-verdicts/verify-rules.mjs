@@ -1180,11 +1180,20 @@ export function parseMarkdownRules(rulesPath, projectDir = EXAMPLE_DIR) {
   return { source, version, rules, matchesImplemented, extraRules };
 }
 
-function parseOptionalNumber(raw, flag) {
+function parseOptionalDensity(raw) {
   if (raw === undefined) return undefined;
   const num = Number(raw);
-  if (!Number.isFinite(num) || num <= 0) {
-    throw new Error(`${flag} must be a positive finite number`);
+  if (!Number.isInteger(num) || num < 1 || num > 10000) {
+    throw new Error("--density must be an integer from 1 to 10000");
+  }
+  return num;
+}
+
+function parseOptionalFontScale(raw) {
+  if (raw === undefined) return undefined;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0 || num > 10) {
+    throw new Error("--font-scale must be a finite number greater than 0 and at most 10");
   }
   return num;
 }
@@ -1198,8 +1207,8 @@ function parseOptionalBool(raw, flag) {
 
 function buildLiveObserved(values) {
   const observed = {};
-  const density = parseOptionalNumber(values.density, "--density");
-  const fontScale = parseOptionalNumber(values["font-scale"], "--font-scale");
+  const density = parseOptionalDensity(values.density);
+  const fontScale = parseOptionalFontScale(values["font-scale"]);
   const darkMode = parseOptionalBool(values["dark-mode"], "--dark-mode");
   if (density !== undefined) observed.density = density;
   if (fontScale !== undefined) observed.fontScale = fontScale;

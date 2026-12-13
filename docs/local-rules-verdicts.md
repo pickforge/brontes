@@ -37,9 +37,11 @@ input) records:
   `pickforge evidence record` automatically fills it from the matching phase's
   `capture.observed` fields (or `"unknown"`).
 - `evidence`: list of artifact labels captured in the same run. `pickforge
-  evidence record` resolves each label to its stored `{ label, path, status }`
-  artifact link and rejects unknown or ambiguous labels. `passed` and `failed`
-  verdicts must reference at least one captured artifact.
+  evidence record` resolves each label to its stored
+  `{ phase, artifactIndex, label, path, status }` artifact link — where
+  `artifactIndex` is the zero-based slot index in that phase's full `artifacts`
+  array (including screenshots) — and rejects unknown or ambiguous labels.
+  `passed` and `failed` verdicts must reference at least one captured artifact.
 - `summary`: redacted verdict explanation (`pickforge evidence record` automatically attaches an output-only `findingNote` of `"not found in this run; log search is not proof of absence"` to passing `log-search` rules).
 
 ### Hard epistemic guardrails enforced by `pickforge evidence record`
