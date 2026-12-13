@@ -117,10 +117,16 @@ async function grabRetry(drops: number[], before = 0) {
   const start = now;
   const live: number[] = [];
   let maps = 0;
-  server.fault = (opcode, reply) => {
+  let stalled: unknown;
+  server.fault = (opcode, reply, client) => {
+    if (client === stalled) return undefined;
     if (opcode === -1) live.push([...server.wires].filter((s) => !s.destroyed).length);
     if (opcode === 135 && reply.length === 32 && reply[1] === 1) now += before;
-    return opcode === 101 && drops.includes(++maps) ? undefined : reply;
+    if (opcode === 119 && drops.includes(++maps)) {
+      stalled = client;
+      return undefined;
+    }
+    return reply;
   };
   const result = prepare().then((anchor) => anchor, (error: Error) => error);
   for (const drop of drops) {
@@ -205,6 +211,72 @@ it("marks every failure before dispatch as a preparation failure, keeping its me
   expect((error as Error).message).toBe("Session not running");
   expect((error as Error).name).toBe("DesktopTextPreparationError");
   expect(vi.mocked(runCommand)).not.toHaveBeenCalled();
+});
+
+it("reuses the unmutated free plan across an expired-grab retry without reparsing before the second grab", async () => {
+  const phases = scanPhases();
+  // Drop map read #2 (first grabbed reread, before any ChangeKeyboardMapping).
+  const { outcome, live } = await grabRetry([2]);
+  if (outcome instanceof Error) throw outcome;
+  expect(server.connections).toBe(2);
+  expect(live).toEqual([1, 1]);
+  // Only one free scan on attempt 1; attempt 2 reuses the free plan, matches
+  // the grabbed reread byte-for-byte, applies bindings, and verifies once.
+  expect(phases).toEqual(["free", "grabbed"]);
+  expect(server.changes).toEqual([255, 254]);
+  outcome.close();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("discards a stale free plan immediately when the grabbed reread differs and expires during replanning", async () => {
+  const phases: string[] = [];
+  let changed = false;
+  let expiredOnce = false;
+  vi.mocked(usableCodepoints).mockImplementation((...args) => {
+    phases.push(server.grab ? "grabbed" : "free");
+    if (server.grab && !expiredOnce) {
+      expiredOnce = true;
+      now += 300;
+    }
+    return keymap.usableCodepoints(...args);
+  });
+  server.fault = (opcode, reply) => {
+    if (opcode === 135 && reply.length > 32 && !server.grab && !changed) {
+      changed = true;
+      server.rows.set(255, [0x1234]);
+    }
+    return reply;
+  };
+  const pending = prepare();
+  while (!expiredOnce) await new Promise<void>((resolve) => setImmediate(resolve));
+  now += 100;
+  await vi.advanceTimersByTimeAsync(100);
+  const anchor = await pending;
+  expect(server.connections).toBe(2);
+  expect(phases).toEqual(["free", "grabbed", "free", "grabbed"]);
+  expect(server.changes).toEqual([254, 253]);
+  expect(server.rows.get(255)).toEqual([0x1234]);
+  anchor.close();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([
+  ["single reply", 98, false],
+  ["middle batch reply", 101, false],
+  ["final batch reply", 135, true],
+])("rejects an out-of-order sequence number on a %s", async (_label, targetOpcode, xkbMapOnly) => {
+  server.fault = (opcode, reply) => {
+    if (opcode === targetOpcode && (!xkbMapOnly || reply.length > 32)) {
+      const bad = Buffer.from(reply);
+      bad.writeUInt16LE((bad.readUInt16LE(2) + 1) & 0xffff, 2);
+      return bad;
+    }
+    return reply;
+  };
+  await expect(prepare()).rejects.toThrow(/preparation failed; no text was sent$/);
+  expect(server.connections).toBe(1);
+  expect([...server.wires].every((s) => s.destroyed)).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("rejects an unsupported xdotool version as a preparation failure", async () => {

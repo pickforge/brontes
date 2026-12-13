@@ -4,6 +4,7 @@ import { performance } from "node:perf_hooks";
 const MAX_PACKET = 256 * 1024;
 const MAX_TRAFFIC = 1024 * 1024;
 const MAX_PACKETS = 4096;
+const MAX_PENDING_REPLIES = 3;
 export const X11_SETUP_MS = 3000;
 export const X11_GRAB_MS = 250;
 
@@ -37,14 +38,14 @@ interface Pending {
 }
 
 /** Only little-endian core replies, MappingNotify, and empty-auth setup.
- * One outstanding reply keeps sequence ownership explicit. All loops consume
+ * Bounded FIFO reply queues keep sequence ownership explicit. All loops consume
  * bytes, and both cumulative work and retained storage have fixed ceilings.
  */
 export class X11Wire {
   private readonly socket: net.Socket;
   private timer: ReturnType<typeof setTimeout>;
   private buffer = Buffer.alloc(0);
-  private pending?: Pending;
+  private readonly pending: Pending[] = [];
   private sequence = 0;
   private setup = true;
   private traffic = 0;
@@ -99,9 +100,8 @@ export class X11Wire {
     this.socket.destroy();
     this.buffer = Buffer.alloc(0);
     this.loss.abort();
-    const pending = this.pending;
-    this.pending = undefined;
-    pending?.reject(typingFailure());
+    const pending = this.pending.splice(0);
+    for (const item of pending) item.reject(typingFailure());
   }
 
   close(): void {
@@ -110,7 +110,7 @@ export class X11Wire {
 
   retain(): this {
     this.check();
-    if (this.passive || this.pending || this.grabState !== "synced") {
+    if (this.passive || this.pending.length > 0 || this.grabState !== "synced") {
       this.fail();
       throw typingFailure();
     }
@@ -172,11 +172,11 @@ export class X11Wire {
   }
 
   private deliver(packet: Buffer): void {
-    const pending = this.pending;
+    const pending = this.pending[0];
     if (!pending) throw typingFailure();
     if (!this.setup && packet.readUInt16LE(2) !== pending.sequence) throw typingFailure();
+    this.pending.shift();
     this.setup = false;
-    this.pending = undefined;
     if (pending.sequence === this.ungrabSync && packet.length === 32) this.grabState = "synced";
     pending.resolve(packet);
   }
@@ -230,6 +230,7 @@ export class X11Wire {
 
   send(data: Buffer): number {
     this.active();
+    if (this.pending.length > 0) { this.fail(); throw typingFailure(); }
     if (data[0] === 36) this.grabState = "grabbed";
     if (data[0] === 37 && this.grabState === "grabbed") this.grabState = "released";
     this.sequence = (this.sequence + 1) & 0xffff;
@@ -241,14 +242,45 @@ export class X11Wire {
     return this.exchange(data, (this.sequence + 1) & 0xffff);
   }
 
+  /** Pipeline a small batch of reply-bearing requests in one socket write. */
+  replies(requests: readonly Buffer[]): Promise<Buffer[]> {
+    this.active();
+    const invalidCount = requests.length === 0 || requests.length > MAX_PENDING_REPLIES;
+    const hasNonReply = requests.some((data) => data.length < 4 || data[0] === 36 || data[0] === 37);
+    if (this.setup || this.pending.length > 0 || invalidCount || hasNonReply) {
+      this.fail();
+      throw typingFailure();
+    }
+    const batch = Buffer.concat(requests);
+    const promises = requests.map((data) => {
+      const sequence = (this.sequence + 1) & 0xffff;
+      this.sequence = sequence;
+      if (data[0] === 43 && this.grabState === "released") this.ungrabSync = sequence;
+      return new Promise<Buffer>((resolve, reject) => {
+        this.pending.push({ sequence, resolve, reject });
+      });
+    });
+    const all = Promise.all(promises);
+    try {
+      this.socket.write(batch);
+    } catch {
+      this.fail();
+    }
+    return all;
+  }
+
   private exchange(data: Buffer, sequence: number): Promise<Buffer> {
     this.active();
-    if (this.pending) throw typingFailure();
+    if (this.pending.length > 0) { this.fail(); throw typingFailure(); }
     if (data[0] === 43 && this.grabState === "released") this.ungrabSync = sequence;
     return new Promise((resolve, reject) => {
-      this.pending = { sequence, resolve, reject };
+      this.pending.push({ sequence, resolve, reject });
       this.sequence = sequence;
-      this.socket.write(data);
+      try {
+        this.socket.write(data);
+      } catch {
+        this.fail();
+      }
     });
   }
 }

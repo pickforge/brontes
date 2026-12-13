@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { runCommand, type EnvLike } from "@pickforge/lab-core";
 import { bindingSymbols, keysymToCodepoint, textCodepoints } from "./x11-keysyms.js";
-import { negotiateXkb, readKeyboard, readKeymap, usableCodepoints, type Keyboard, type XdotoolFamily } from "./x11-keymap.js";
+import { negotiateXkb, readKeyboard, readKeymap, usableCodepoints, type Keyboard, type KeymapRead, type XdotoolFamily } from "./x11-keymap.js";
 import { validateTypingTarget } from "./x11-target.js";
 import { DesktopTextPreparationError, remaining, request, typingFailure, X11_SETUP_MS, X11Wire } from "./x11-wire.js";
 
@@ -27,6 +27,7 @@ async function clientFamily(deadline: number): Promise<XdotoolFamily> {
 }
 
 interface Binding { code: number; symbols: number[] }
+interface FreePlan { keymap: KeymapRead; bindings: Binding[] }
 
 export function planBindings(keyboard: Keyboard, desired: number[][], family: XdotoolFamily, points = new Set(desired.flat().map(keysymToCodepoint)), check: () => void = () => {}): Binding[] {
   const available = usableCodepoints(keyboard, family, check);
@@ -71,18 +72,38 @@ function verifyBindings(keyboard: Keyboard, bindings: Binding[], points: Set<num
   if (![...points].every((cp) => available.has(cp))) throw typingFailure();
 }
 
-async function prepareWire(wire: X11Wire, desired: number[][], family: XdotoolFamily, points: Set<number>, preparationDeadline: number): Promise<void> {
+async function prepareWire(
+  wire: X11Wire,
+  desired: number[][],
+  family: XdotoolFamily,
+  points: Set<number>,
+  preparationDeadline: number,
+  priorFree: { current?: FreePlan },
+): Promise<void> {
   const { min, max } = await wire.hello();
   const opcode = await negotiateXkb(wire);
   // Parse and plan before the grab, so contention cannot spend the grab
-  // bound on them. The grabbed reread keeps that plan only when the live
-  // map is byte-identical; any change is planned again under the grab.
-  const free = await readKeymap(wire, opcode, min, max);
-  const planned = planBindings(free.keyboard, desired, family, points, () => wire.check());
+  // bound on them. Reuse an unmutated previous attempt's free plan on retry;
+  // the grabbed reread keeps that plan only when the live map is byte-identical.
+  let freePlan =
+    priorFree.current !== undefined &&
+    priorFree.current.keymap.keyboard.min === min &&
+    priorFree.current.keymap.keyboard.max === max
+      ? priorFree.current
+      : undefined;
+  if (freePlan === undefined) {
+    const keymap = await readKeymap(wire, opcode, min, max);
+    const bindings = planBindings(keymap.keyboard, desired, family, points, () => wire.check());
+    freePlan = { keymap, bindings };
+    priorFree.current = freePlan;
+  }
   wire.boundGrab(preparationDeadline);
   wire.send(request(36));
-  const grabbed = await readKeymap(wire, opcode, min, max, free);
-  const bindings = grabbed === free ? planned : planBindings(grabbed.keyboard, desired, family, points, () => wire.check());
+  const grabbed = await readKeymap(wire, opcode, min, max, freePlan.keymap, () => {
+    priorFree.current = undefined;
+  });
+  const bindings = grabbed === freePlan.keymap ? freePlan.bindings : planBindings(grabbed.keyboard, desired, family, points, () => wire.check());
+  if (bindings.length > 0) priorFree.current = undefined;
   for (const binding of bindings) changeBinding(wire, binding);
   const verified = bindings.length === 0 ? grabbed.keyboard : await readKeyboard(wire, opcode, min, max);
   verifyBindings(verified, bindings, points, family, () => wire.check());
@@ -102,12 +123,13 @@ export async function prepareText(sessionId: string, display: string, text: stri
   const family = await clientFamily(preparationDeadline);
   // Ownership, version and protocol work share one preparation expiry.
   const target = await validateTypingTarget(sessionId, display, env, preparationDeadline);
+  const priorFree: { current?: FreePlan } = {};
   for (let attempt = 1; ; attempt++) {
     remaining(preparationDeadline);
     if (!target.alive()) throw typingFailure();
     const wire = new X11Wire(target.path, deadline, target.alive, preparationDeadline);
     try {
-      await prepareWire(wire, desired, family, points, preparationDeadline);
+      await prepareWire(wire, desired, family, points, preparationDeadline, priorFree);
       return wire.retain();
     } catch (error) {
       // Failure closes even a queued/active grab. Success transfers ownership
