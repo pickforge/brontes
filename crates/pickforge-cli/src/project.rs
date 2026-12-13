@@ -149,6 +149,7 @@ pub enum FrameworkError {
 // Only strings and mappings are needed for detection. Consume every other
 // value, including collection keys, so the parser still validates the whole file.
 enum PubspecValue {
+    Null,
     String(String),
     Sequence(Vec<Self>),
     Mapping(Vec<(Self, Self)>),
@@ -185,7 +186,11 @@ impl<'de> Deserialize<'de> for PubspecValue {
             }
 
             fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(PubspecValue::Other)
+                Ok(PubspecValue::Null)
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(PubspecValue::Null)
             }
 
             fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
@@ -1303,7 +1308,7 @@ fn collect_json_override_next_specs(
     Some(())
 }
 
-fn read_package_json_next_specs(raw: &str) -> Option<Vec<String>> {
+fn read_package_json_next_specs(raw: &str, skip_pnpm_overrides: bool) -> Option<Vec<String>> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     let root = value.as_object()?;
     let mut specs = Vec::new();
@@ -1329,18 +1334,8 @@ fn read_package_json_next_specs(raw: &str) -> Option<Vec<String>> {
     {
         specs.push(opt_next.as_str()?.to_owned());
     }
-    for section in ["overrides", "resolutions"] {
-        if let Some(overrides) = root.get(section) {
-            collect_json_override_next_specs(overrides, &mut specs, 0)?;
-        }
-    }
-    if let Some(pnpm_overrides) = root
-        .get("pnpm")
-        .and_then(|pnpm| pnpm.as_object())
-        .and_then(|pnpm| pnpm.get("overrides"))
-    {
-        collect_json_override_next_specs(pnpm_overrides, &mut specs, 0)?;
-    }
+    let override_specs = read_package_json_override_next_specs(root, skip_pnpm_overrides)?;
+    specs.extend(override_specs);
     Some(specs)
 }
 
@@ -1399,55 +1394,137 @@ fn resolve_yaml_mapping(
     Some(out)
 }
 
-fn find_brace_group(pattern: &str) -> Option<(usize, usize, Vec<&str>)> {
+const MAX_BRACE_EXPANSIONS: usize = 64;
+type BraceGroup<'a> = (usize, usize, Vec<&'a str>);
+
+fn scan_brace_group(pattern: &str, open_idx: usize) -> Result<(usize, Vec<&str>), ()> {
     let bytes = pattern.as_bytes();
-    let start = bytes.iter().position(|&b| b == b'{')?;
-    let (mut depth, mut seg_start, mut alts) = (0usize, start + 1, Vec::new());
-    for (i, &b) in bytes.iter().enumerate().skip(start) {
+    let (mut depth, mut seg_start, mut alts) = (0usize, open_idx + 1, Vec::new());
+    for (i, &b) in bytes.iter().enumerate().skip(open_idx) {
         if b == b'{' {
             depth += 1;
         } else if b == b'}' {
             depth -= 1;
             if depth == 0 {
                 alts.push(&pattern[seg_start..i]);
-                return Some((start, i, alts));
+                return Ok((i, alts));
             }
         } else if b == b',' && depth == 1 {
             alts.push(&pattern[seg_start..i]);
             seg_start = i + 1;
         }
     }
-    None
+    Err(())
 }
 
-fn expand_brace_patterns(pattern: &str, depth: usize, out: &mut Vec<String>) {
-    if out.len() >= 64 {
-        return;
+fn find_brace_group(pattern: &str) -> Result<Option<BraceGroup<'_>>, ()> {
+    let bytes = pattern.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'}' {
+            return Err(());
+        }
+        if bytes[i] == b'{' {
+            let (end, alts) = scan_brace_group(pattern, i)?;
+            if alts.len() >= 2 {
+                return Ok(Some((i, end, alts)));
+            }
+            if pattern[i + 1..end].contains("..") {
+                return Err(());
+            }
+            i = end + 1;
+            continue;
+        }
+        i += 1;
     }
-    let Some((start, end, alts)) = (depth < 4)
-        .then(|| find_brace_group(pattern))
-        .flatten()
-        .filter(|(_, _, alts)| alts.len() >= 2)
-    else {
+    Ok(None)
+}
+
+fn expand_brace_patterns(pattern: &str, depth: usize, out: &mut Vec<String>) -> Result<(), ()> {
+    if out.len() >= MAX_BRACE_EXPANSIONS {
+        return Err(());
+    }
+    let Some((start, end, alts)) = find_brace_group(pattern)? else {
         out.push(pattern.to_owned());
-        return;
+        return Ok(());
     };
+    if depth >= 4 || out.len() + alts.len() > MAX_BRACE_EXPANSIONS {
+        return Err(());
+    }
     let (prefix, suffix) = (&pattern[..start], &pattern[end + 1..]);
     for alt in alts {
-        expand_brace_patterns(&format!("{prefix}{alt}{suffix}"), depth + 1, out);
+        expand_brace_patterns(&format!("{prefix}{alt}{suffix}"), depth + 1, out)?;
     }
+    Ok(())
 }
 
-fn yaml_glob_segment_matches(pattern: &str, text: &str) -> bool {
-    let (p, t) = (pattern.as_bytes(), text.as_bytes());
+fn has_unsupported_glob_syntax(segment: &str) -> bool {
+    segment.contains('\\')
+        || ["@(", "!(", "+(", "?(", "*("]
+            .iter()
+            .any(|prefix| segment.contains(prefix))
+}
+
+fn match_char_class_atom(pat: &[char], i: usize, ch: Option<char>) -> Result<(bool, usize), ()> {
+    if pat[i] == '[' && matches!(pat.get(i + 1), Some(':' | '.' | '=')) {
+        return Err(());
+    }
+    if i + 2 < pat.len() && pat[i + 1] == '-' && pat[i + 2] != ']' {
+        if pat[i] > pat[i + 2] {
+            return Err(());
+        }
+        return Ok((ch.is_some_and(|c| pat[i] <= c && c <= pat[i + 2]), i + 3));
+    }
+    Ok((ch == Some(pat[i]), i + 1))
+}
+
+fn match_char_class(pat: &[char], start: usize, ch: Option<char>) -> Result<(bool, usize), ()> {
+    let mut i = start + 1;
+    let negated = pat.get(i).is_some_and(|&c| c == '!' || c == '^');
+    if negated {
+        i += 1;
+    }
+    let content_start = i;
+    let mut matched = false;
+    while i < pat.len() {
+        if pat[i] == ']' && i > content_start {
+            return Ok((ch.is_some() && (matched ^ negated), i + 1));
+        }
+        let (atom_matched, next_i) = match_char_class_atom(pat, i, ch)?;
+        matched |= atom_matched;
+        i = next_i;
+    }
+    Err(())
+}
+
+fn validate_glob_segment_chars(pat: &[char]) -> Result<(), ()> {
+    let mut i = 0usize;
+    while i < pat.len() {
+        if pat[i] == '[' {
+            let (_, next_i) = match_char_class(pat, i, None)?;
+            i = next_i;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+fn yaml_glob_segment_matches(pattern: &str, text: &str) -> Result<bool, ()> {
+    if has_unsupported_glob_syntax(pattern) {
+        return Err(());
+    }
+    let p: Vec<char> = pattern.chars().collect();
+    validate_glob_segment_chars(&p)?;
+    let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);
     let mut star_pi: Option<usize> = None;
     let mut star_ti = 0usize;
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
-            pi += 1;
+        if let Some(next_pi) = match_single_glob_unit(&p, pi, t[ti])? {
+            pi = next_pi;
             ti += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
+        } else if pi < p.len() && p[pi] == '*' {
             star_pi = Some(pi);
             pi += 1;
             star_ti = ti;
@@ -1456,69 +1533,106 @@ fn yaml_glob_segment_matches(pattern: &str, text: &str) -> bool {
             star_ti += 1;
             ti = star_ti;
         } else {
-            return false;
+            return Ok(false);
         }
     }
-    while pi < p.len() && p[pi] == b'*' {
+    while pi < p.len() && p[pi] == '*' {
         pi += 1;
     }
-    pi == p.len()
+    Ok(pi == p.len())
 }
 
-fn match_workspace_parts(pat: &[&str], rel: &[&str]) -> bool {
+fn match_single_glob_unit(p: &[char], pi: usize, ch: char) -> Result<Option<usize>, ()> {
+    if pi >= p.len() {
+        return Ok(None);
+    }
+    if p[pi] == '[' {
+        let (matched, next_pi) = match_char_class(p, pi, Some(ch))?;
+        return Ok(matched.then_some(next_pi));
+    }
+    Ok((p[pi] == '?' || p[pi] == ch).then_some(pi + 1))
+}
+
+fn match_workspace_parts(pat: &[&str], rel: &[&str]) -> Result<bool, ()> {
     match (pat.first().copied(), rel.first().copied()) {
-        (None, None) => true,
+        (None, None) => Ok(true),
         (Some("**"), _) => {
-            match_workspace_parts(&pat[1..], rel)
-                || (!rel.is_empty() && match_workspace_parts(pat, &rel[1..]))
+            if match_workspace_parts(&pat[1..], rel)? {
+                return Ok(true);
+            }
+            if rel.is_empty() {
+                return Ok(false);
+            }
+            match_workspace_parts(pat, &rel[1..])
         }
         (Some(p), Some(r)) => {
-            yaml_glob_segment_matches(p, r) && match_workspace_parts(&pat[1..], &rel[1..])
+            if !yaml_glob_segment_matches(p, r)? {
+                return Ok(false);
+            }
+            match_workspace_parts(&pat[1..], &rel[1..])
         }
-        _ => false,
+        _ => Ok(false),
     }
 }
 
-fn workspace_pattern_matches_rel(pattern: &str, rel_parts: &[&str]) -> bool {
-    let mut expanded = Vec::new();
-    expand_brace_patterns(pattern.trim(), 0, &mut expanded);
-    expanded.iter().any(|candidate| {
-        let trimmed = candidate
-            .trim()
-            .trim_start_matches("./")
-            .trim_end_matches('/');
-        if trimmed.is_empty() {
-            return false;
+fn normalize_workspace_pattern_parts(candidate: &str) -> Result<Vec<&str>, ()> {
+    let mut parts = Vec::new();
+    for seg in candidate.trim().split('/') {
+        if seg == ".." {
+            return Err(());
         }
-        let pat_parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
-        match_workspace_parts(&pat_parts, rel_parts)
-    })
+        if !seg.is_empty() && seg != "." {
+            if has_unsupported_glob_syntax(seg) {
+                return Err(());
+            }
+            let chars: Vec<char> = seg.chars().collect();
+            validate_glob_segment_chars(&chars)?;
+            parts.push(seg);
+        }
+    }
+    Ok(parts)
 }
 
-fn pnpm_patterns_include(patterns: &[String], rel_parts: &[&str]) -> bool {
-    let excluded = patterns.iter().any(|raw| {
-        raw.trim()
-            .strip_prefix('!')
-            .is_some_and(|neg| workspace_pattern_matches_rel(neg, rel_parts))
-    });
-    !excluded
-        && patterns.iter().any(|raw| {
-            let trimmed = raw.trim();
-            !trimmed.starts_with('!') && workspace_pattern_matches_rel(trimmed, rel_parts)
-        })
+fn workspace_pattern_matches_rel(pattern: &str, rel_parts: &[&str]) -> Result<bool, ()> {
+    let mut expanded = Vec::new();
+    expand_brace_patterns(pattern.trim(), 0, &mut expanded)?;
+    let mut matched = false;
+    for candidate in &expanded {
+        let pat_parts = normalize_workspace_pattern_parts(candidate)?;
+        if !pat_parts.is_empty() && match_workspace_parts(&pat_parts, rel_parts)? {
+            matched = true;
+        }
+    }
+    Ok(matched)
+}
+
+fn pnpm_patterns_include(patterns: &[String], rel_parts: &[&str]) -> Result<bool, ()> {
+    let mut excluded = false;
+    let mut included = false;
+    for raw in patterns {
+        let trimmed = raw.trim();
+        if let Some(neg) = trimmed.strip_prefix('!') {
+            if workspace_pattern_matches_rel(neg, rel_parts)? {
+                excluded = true;
+            }
+        } else if workspace_pattern_matches_rel(trimmed, rel_parts)? {
+            included = true;
+        }
+    }
+    Ok(included && !excluded)
 }
 
 fn workspace_patterns_include(
     patterns: &[String],
     rel_path: &Path,
     exclusions_override_all: bool,
-) -> bool {
+) -> Result<bool, ()> {
     let rel_parts: Vec<&str> = rel_path
         .components()
         .filter_map(|c| c.as_os_str().to_str())
         .collect();
     if rel_parts.is_empty() {
-        return false;
+        return Ok(false);
     }
     if exclusions_override_all {
         return pnpm_patterns_include(patterns, &rel_parts);
@@ -1527,14 +1641,14 @@ fn workspace_patterns_include(
     for raw in patterns {
         let trimmed = raw.trim();
         if let Some(neg) = trimmed.strip_prefix('!') {
-            if workspace_pattern_matches_rel(neg, &rel_parts) {
+            if workspace_pattern_matches_rel(neg, &rel_parts)? {
                 matched = false;
             }
-        } else if workspace_pattern_matches_rel(trimmed, &rel_parts) {
+        } else if workspace_pattern_matches_rel(trimmed, &rel_parts)? {
             matched = true;
         }
     }
-    matched
+    Ok(matched)
 }
 
 fn parse_pnpm_workspace_doc(raw: &str) -> Option<PubspecValue> {
@@ -1566,7 +1680,10 @@ fn parse_pnpm_workspace_doc(raw: &str) -> Option<PubspecValue> {
         with_snippet: false,
     };
     let docs = serde_saphyr::from_multiple_with_options::<PubspecValue>(raw, options).ok()?;
-    docs.into_iter().next()
+    match docs.into_iter().next() {
+        None | Some(PubspecValue::Null) => Some(PubspecValue::Mapping(Vec::new())),
+        Some(doc) => Some(doc),
+    }
 }
 
 fn pnpm_workspace_packages(doc: &PubspecValue) -> Result<Option<Vec<String>>, ()> {
@@ -1577,6 +1694,9 @@ fn pnpm_workspace_packages(doc: &PubspecValue) -> Result<Option<Vec<String>>, ()
     let Some(packages_val) = resolved.get("packages").copied() else {
         return Ok(None);
     };
+    if matches!(packages_val, PubspecValue::Null) {
+        return Ok(None);
+    }
     let PubspecValue::Sequence(items) = packages_val else {
         return Err(());
     };
@@ -1587,30 +1707,29 @@ fn pnpm_workspace_packages(doc: &PubspecValue) -> Result<Option<Vec<String>>, ()
     Ok(Some(patterns))
 }
 
-fn yaml_override_map_allows_nextjs_16_plus(val: &PubspecValue) -> bool {
+fn pnpm_workspace_overrides_status(doc: &PubspecValue) -> Result<(bool, bool), ()> {
+    let PubspecValue::Mapping(root_entries) = doc else {
+        return Err(());
+    };
+    let resolved = resolve_yaml_mapping(root_entries, 0).ok_or(())?;
+    let Some(val) = resolved.get("overrides").copied() else {
+        return Ok((true, false));
+    };
+    if matches!(val, PubspecValue::Null) {
+        return Ok((true, false));
+    }
     let PubspecValue::Mapping(entries) = val else {
-        return false;
+        return Err(());
     };
-    let Some(resolved) = resolve_yaml_mapping(entries, 0) else {
-        return false;
-    };
-    resolved
+    let overrides = resolve_yaml_mapping(entries, 0).ok_or(())?;
+    if overrides.is_empty() {
+        return Ok((true, false));
+    }
+    let allows = overrides
         .into_iter()
         .filter(|(key_str, _)| override_key_targets_next(key_str))
-        .all(|(_, value)| value.as_str().is_some_and(is_nextjs_16_or_newer))
-}
-
-fn pnpm_workspace_doc_allows_nextjs_16_plus(doc: &PubspecValue) -> bool {
-    let PubspecValue::Mapping(root_entries) = doc else {
-        return false;
-    };
-    let Some(resolved) = resolve_yaml_mapping(root_entries, 0) else {
-        return false;
-    };
-    match resolved.get("overrides").copied() {
-        None => true,
-        Some(val) => yaml_override_map_allows_nextjs_16_plus(val),
-    }
+        .all(|(_, value)| value.as_str().is_some_and(is_nextjs_16_or_newer));
+    Ok((allows, true))
 }
 
 fn package_json_workspace_patterns(
@@ -1629,46 +1748,145 @@ fn package_json_workspace_patterns(
     Some(patterns)
 }
 
+fn declared_package_manager(root: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    let raw = root.get("packageManager")?.as_str()?.trim();
+    raw.split('@').next().filter(|name| !name.is_empty())
+}
+
+fn is_pnpm_active_manager(
+    dir: &Path,
+    root: &serde_json::Map<String, serde_json::Value>,
+    has_pnpm_workspace_file: bool,
+) -> bool {
+    match declared_package_manager(root) {
+        Some("pnpm") => true,
+        Some(_) => false,
+        None => {
+            if !has_pnpm_workspace_file {
+                return false;
+            }
+            if dir.join("pnpm-lock.yaml").exists() {
+                return true;
+            }
+            !["package-lock.json", "yarn.lock", "bun.lock", "bun.lockb"]
+                .iter()
+                .any(|lock| dir.join(lock).exists())
+        }
+    }
+}
+
 fn read_package_json_override_next_specs(
     root: &serde_json::Map<String, serde_json::Value>,
+    skip_pnpm_overrides: bool,
 ) -> Option<Vec<String>> {
     let mut specs = Vec::new();
-    for section in ["overrides", "resolutions"] {
-        if let Some(overrides) = root.get(section) {
+    let is_explicit_pnpm = declared_package_manager(root) == Some("pnpm");
+    if !(skip_pnpm_overrides && is_explicit_pnpm) {
+        if let Some(overrides) = root.get("overrides") {
             collect_json_override_next_specs(overrides, &mut specs, 0)?;
         }
     }
-    if let Some(pnpm_overrides) = root
-        .get("pnpm")
-        .and_then(|pnpm| pnpm.as_object())
-        .and_then(|pnpm| pnpm.get("overrides"))
-    {
-        collect_json_override_next_specs(pnpm_overrides, &mut specs, 0)?;
+    if !skip_pnpm_overrides {
+        if let Some(resolutions) = root.get("resolutions") {
+            collect_json_override_next_specs(resolutions, &mut specs, 0)?;
+        }
+        if let Some(pnpm_overrides) = root
+            .get("pnpm")
+            .and_then(|pnpm| pnpm.as_object())
+            .and_then(|pnpm| pnpm.get("overrides"))
+        {
+            collect_json_override_next_specs(pnpm_overrides, &mut specs, 0)?;
+        }
     }
     Some(specs)
 }
 
-fn check_ancestor_package_json(dir: &Path, rel_path: &Path, owned_by_pnpm: bool) -> (bool, bool) {
+enum PnpmWorkspaceStatus {
+    Missing,
+    InvalidOrUncertain,
+    PresentExcluded,
+    PresentOwned {
+        allows_nextjs_16_plus: bool,
+        has_yaml_overrides: bool,
+    },
+}
+
+fn read_ancestor_package_json_root(
+    dir: &Path,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, ()> {
     let pkg_path = dir.join("package.json");
     if std::fs::symlink_metadata(&pkg_path).is_err() {
-        return (true, owned_by_pnpm);
+        return Ok(None);
     }
-    let Some(text) = read_bounded_utf8_file(&pkg_path, PACKAGE_JSON_MAX_BYTES) else {
-        return (!owned_by_pnpm, owned_by_pnpm);
-    };
-    let Ok(serde_json::Value::Object(root)) = serde_json::from_str::<serde_json::Value>(&text)
-    else {
-        return (!owned_by_pnpm, owned_by_pnpm);
-    };
-    let owned_by_ws = package_json_workspace_patterns(&root)
-        .is_some_and(|patterns| workspace_patterns_include(&patterns, rel_path, false));
-    if !owned_by_pnpm && !owned_by_ws {
-        return (true, false);
+    let text = read_bounded_utf8_file(&pkg_path, PACKAGE_JSON_MAX_BYTES).ok_or(())?;
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(serde_json::Value::Object(root)) => Ok(Some(root)),
+        _ => Err(()),
     }
-    let Some(specs) = read_package_json_override_next_specs(&root) else {
-        return (false, true);
+}
+
+fn ancestor_package_json_owns(
+    dir: &Path,
+    root: &serde_json::Map<String, serde_json::Value>,
+    rel_path: &Path,
+    has_pnpm_file: bool,
+) -> Result<bool, ()> {
+    if is_pnpm_active_manager(dir, root, has_pnpm_file) {
+        return Ok(false);
+    }
+    let Some(patterns) = package_json_workspace_patterns(root) else {
+        return Ok(false);
     };
-    (specs.iter().all(|spec| is_nextjs_16_or_newer(spec)), true)
+    workspace_patterns_include(&patterns, rel_path, false)
+}
+
+fn fallback_for_unreadable_ancestor(
+    owned_by_pnpm: bool,
+    missing_file: bool,
+) -> WorkspaceAncestorCheck {
+    if !owned_by_pnpm {
+        WorkspaceAncestorCheck::Continue
+    } else if missing_file {
+        WorkspaceAncestorCheck::AllowStop
+    } else {
+        WorkspaceAncestorCheck::Decline
+    }
+}
+
+fn check_ancestor_package_json(
+    dir: &Path,
+    rel_path: &Path,
+    pnpm_status: &PnpmWorkspaceStatus,
+) -> WorkspaceAncestorCheck {
+    let (owned_by_pnpm, has_pnpm_file, has_yaml_overrides) = match pnpm_status {
+        PnpmWorkspaceStatus::PresentOwned {
+            has_yaml_overrides, ..
+        } => (true, true, *has_yaml_overrides),
+        PnpmWorkspaceStatus::PresentExcluded => (false, true, false),
+        PnpmWorkspaceStatus::Missing => (false, false, false),
+        PnpmWorkspaceStatus::InvalidOrUncertain => return WorkspaceAncestorCheck::Decline,
+    };
+    let root = match read_ancestor_package_json_root(dir) {
+        Ok(Some(root)) => root,
+        Ok(None) => return fallback_for_unreadable_ancestor(owned_by_pnpm, true),
+        Err(()) => return fallback_for_unreadable_ancestor(owned_by_pnpm, false),
+    };
+    if !owned_by_pnpm {
+        match ancestor_package_json_owns(dir, &root, rel_path, has_pnpm_file) {
+            Ok(true) => {}
+            Ok(false) => return WorkspaceAncestorCheck::Continue,
+            Err(()) => return WorkspaceAncestorCheck::Decline,
+        }
+    }
+    let skip_pnpm_overrides = owned_by_pnpm && has_yaml_overrides;
+    let Some(specs) = read_package_json_override_next_specs(&root, skip_pnpm_overrides) else {
+        return WorkspaceAncestorCheck::Decline;
+    };
+    if specs.iter().all(|spec| is_nextjs_16_or_newer(spec)) {
+        WorkspaceAncestorCheck::AllowStop
+    } else {
+        WorkspaceAncestorCheck::Decline
+    }
 }
 
 enum WorkspaceAncestorCheck {
@@ -1677,47 +1895,60 @@ enum WorkspaceAncestorCheck {
     Decline,
 }
 
-fn check_pnpm_workspace_file(dir: &Path, rel: &Path, is_root: bool) -> (bool, bool) {
+fn check_pnpm_workspace_file(dir: &Path, rel: &Path, is_root: bool) -> PnpmWorkspaceStatus {
     let candidate = dir.join("pnpm-workspace.yaml");
     if std::fs::symlink_metadata(&candidate).is_err() {
-        return (true, false);
+        return PnpmWorkspaceStatus::Missing;
     }
     let Some(doc) = read_bounded_utf8_file(&candidate, PACKAGE_JSON_MAX_BYTES)
         .and_then(|text| parse_pnpm_workspace_doc(&text))
     else {
-        return (false, true);
+        return PnpmWorkspaceStatus::InvalidOrUncertain;
     };
     let Ok(packages_opt) = pnpm_workspace_packages(&doc) else {
-        return (false, true);
+        return PnpmWorkspaceStatus::InvalidOrUncertain;
     };
-    let owns_app = is_root
-        || packages_opt.is_some_and(|patterns| workspace_patterns_include(&patterns, rel, true));
+    let owns_app = if is_root {
+        true
+    } else if let Some(patterns) = packages_opt {
+        match workspace_patterns_include(&patterns, rel, true) {
+            Ok(matched) => matched,
+            Err(()) => return PnpmWorkspaceStatus::InvalidOrUncertain,
+        }
+    } else {
+        false
+    };
     if !owns_app {
-        return (true, false);
+        return PnpmWorkspaceStatus::PresentExcluded;
     }
-    (pnpm_workspace_doc_allows_nextjs_16_plus(&doc), true)
+    let Ok((allows_nextjs_16_plus, has_yaml_overrides)) = pnpm_workspace_overrides_status(&doc)
+    else {
+        return PnpmWorkspaceStatus::InvalidOrUncertain;
+    };
+    PnpmWorkspaceStatus::PresentOwned {
+        allows_nextjs_16_plus,
+        has_yaml_overrides,
+    }
 }
 
 fn check_workspace_ancestor(dir: &Path, rel: &Path, depth: usize) -> WorkspaceAncestorCheck {
-    let (pnpm_ok, owned_by_pnpm) = check_pnpm_workspace_file(dir, rel, depth == 0);
-    if !pnpm_ok {
-        return WorkspaceAncestorCheck::Decline;
+    let pnpm_status = check_pnpm_workspace_file(dir, rel, depth == 0);
+    match pnpm_status {
+        PnpmWorkspaceStatus::InvalidOrUncertain
+        | PnpmWorkspaceStatus::PresentOwned {
+            allows_nextjs_16_plus: false,
+            ..
+        } => return WorkspaceAncestorCheck::Decline,
+        PnpmWorkspaceStatus::PresentOwned {
+            allows_nextjs_16_plus: true,
+            ..
+        } if depth == 0 => return WorkspaceAncestorCheck::AllowStop,
+        PnpmWorkspaceStatus::Missing | PnpmWorkspaceStatus::PresentExcluded if depth == 0 => {
+            return WorkspaceAncestorCheck::Continue;
+        }
+        _ => {}
     }
-    if depth == 0 {
-        return if owned_by_pnpm {
-            WorkspaceAncestorCheck::AllowStop
-        } else {
-            WorkspaceAncestorCheck::Continue
-        };
-    }
-    let (pkg_ok, owned) = check_ancestor_package_json(dir, rel, owned_by_pnpm);
-    if !pkg_ok {
-        WorkspaceAncestorCheck::Decline
-    } else if owned {
-        WorkspaceAncestorCheck::AllowStop
-    } else {
-        WorkspaceAncestorCheck::Continue
-    }
+    check_ancestor_package_json(dir, rel, &pnpm_status)
 }
 
 fn pnpm_overrides_allow_nextjs_16_plus(project_dir: &Path) -> bool {
@@ -1743,7 +1974,14 @@ pub fn detect_nextjs(project_dir: &Path) -> bool {
     let Some(text) = read_bounded_utf8_file(&pkg_path, PACKAGE_JSON_MAX_BYTES) else {
         return false;
     };
-    let Some(specs) = read_package_json_next_specs(&text) else {
+    let skip_root_pnpm_overrides = matches!(
+        check_pnpm_workspace_file(project_dir, Path::new(""), true),
+        PnpmWorkspaceStatus::PresentOwned {
+            allows_nextjs_16_plus: true,
+            has_yaml_overrides: true,
+        }
+    );
+    let Some(specs) = read_package_json_next_specs(&text, skip_root_pnpm_overrides) else {
         return false;
     };
     if !specs.iter().all(|spec| is_nextjs_16_or_newer(spec)) {
@@ -1965,5 +2203,142 @@ mod nextjs_override_tests {
         )
         .unwrap();
         assert!(detect_nextjs(&app));
+    }
+
+    #[test]
+    fn pnpm_workspace_globs_exclusions_comments_and_override_precedence() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("apps/web");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            app.join("package.json"),
+            r#"{"name":"web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+
+        // Normalized interior `.` inclusion and character class match apps/web.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/./web'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/[ws]eb'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // Normalized interior `.` exclusion excludes apps/web.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\n  - '!apps/./web'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        // Brace match past the 64-alternative bound fails closed (declines auto-detection).
+        let mut alts: Vec<String> = (0..64).map(|i| format!("pkg{i}")).collect();
+        alts.push("web".to_owned());
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            format!(
+                "packages:\n  - 'apps/{{{}}}'\noverrides:\n  next: '15.5.0'\n",
+                alts.join(",")
+            ),
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // Unsupported extglob syntax also fails closed.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/@(web|admin)'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+    }
+
+    #[test]
+    fn pnpm_workspace_exclusions_comments_and_override_precedence() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("apps/web");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            app.join("package.json"),
+            r#"{"name":"web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+
+        // Stale package.json workspaces must not restore an app excluded or omitted by pnpm.
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"ws","packageManager":"pnpm@10.34.7","workspaces":["apps/*"],"pnpm":{"overrides":{"next":"15.5.0"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\n  - '!apps/web'\n",
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "onlyBuiltDependencies: []\n",
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        // Comment-only pnpm-workspace.yaml is valid and root-only (detects both root and unrelated child).
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "# comment-only workspace file\n",
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"root-next","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        assert!(detect_nextjs(root.path()));
+
+        // Malformed YAML or invalid packages still fail closed.
+        std::fs::write(root.path().join("pnpm-workspace.yaml"), "packages: [\n").unwrap();
+        assert!(!detect_nextjs(root.path()));
+        assert!(!detect_nextjs(&app));
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages: 'apps/*'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // Active pnpm-workspace.yaml overrides replace legacy package.json pnpm.overrides.
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"ws","dependencies":{"next":"16.5.1"},"pnpm":{"overrides":{"next":"15.5.0"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\noverrides:\n  next: '16.5.1'\n",
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+        assert!(detect_nextjs(root.path()));
+
+        // Empty YAML overrides do not suppress legacy package.json pnpm.overrides.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\noverrides: {}\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+        assert!(!detect_nextjs(root.path()));
     }
 }
