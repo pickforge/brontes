@@ -88,6 +88,8 @@ export interface CreateRunOptions {
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
 const RUN_SUBDIRS = ["screenshots", "logs"] as const;
+// Created on first use, so runs without a video keep their usual layout.
+const LAZY_RUN_SUBDIRS: ReadonlySet<string> = new Set(["videos"]);
 
 function assertValidSlug(slug: string): void {
   if (!SLUG_PATTERN.test(slug) || slug.includes("..")) {
@@ -161,7 +163,9 @@ export class RunHandle {
     await withBoundRunDir(this.#binding, async (runDir) => {
       let target = runDir;
       try {
-        if (subdir !== undefined) target = await runDir.ensureChildDir(subdir);
+        if (subdir !== undefined) {
+          target = LAZY_RUN_SUBDIRS.has(subdir) ? await runDir.ensureChildDir(subdir) : await runDir.openChild(subdir);
+        }
         const staging = await fs.promises.mkdtemp(
           path.join(os.tmpdir(), "pickforge-capture-"),
         );
