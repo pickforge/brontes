@@ -39,6 +39,8 @@ const EXPECTED_TOOLS = [
   "desktop_double_click",
   "desktop_type",
   "desktop_key",
+  "desktop_record_start",
+  "desktop_record_stop",
   "android_start",
   "android_install_apk",
   "android_launch_app",

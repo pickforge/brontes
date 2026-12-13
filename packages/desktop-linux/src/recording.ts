@@ -1,0 +1,292 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  appendAction,
+  beginEvidenceRun,
+  captureRunArtifact,
+  createRun,
+  getSession,
+  isEvidenceEnabled,
+  loadConfig,
+  processIdentityMatches,
+  readProcessIdentity,
+  sanitizeErrorText,
+  sessionDataDir,
+  startDaemon,
+  stopOwnedDaemonGroup,
+  stopPid,
+  withAgentPermit,
+  writeFileAtomic,
+  type EnvLike,
+  type EvidenceAction,
+  type EvidenceVideoEnd,
+  type OwnedDaemonHandle,
+} from "@pickforge/lab-core";
+import { parseDisplayNumber } from "./display.js";
+import { findOnPath, sleep } from "./util.js";
+import { verifyOwnedDisplayTarget } from "./x11-target.js";
+
+const MIB = 1024 * 1024;
+export const DEFAULT_RECORDING_SECONDS = 60;
+export const MAX_RECORDING_SECONDS = 600;
+export const DEFAULT_RECORDING_MIB = 50;
+/** Below the 100 MiB evidence run cap, so one video cannot fill a run alone. */
+export const MAX_RECORDING_MIB = 90;
+const RECORDING_FPS = 15;
+const STARTUP_CHECK_MS = 500;
+const STATE_FILE = "recording.json";
+const VIDEO_FILE = "video.mp4";
+const LOG_NAME = "ffmpeg";
+const LOG_TAIL_BYTES = 2_000;
+
+interface RecordingState {
+  pid: number;
+  startTicks: number;
+  display: string;
+  startedAt: string;
+  maxSeconds: number;
+  maxBytes: number;
+  endedBy?: EvidenceVideoEnd;
+}
+
+export interface StartDesktopRecordingOptions {
+  sessionId: string;
+  env?: EnvLike;
+  maxSeconds?: number;
+  maxMiB?: number;
+}
+
+export interface DesktopRecordingStarted {
+  sessionId: string;
+  display: string;
+  startedAt: string;
+  maxSeconds: number;
+  maxBytes: number;
+}
+
+export interface StopDesktopRecordingOptions {
+  sessionId: string;
+  projectDir: string;
+  env?: EnvLike;
+  /** Evidence `source`, such as "mcp" or "cli". */
+  source: string;
+}
+
+export interface DesktopRecordingStopped {
+  sessionId: string;
+  path: string;
+  runId: string;
+  runDir: string;
+  endedBy: EvidenceVideoEnd;
+  bytes: number;
+  durationMs: number;
+  warnings: string[];
+}
+
+function recordingDir(sessionId: string, env: EnvLike): string {
+  return path.join(sessionDataDir(sessionId, env), "recording");
+}
+
+function boundedInteger(value: number | undefined, fallback: number, max: number, label: string): number {
+  const resolved = value ?? fallback;
+  if (!Number.isSafeInteger(resolved) || resolved < 1 || resolved > max) {
+    throw new Error(`Invalid ${label} ${resolved}: expected an integer from 1 to ${max}`);
+  }
+  return resolved;
+}
+
+/** ffmpeg argv for one capped x11grab recording of `display`. */
+export function buildRecordingArgs(display: string, outPath: string, maxSeconds: number, maxBytes: number): string[] {
+  parseDisplayNumber(display);
+  return [
+    "-hide_banner", "-nostdin", "-loglevel", "error",
+    "-f", "x11grab", "-framerate", String(RECORDING_FPS), "-i", display,
+    "-t", String(maxSeconds), "-fs", String(maxBytes),
+    // H.264 needs even dimensions. Fragmented MP4 stays playable when ffmpeg is killed.
+    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+    "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+    outPath,
+  ];
+}
+
+async function logTail(dir: string): Promise<string> {
+  try {
+    const text = await fs.promises.readFile(path.join(dir, `${LOG_NAME}.log`), "utf8");
+    const tail = sanitizeErrorText(text.slice(-LOG_TAIL_BYTES).trim());
+    return tail === "" ? "" : `: ${tail}`;
+  } catch {
+    return "";
+  }
+}
+
+async function readState(dir: string): Promise<RecordingState | undefined> {
+  try {
+    const state = JSON.parse(await fs.promises.readFile(path.join(dir, STATE_FILE), "utf8")) as RecordingState;
+    return Number.isSafeInteger(state.pid) && Number.isSafeInteger(state.startTicks) ? state : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Stops the recorder when it still runs. True when this call stopped it. */
+async function stopRecorder(state: RecordingState): Promise<boolean> {
+  if (!processIdentityMatches({ pid: state.pid, startTicks: state.startTicks })) return false;
+  // ffmpeg finishes the file on SIGTERM; stopPid escalates to SIGKILL after 5 s.
+  await stopPid(state.pid);
+  return true;
+}
+
+/**
+ * Starts recording the session's own Xvfb display, only after the display is
+ * verified as that session's server. Video cannot be redacted.
+ */
+export async function startDesktopRecording(opts: StartDesktopRecordingOptions): Promise<DesktopRecordingStarted> {
+  const env = opts.env ?? process.env;
+  const { sessionId } = opts;
+  const maxSeconds = boundedInteger(opts.maxSeconds, DEFAULT_RECORDING_SECONDS, MAX_RECORDING_SECONDS, "maxSeconds");
+  const maxBytes = boundedInteger(opts.maxMiB, DEFAULT_RECORDING_MIB, MAX_RECORDING_MIB, "maxMiB") * MIB;
+  const record = await getSession(sessionId, env);
+  const display = record?.desktop?.display;
+  if (record?.status !== "running" || display === undefined) {
+    throw new Error(`Desktop session ${sessionId} is not running`);
+  }
+  if (findOnPath("ffmpeg", env) === null) {
+    throw new Error("ffmpeg is missing from PATH; install ffmpeg to record the desktop");
+  }
+  return withAgentPermit(sessionId, env, async () => {
+    if (await verifyOwnedDisplayTarget(sessionId, display, env) === undefined) {
+      throw new Error(`Refusing to record ${display}: it is not the verified Xvfb display of session ${sessionId}`);
+    }
+    const dir = recordingDir(sessionId, env);
+    await fs.promises.mkdir(path.dirname(dir), { recursive: true });
+    try {
+      await fs.promises.mkdir(dir, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      throw new Error(`Session ${sessionId} already has a recording; stop it before you start another`);
+    }
+    let daemon: OwnedDaemonHandle | undefined;
+    try {
+      // Taken before the spawn, so the duration cap is measured from ffmpeg's start.
+      const startedAt = new Date().toISOString();
+      daemon = await startDaemon("ffmpeg", buildRecordingArgs(display, path.join(dir, VIDEO_FILE), maxSeconds, maxBytes), {
+        logDir: dir, name: LOG_NAME, env: { ...env, DISPLAY: display }, owned: true,
+      });
+      const identity = readProcessIdentity(daemon.pid);
+      await sleep(STARTUP_CHECK_MS);
+      if (identity === undefined || daemon.child.exitCode !== null || daemon.child.signalCode !== null) {
+        throw new Error(`ffmpeg exited before recording started${await logTail(dir)}`);
+      }
+      const state: RecordingState = { ...identity, display, startedAt, maxSeconds, maxBytes };
+      await writeFileAtomic(path.join(dir, STATE_FILE), `${JSON.stringify(state)}\n`);
+      daemon.release();
+      return { sessionId, display, startedAt, maxSeconds, maxBytes };
+    } catch (error) {
+      if (daemon !== undefined) await stopOwnedDaemonGroup(daemon);
+      await fs.promises.rm(dir, { recursive: true, force: true });
+      throw error;
+    }
+  });
+}
+
+/**
+ * Stops a running recording without storing it, and marks why. The video
+ * stays staged until an explicit stop stores it, and a new recording needs an
+ * explicit start. Used before human control and at session teardown.
+ */
+export async function interruptDesktopRecording(
+  sessionId: string,
+  env: EnvLike,
+  endedBy: "takeover" | "session-ended",
+): Promise<boolean> {
+  const dir = recordingDir(sessionId, env);
+  const state = await readState(dir);
+  if (state === undefined || state.endedBy !== undefined || !(await stopRecorder(state))) return false;
+  await writeFileAtomic(path.join(dir, STATE_FILE), `${JSON.stringify({ ...state, endedBy })}\n`);
+  return true;
+}
+
+async function inferredEnd(sessionId: string, env: EnvLike, state: RecordingState, bytes: number, endedAt: number): Promise<EvidenceVideoEnd> {
+  // ffmpeg can stop a little past -fs, or just before it at a packet boundary.
+  if (bytes >= state.maxBytes * 0.95) return "size-cap";
+  if (endedAt - Date.parse(state.startedAt) >= state.maxSeconds * 1000 - 1_000) return "duration-cap";
+  const record = await getSession(sessionId, env).catch(() => undefined);
+  return record?.status === "running" ? "exited" : "session-ended";
+}
+
+interface VideoOutcome {
+  endedBy: EvidenceVideoEnd;
+  bytes: number;
+  durationMs: number;
+  warnings: string[];
+}
+
+async function storeVideo(
+  opts: StopDesktopRecordingOptions, env: EnvLike, state: RecordingState, video: string, outcome: VideoOutcome,
+): Promise<{ path: string; runId: string; runDir: string }> {
+  const { sessionId, projectDir } = opts;
+  const { endedBy, warnings } = outcome;
+  // An ended session's evidence run is already finalized; a new one would never be.
+  const running = (await getSession(sessionId, env).catch(() => undefined))?.status === "running";
+  const evidence = running && isEvidenceEnabled(await loadConfig(projectDir, env));
+  const run = evidence
+    ? (await beginEvidenceRun(projectDir, sessionId, { slug: "computer-use" }, env)).run
+    : await createRun(projectDir, "desktop-video", { sessionId }, env);
+  const name = `desktop-${state.startedAt.replace(/[^0-9TZ]/g, "")}.mp4`;
+  const outPath = await captureRunArtifact(run, "videos", name, (out) => fs.promises.copyFile(video, out));
+  const relative = path.relative(run.dir, outPath);
+  if (evidence) {
+    const action: EvidenceAction = {
+      actionId: crypto.randomUUID(), source: opts.source, tool: "desktop_record_stop", sessionId,
+      startedAt: state.startedAt, durationMs: outcome.durationMs, status: endedBy === "exited" ? "error" : "ok",
+      artifacts: [relative],
+      video: { path: relative, endedBy, maxSeconds: state.maxSeconds, maxBytes: state.maxBytes, bytes: outcome.bytes },
+    };
+    if (warnings.length > 0) action.error = warnings[0];
+    if ((await appendAction(run, action)).outcome === "capped") {
+      warnings.push("The evidence run cap is reached; the video is in the run but not in its report");
+    }
+  } else {
+    await run.addArtifact("other", name, outPath);
+    await run.finish("completed");
+  }
+  return { path: outPath, runId: run.runId, runDir: run.dir };
+}
+
+/**
+ * Stops the session's recording when it still runs, and stores the video in
+ * the active evidence run, or in a one-shot run when evidence is off or the
+ * session has ended.
+ */
+export async function stopDesktopRecording(opts: StopDesktopRecordingOptions): Promise<DesktopRecordingStopped> {
+  const env = opts.env ?? process.env;
+  const { sessionId } = opts;
+  const dir = recordingDir(sessionId, env);
+  // Claiming the directory by rename makes a second stop report no recording.
+  const claimed = `${dir}-${crypto.randomUUID()}`;
+  try {
+    await fs.promises.rename(dir, claimed);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    throw new Error(`Session ${sessionId} has no recording to stop`);
+  }
+  try {
+    const state = await readState(claimed);
+    if (state === undefined) throw new Error(`Recording state for session ${sessionId} is unreadable; the recording was discarded`);
+    let endedBy = state.endedBy;
+    if (endedBy === undefined && (await stopRecorder(state))) endedBy = "request";
+    const video = path.join(claimed, VIDEO_FILE);
+    const stat = await fs.promises.stat(video).catch(() => undefined);
+    if (stat === undefined || stat.size === 0) throw new Error(`ffmpeg wrote no video${await logTail(claimed)}`);
+    endedBy ??= await inferredEnd(sessionId, env, state, stat.size, stat.mtimeMs);
+    const durationMs = Math.max(0, Math.round(stat.mtimeMs - Date.parse(state.startedAt)));
+    const warnings = endedBy === "exited" ? [`ffmpeg exited early${await logTail(claimed)}`] : [];
+
+    const stored = await storeVideo(opts, env, state, video, { endedBy, bytes: stat.size, durationMs, warnings });
+    return { sessionId, ...stored, endedBy, bytes: stat.size, durationMs, warnings };
+  } finally {
+    await fs.promises.rm(claimed, { recursive: true, force: true });
+  }
+}

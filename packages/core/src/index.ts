@@ -155,6 +155,8 @@ export {
   type EvidenceAction,
   type EvidenceActionStatus,
   type EvidenceCaptureLink,
+  type EvidenceVideoEnd,
+  type EvidenceVideoLink,
   type EvidenceInputState,
   type EvidenceRecord,
   type EvidenceTruncationRecord,

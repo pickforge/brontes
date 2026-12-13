@@ -34,6 +34,8 @@ import {
   screenshot,
   screenshotMetadata,
   scroll,
+  startDesktopRecording,
+  stopDesktopRecording,
   typeText,
   verifyOwnedDisplayTarget,
   waitForWindow,
@@ -437,6 +439,46 @@ export async function runDesktopScreenshot(
       lines.push(`run: ${data.runId}`);
     }
     return { data, lines };
+  });
+}
+
+export interface DesktopRecordStartOptions extends DesktopCommandOptions {
+  maxSeconds?: string;
+  maxMib?: string;
+}
+
+export async function runDesktopRecordStart(opts: DesktopRecordStartOptions): Promise<number> {
+  return runReported(opts, async () => {
+    const { id } = await resolveDesktop(opts);
+    const started = await startDesktopRecording({
+      sessionId: id,
+      maxSeconds: opts.maxSeconds === undefined ? undefined : parseIntArg(opts.maxSeconds, "--max-seconds"),
+      maxMiB: opts.maxMib === undefined ? undefined : parseIntArg(opts.maxMib, "--max-mib"),
+    });
+    return {
+      data: { ...started },
+      lines: [
+        `recording ${started.display} for session ${id} (caps: ${started.maxSeconds} s, ${started.maxBytes / (1024 * 1024)} MiB)`,
+        "warning: video cannot be redacted; never record screens that show secrets",
+      ],
+    };
+  });
+}
+
+export async function runDesktopRecordStop(opts: DesktopCommandOptions): Promise<number> {
+  return runReported(opts, async () => {
+    const sessionId = opts.session ?? (await resolveDesktop(opts)).id;
+    const { warnings, ...stopped } = await stopDesktopRecording({
+      sessionId, projectDir: resolveProjectDir(opts), source: "cli",
+    });
+    return {
+      data: warnings.length > 0 ? { ...stopped, warnings } : stopped,
+      lines: [
+        `video saved to ${stopped.path} (ended by ${stopped.endedBy})`,
+        `run: ${stopped.runId}`,
+        ...warnings.map((warning) => `warning: ${warning}`),
+      ],
+    };
   });
 }
 

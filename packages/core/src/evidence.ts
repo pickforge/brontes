@@ -113,6 +113,20 @@ export interface EvidenceAction {
   captures?: EvidenceCaptureLink[];
   /** Captured or unavailable UI tree, log, or report artifacts (#388). */
   textArtifacts?: EvidenceTextArtifactRecord[];
+  /** Desktop video this action stored, and what ended the recording (#365). */
+  video?: EvidenceVideoLink;
+}
+
+/** What ended a desktop recording. */
+export type EvidenceVideoEnd = "request" | "duration-cap" | "size-cap" | "takeover" | "session-ended" | "exited";
+
+export interface EvidenceVideoLink {
+  /** Run-relative path, also listed in the action's `artifacts`. */
+  path: string;
+  endedBy: EvidenceVideoEnd;
+  maxSeconds: number;
+  maxBytes: number;
+  bytes: number;
 }
 
 /** The single, deterministic marker appended when the evidence cap is reached. */

@@ -161,7 +161,7 @@ export class RunHandle {
     await withBoundRunDir(this.#binding, async (runDir) => {
       let target = runDir;
       try {
-        if (subdir !== undefined) target = await runDir.openChild(subdir);
+        if (subdir !== undefined) target = await runDir.ensureChildDir(subdir);
         const staging = await fs.promises.mkdtemp(
           path.join(os.tmpdir(), "pickforge-capture-"),
         );

@@ -129,6 +129,27 @@ describe("renderEvidenceHtml", () => {
   });
 });
 
+describe("evidence report desktop video", () => {
+  it("links a listed run video, says which cap ended it, and never links an unsafe path", () => {
+    const video = (actionId: string, file: string, endedBy: "duration-cap" | "size-cap" | "request") => action({
+      actionId, tool: "desktop_record_stop", artifacts: [file],
+      video: { path: file, endedBy, maxSeconds: 30, maxBytes: 5 * 1024 * 1024, bytes: 1 },
+    });
+    const records = [
+      video("a", "videos/a.mp4", "duration-cap"),
+      video("b", "videos/b.mp4", "size-cap"),
+      video("c", "https://evil.invalid/x.mp4", "request"),
+    ];
+    const html = renderEvidenceHtml(evidenceManifest(), records, new Set());
+    expect(html).toContain('href="videos/a.mp4"');
+    expect(html).toContain("the duration cap (30 s) ended it");
+    expect(html).toContain("the size cap (5 MiB) ended it");
+    expect(html).not.toMatch(/href="https:\/\/evil\.invalid/);
+    const report = renderRunReport(evidenceManifest(), "/tmp/evidence", records).join("\n");
+    expect(report).toContain("- Video: videos/a.mp4 (the duration cap (30 s) ended it)");
+  });
+});
+
 describe("writeEvidenceReport", () => {
   it("writes a static filmstrip and embeds only regular confined screenshots", async () => {
     const run = await createRun(projectDir, "filmstrip", {

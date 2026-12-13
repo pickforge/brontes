@@ -58,6 +58,8 @@ const EXPECTED_TOOLS = [
   "desktop_key",
   "desktop_launch",
   "desktop_move",
+  "desktop_record_start",
+  "desktop_record_stop",
   "desktop_screenshot",
   "desktop_scroll",
   "desktop_type",

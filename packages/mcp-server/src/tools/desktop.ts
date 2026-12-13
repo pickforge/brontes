@@ -49,6 +49,7 @@ import {
   type ServerContext,
   type ToolReport,
 } from "../context.js";
+import { registerDesktopRecordingTools } from "./desktop-recording.js";
 import {
   evidenceStatus, withMcpEvidence,
   type EvidenceOperationContext, type EvidenceRecordMeta, type McpEvidenceOptions,
@@ -1069,4 +1070,5 @@ export function registerDesktopTools(
   registerDoubleClickTool(server, ctx);
   registerTypeTool(server, ctx);
   registerKeyTool(server, ctx);
+  registerDesktopRecordingTools(server, ctx);
 }
