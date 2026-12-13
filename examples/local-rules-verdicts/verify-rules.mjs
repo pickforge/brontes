@@ -540,7 +540,7 @@ function skipInlineWs(text, from) {
 }
 
 const FORBIDDEN_SINGLE_LINE_CHARS_RE =
-  /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu;
+  /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu;
 
 function sanitizeExcludedSpan(raw) {
   const cleaned = raw.replace(FORBIDDEN_SINGLE_LINE_CHARS_RE, " ");
@@ -981,7 +981,7 @@ function scanPreambleVersions(preambleParagraphs, linkRefDefs) {
   for (const para of preambleParagraphs) {
     const scannable = stripInlineSpansForVersionScan(para, linkRefDefs);
     for (const paraLine of scannable.split("\n")) {
-      const versionMatch = /^[ ]{0,3}Version:[ \t]*(.+?)[ \t]*$/.exec(paraLine);
+      const versionMatch = /^[ ]{0,3}Version:[ \t]*([\s\S]+?)[ \t]*$/.exec(paraLine);
       if (versionMatch) versions.push(versionMatch[1]);
     }
   }
