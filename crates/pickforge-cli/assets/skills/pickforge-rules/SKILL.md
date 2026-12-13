@@ -73,7 +73,11 @@ For the three core local rules on Android:
    `token=[REDACTED]`), search the unredacted run-scoped stream for the known
    synthetic canaries **before** redaction while keeping redaction enabled for
    any output or stored evidence artifact (`pickforge evidence record` always
-   redacts ingested text files before storing them). If only redacted log text
+   redacts ingested text files before storing them). Save the run-scoped logcat
+   stream to a file, compute its SHA-256 digest (`sha256sum /absolute/path/logcat.txt`)
+   and search those exact bytes, then pass that `sourceSha256` on the
+   `android-logcat` artifact in `pickforge evidence record` so the recorded
+   verdict is bound to the exact log bytes checked. If only redacted log text
    is available and it cannot confirm whether a canary appeared before masking
    (for example `[REDACTED]` appears in the run-scoped interval), mark the rule
    `unverified`. If any canary matches after the run-start marker, mark
@@ -109,7 +113,7 @@ pickforge evidence record --project-dir "$PWD" --input - <<'JSON'
     "observations": [],
     "artifacts": [
       { "kind": "tree", "origin": "android-ui-tree", "label": "Intake UI tree", "source": "/abs/ui-tree.xml", "sourceSha256": "<sourceSha256 from pickforge-lab android a11y-check>", "capturedAt": "2026-10-28T16:00:00Z" },
-      { "kind": "log", "origin": "android-logcat", "label": "Intake logcat", "source": "/abs/logcat.txt", "capturedAt": "2026-10-28T16:00:01Z" }
+      { "kind": "log", "origin": "android-logcat", "label": "Intake logcat", "source": "/abs/logcat.txt", "sourceSha256": "<sha256 of the searched logcat file>", "capturedAt": "2026-10-28T16:00:01Z" }
     ]
   },
   "after": { "summary": "Completed intake rules pass.", "observations": [], "artifacts": [] },

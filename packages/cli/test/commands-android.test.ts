@@ -656,5 +656,26 @@ describe("pickforge-lab android (fake adb)", () => {
     const badUtf8 = await runCli(["android", "a11y-check", badUtf8File, "--strict-labels", "--json"], env);
     expect(badUtf8.code).toBe(1);
     expect(parseJson(badUtf8).errors.join("\n")).toMatch(/valid UTF-8/i);
-  }, cliSpawnTimeout(4));
+
+    const dupProtoFile = path.join(tmpDir, "dup-proto.xml");
+    fs.writeFileSync(
+      dupProtoFile,
+      '<?xml version="1.0"?><hierarchy rotation="0"><node __proto__="a" __proto__="b" clickable="true" text="Save" bounds="[0,0][200,200]" /></hierarchy>',
+    );
+    const dupProto = await runCli(["android", "a11y-check", dupProtoFile, "--strict-labels", "--json"], env);
+    expect(dupProto.code).toBe(1);
+    expect(parseJson(dupProto).errors.join("\n")).toMatch(/malformed or truncated/i);
+
+    const doubleBomFile = path.join(tmpDir, "double-bom.xml");
+    fs.writeFileSync(
+      doubleBomFile,
+      Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf]),
+        Buffer.from('<?xml version="1.0"?><hierarchy rotation="0"><node clickable="true" text="Save" bounds="[0,0][200,200]" /></hierarchy>'),
+      ]),
+    );
+    const doubleBom = await runCli(["android", "a11y-check", doubleBomFile, "--strict-labels", "--json"], env);
+    expect(doubleBom.code).toBe(1);
+    expect(parseJson(doubleBom).errors.join("\n")).toMatch(/malformed or truncated/i);
+  }, cliSpawnTimeout(6));
 });

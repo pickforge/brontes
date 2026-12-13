@@ -121,7 +121,8 @@ function readXmlOpenTagTail(
   xml: string,
   start: number,
 ): { attrs: Record<string, string>; selfClosing: boolean; next: number } | null {
-  const attrs: Record<string, string> = {};
+  const seen = new Set<string>();
+  const attrs: Record<string, string> = Object.create(null) as Record<string, string>;
   let pos = start;
   while (pos < xml.length) {
     const afterWs = skipWs(xml, pos);
@@ -131,7 +132,8 @@ function readXmlOpenTagTail(
     }
     if (afterWs === pos) return null;
     const pair = readXmlAttrPair(xml, afterWs);
-    if (pair === null || Object.prototype.hasOwnProperty.call(attrs, pair.name)) return null;
+    if (pair === null || seen.has(pair.name)) return null;
+    seen.add(pair.name);
     attrs[pair.name] = pair.value;
     pos = pair.next;
   }

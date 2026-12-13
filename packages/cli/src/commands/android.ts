@@ -665,7 +665,7 @@ function readSavedUiTreeBytes(xmlPath: string): { path: string; bytes: Buffer; s
 function decodeStrictUiTree(bytes: Buffer, resolvedPath: string) {
   let xml: string;
   try {
-    xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    xml = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     throw new Error(`UI tree XML is not valid UTF-8: ${resolvedPath}`);
   }
