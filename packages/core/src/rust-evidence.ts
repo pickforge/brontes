@@ -176,9 +176,29 @@ async function readScreenshots(
   return { screenshots: present, missingScreenshots: missing };
 }
 
+const INVISIBLE_DISPLAY_SINGLES = new Set([0x00ad, 0x034f, 0x061c, 0x180e, 0xfeff]);
+const INVISIBLE_DISPLAY_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x200b, 0x200f],
+  [0x202a, 0x202e],
+  [0x2060, 0x206f],
+];
+
+function isInvisibleDisplayCode(code: number): boolean {
+  if (INVISIBLE_DISPLAY_SINGLES.has(code)) return true;
+  return INVISIBLE_DISPLAY_RANGES.some(([lo, hi]) => code >= lo && code <= hi);
+}
+
+function stripInvisibleDisplayChars(value: string): string {
+  let out = "";
+  for (let i = 0; i < value.length; i += 1) {
+    if (!isInvisibleDisplayCode(value.charCodeAt(i))) out += value[i]!;
+  }
+  return out;
+}
+
 interface PhaseRef { phase: "before" | "step" | "after"; step?: string; value: JsonObject }
 function normalizeDisplayKey(value: string): string {
-  return value.trim().replace(/\s+/g, " ");
+  return stripInvisibleDisplayChars(value).trim().replace(/\s+/g, " ");
 }
 
 function disambiguateDisplayStrings(bases: readonly string[]): string[] {

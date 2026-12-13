@@ -910,7 +910,7 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
     assert!(pass_report.contains("R-A11Y-LABEL"));
     assert!(pass_report.contains("not found in this run; log search is not proof of absence"));
     assert!(pass_report.contains(
-        "**R-A11Y-CONTRAST — Body text contrast ratio is at least 4.5:1** (unverified, uncheckable; phase: before)"
+        "**R-A11Y-CONTRAST** — Body text contrast ratio is at least 4.5:1 (unverified, uncheckable; phase: before)"
     ));
 
     // 3. Reject epistemic violations: uncheckable marked passed, log-search missing disclaimer, ungrounded verdict, unknown evidence label.
@@ -1251,8 +1251,8 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
         ws_report.contains("; step: save intake (2)): Checked second step."),
         "{ws_report}"
     );
-    assert!(ws_report.contains("- **R check (1) —"), "{ws_report}");
-    assert!(ws_report.contains("- **R check (2) —"), "{ws_report}");
+    assert!(ws_report.contains("- **R check (1)** —"), "{ws_report}");
+    assert!(ws_report.contains("- **R check (2)** —"), "{ws_report}");
     assert!(
         ws_report.contains("phase: step:save intake (2)"),
         "{ws_report}"
@@ -1370,11 +1370,136 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
         "{entity_report}"
     );
     assert!(
-        entity_report.contains(r"- **R\&copy; — Entity rule**"),
+        entity_report.contains(r"- **R\&copy;** — Entity rule"),
         "{entity_report}"
     );
     assert!(
-        entity_report.contains("- **R© — Literal rule**"),
+        entity_report.contains("- **R©** — Literal rule"),
         "{entity_report}"
+    );
+    // Invisible zero-width characters (e.g. U+FEFF) cannot make distinct step labels or rule IDs
+    // look identical, and rule ID / title use separate Markdown spans so embedded `—` stays clear.
+    let mut zw_doc = build_envelope(&tree_pass, &log_pass, true, true);
+    zw_doc["steps"] = serde_json::json!([
+        {
+            "label": "save",
+            "summary": "Plain save.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "T1", "unavailable": "timeout", "capturedAt": "2026-10-28T16:03:00Z" }
+            ]
+        },
+        {
+            "label": "save\u{FEFF}",
+            "summary": "BOM save.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "T1", "unavailable": "timeout", "capturedAt": "2026-10-28T16:03:01Z" }
+            ]
+        }
+    ]);
+    zw_doc["ruleResults"] = serde_json::json!([
+        {
+            "id": "R",
+            "title": "Labels — Check",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save",
+            "evidence": ["T1"],
+            "summary": "First."
+        },
+        {
+            "id": "R\u{FEFF}",
+            "title": "BOM variant",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save",
+            "evidence": ["T1"],
+            "summary": "Second."
+        },
+        {
+            "id": "R — Labels",
+            "title": "Check",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save\u{FEFF}",
+            "evidence": ["T1"],
+            "summary": "Third."
+        }
+    ]);
+    let zw_rec = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&zw_doc).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_840),
+    )
+    .unwrap();
+    let zw_report = std::fs::read_to_string(&zw_rec.report_path).unwrap();
+    assert!(zw_report.contains("## Step: save (1)"), "{zw_report}");
+    assert!(
+        zw_report.contains("## Step: save\u{FEFF} (2)"),
+        "{zw_report}"
+    );
+    assert!(zw_report.contains("[step:save (1) #0] T1"), "{zw_report}");
+    assert!(
+        zw_report.contains("[step:save\u{FEFF} (2) #0] T1"),
+        "{zw_report}"
+    );
+    assert!(
+        zw_report.contains("- **R (1)** — Labels — Check"),
+        "{zw_report}"
+    );
+    assert!(
+        zw_report.contains("- **R\u{FEFF} (2)** — BOM variant"),
+        "{zw_report}"
+    );
+    assert!(
+        zw_report.contains("- **R — Labels** — Check"),
+        "{zw_report}"
+    );
+    // Legacy recordings without ruleResults just under the 1 MiB input limit still succeed even
+    // when generated metadata and pretty-printing push stored evidence.json past 1 MiB.
+    let mut legacy_big = build_envelope(&tree_pass, &log_pass, false, false);
+    legacy_big.as_object_mut().unwrap().remove("ruleResults");
+    let big_obs: Vec<serde_json::Value> = (0..16)
+        .map(|j| {
+            serde_json::json!({
+                "label": format!("obs-{j}"),
+                "value": "v".repeat(1980)
+            })
+        })
+        .collect();
+    let big_steps: Vec<serde_json::Value> = (0..32)
+        .map(|i| {
+            serde_json::json!({
+                "label": format!("step-{i}"),
+                "summary": "s".repeat(500),
+                "observations": big_obs,
+                "artifacts": []
+            })
+        })
+        .collect();
+    legacy_big["steps"] = serde_json::Value::Array(big_steps);
+    let legacy_big_bytes = serde_json::to_vec(&legacy_big).unwrap();
+    assert!(legacy_big_bytes.len() < 1024 * 1024);
+    let legacy_big_rec = record_at(
+        &project,
+        &env,
+        &legacy_big_bytes,
+        UNIX_EPOCH + Duration::from_secs(1_704_067_900),
+    )
+    .unwrap();
+    assert!(
+        std::fs::metadata(&legacy_big_rec.evidence_path)
+            .unwrap()
+            .len()
+            > 1024 * 1024
     );
 }

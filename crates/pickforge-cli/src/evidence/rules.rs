@@ -656,7 +656,7 @@ pub(super) fn render_rule_results(
             .map(|p| format!("; phase: {}", display_phase_markdown(p, display_phases)))
             .unwrap_or_default();
         out.push_str(&format!(
-            "- **{display_id} — {}** ({}, {}{phase_note})\n",
+            "- **{display_id}** — {} ({}, {}{phase_note})\n",
             normalize_markdown(&rule.title),
             rule.status.name(),
             rule.method.name(),

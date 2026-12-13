@@ -1552,7 +1552,7 @@ fn build_run(
     };
     let mut json = serde_json::to_vec_pretty(&doc).expect("typed evidence serializes");
     json.push(b'\n');
-    if json.len() as u64 > MAX_INPUT_BYTES {
+    if !doc.rule_results.is_empty() && json.len() as u64 > MAX_INPUT_BYTES {
         json = serde_json::to_vec(&doc).expect("typed evidence serializes");
         json.push(b'\n');
         if json.len() as u64 > MAX_INPUT_BYTES {
@@ -2147,29 +2147,52 @@ fn normalize_markdown(value: &str) -> String {
 pub(super) fn normalize_markdown_entity_safe(value: &str) -> String {
     normalize_markdown_with_amp(value, true)
 }
+fn is_invisible_display_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
+}
+
+fn display_collision_key(label: &str) -> String {
+    label
+        .chars()
+        .filter(|&ch| !is_invisible_display_char(ch))
+        .collect()
+}
+
 pub(super) fn disambiguate_markdown_labels(bases: &[String]) -> Vec<String> {
+    let keys: Vec<String> = bases.iter().map(|b| display_collision_key(b)).collect();
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for base in bases {
+    for (base, key) in bases.iter().zip(keys.iter()) {
         if !base.is_empty() {
-            *counts.entry(base.as_str()).or_insert(0) += 1;
+            *counts.entry(key.as_str()).or_insert(0) += 1;
         }
     }
     let mut used: std::collections::HashSet<String> = counts
         .iter()
         .filter(|&(_, &count)| count == 1)
-        .map(|(&base, _)| base.to_owned())
+        .map(|(&key, _)| key.to_owned())
         .collect();
     bases
         .iter()
+        .zip(keys.iter())
         .enumerate()
-        .map(|(index, base)| {
-            if base.is_empty() || counts.get(base.as_str()).copied().unwrap_or(0) == 1 {
+        .map(|(index, (base, key))| {
+            if base.is_empty() || counts.get(key.as_str()).copied().unwrap_or(0) == 1 {
                 return base.clone();
             }
             let mut n = index + 1;
             loop {
                 let candidate = format!("{base} ({n})");
-                if used.insert(candidate.clone()) {
+                if used.insert(display_collision_key(&candidate)) {
                     return candidate;
                 }
                 n += 1;
