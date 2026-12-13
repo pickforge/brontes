@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -370,19 +371,32 @@ async function probeDisplayWithinBudget(
   });
 }
 
-async function captureAndroidPairedPng(params: {
-  ctx: ServerContext;
-  serial: string;
-  run: RunHandle;
+interface StagedPairedCapture {
+  stagingDir: string;
+  stagedPath: string;
   fileName: string;
   phase: "before" | "after";
-  artifacts: string[];
-  record: EvidenceRecordMeta;
+  pngSize: PngSize;
+  before: AndroidDisplayMapping | undefined;
+  after: AndroidDisplayMapping | undefined;
+}
+
+async function cleanupStagedCapture(staged: StagedPairedCapture | undefined): Promise<void> {
+  if (staged === undefined) return;
+  await fs.promises.rm(staged.stagingDir, { recursive: true, force: true }).catch(() => {});
+}
+
+async function stageAndroidPairedPng(params: {
+  ctx: ServerContext;
+  serial: string;
+  fileName: string;
+  phase: "before" | "after";
   beforeProbe?: AndroidDisplayMapping;
   signal?: AbortSignal;
   deadlineMs?: number;
-}): Promise<AndroidDisplayMapping | undefined> {
-  if (params.signal?.aborted) return undefined;
+}): Promise<{ capture?: StagedPairedCapture; mapping?: AndroidDisplayMapping }> {
+  if (params.signal?.aborted) return {};
+  let stagingDir: string | undefined;
   try {
     const before =
       params.beforeProbe ??
@@ -392,48 +406,80 @@ async function captureAndroidPairedPng(params: {
         params.signal,
         params.deadlineMs,
       ));
-    if (params.signal?.aborted) return undefined;
+    if (params.signal?.aborted) return {};
     const captureBudget = remainingEvidenceBudgetMs(params.deadlineMs);
-    if (captureBudget !== undefined && captureBudget <= 0) return before;
-    let pngSize: PngSize | undefined;
-    const outPath = await captureRunArtifact(
-      params.run,
-      "screenshots",
-      params.fileName,
-      async (dest) => {
-        await screenshot({
-          serial: params.serial,
-          outPath: dest,
-          env: params.ctx.env,
-          timeoutMs: captureBudget,
-          signal: params.signal,
-        });
-        pngSize = await readValidatedPngSize(dest);
-        if (pngSize === undefined) {
-          throw new Error("Android paired capture did not produce a valid PNG");
-        }
-        if (params.signal?.aborted) {
-          throw new Error("Android paired capture aborted before publication");
-        }
-      },
-    );
-    if (params.signal?.aborted) {
-      await params.run.removeArtifact("screenshots", params.fileName).catch(() => {});
-      return undefined;
+    if (captureBudget !== undefined && captureBudget <= 0) return { mapping: before };
+    stagingDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pickforge-android-tap-"));
+    const stagedPath = path.join(stagingDir, params.fileName);
+    await screenshot({
+      serial: params.serial,
+      outPath: stagedPath,
+      env: params.ctx.env,
+      timeoutMs: captureBudget,
+      signal: params.signal,
+    });
+    const pngSize = await readValidatedPngSize(stagedPath);
+    if (pngSize === undefined || params.signal?.aborted) {
+      await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      return {};
     }
-    params.artifacts.push(outPath);
     const after = await probeDisplayWithinBudget(
       params.serial,
       params.ctx.env,
       params.signal,
       params.deadlineMs,
     );
-    if (pngSize !== undefined) {
-      recordAndroidCaptureLink(params.record, outPath, params.phase, pngSize, before, after);
+    if (params.signal?.aborted) {
+      await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      return {};
     }
-    return after;
+    return {
+      capture: {
+        stagingDir,
+        stagedPath,
+        fileName: params.fileName,
+        phase: params.phase,
+        pngSize,
+        before,
+        after,
+      },
+      mapping: after,
+    };
   } catch {
-    return undefined;
+    if (stagingDir !== undefined) {
+      await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    }
+    return {};
+  }
+}
+
+async function publishStagedPairedPng(
+  run: RunHandle,
+  staged: StagedPairedCapture,
+  artifacts: string[],
+  record: EvidenceRecordMeta,
+): Promise<void> {
+  try {
+    if (await isEvidenceTruncated(run).catch(() => true)) return;
+    const outPath = await captureRunArtifact(
+      run,
+      "screenshots",
+      staged.fileName,
+      async (dest) => {
+        await fs.promises.copyFile(staged.stagedPath, dest);
+      },
+    );
+    artifacts.push(outPath);
+    recordAndroidCaptureLink(
+      record,
+      outPath,
+      staged.phase,
+      staged.pngSize,
+      staged.before,
+      staged.after,
+    );
+  } catch {
+    // Optional paired screenshot publication must never mask tap outcome.
   }
 }
 
@@ -546,6 +592,7 @@ interface PostTapEvidenceOptions {
   evidence: EvidenceOperationContext;
   artifacts: string[];
   beforeTap: AndroidDisplayMapping | undefined;
+  stagedBefore: StagedPairedCapture | undefined;
   canPair: boolean;
   tapError: unknown;
   signal: AbortSignal | undefined;
@@ -555,35 +602,63 @@ async function capturePreTapDisplayMapping(
   ctx: ServerContext,
   serial: string,
   evidence: EvidenceOperationContext,
-  artifacts: string[],
   canPair: boolean,
   signal: AbortSignal | undefined,
-): Promise<AndroidDisplayMapping | undefined> {
+): Promise<{ mapping?: AndroidDisplayMapping; staged?: StagedPairedCapture }> {
   const preTapDeadline = Date.now() + OPTIONAL_TAP_EVIDENCE_BUDGET_MS;
-  const { actionId, run, record } = evidence;
-  let beforeTap: AndroidDisplayMapping | undefined;
+  const { actionId, run } = evidence;
+  let mapping: AndroidDisplayMapping | undefined;
+  let staged: StagedPairedCapture | undefined;
   if (canPair && run !== undefined) {
-    beforeTap = await captureAndroidPairedPng({
+    const result = await stageAndroidPairedPng({
       ctx,
       serial,
-      run,
       fileName: `${actionId}-before.png`,
       phase: "before",
-      artifacts,
-      record,
       signal,
       deadlineMs: preTapDeadline,
     });
+    mapping = result.mapping;
+    staged = result.capture;
   }
-  if (!signal?.aborted && run !== undefined && beforeTap === undefined) {
-    beforeTap = await probeDisplayWithinBudget(serial, ctx.env, signal, preTapDeadline);
+  if (!signal?.aborted && run !== undefined && mapping === undefined) {
+    mapping = await probeDisplayWithinBudget(serial, ctx.env, signal, preTapDeadline);
   }
-  return beforeTap;
+  return { mapping, staged };
+}
+
+async function captureAndPublishAfterTapPng(
+  opts: PostTapEvidenceOptions,
+  afterTap: AndroidDisplayMapping | undefined,
+  postTapDeadline: number,
+): Promise<void> {
+  const { ctx, serial, evidence, artifacts, canPair, signal } = opts;
+  const { actionId, run, record } = evidence;
+  if (!canPair || run === undefined || signal?.aborted) return;
+  const stagedAfter = await stageAndroidPairedPng({
+    ctx,
+    serial,
+    fileName: `${actionId}-after.png`,
+    phase: "after",
+    beforeProbe: afterTap,
+    signal,
+    deadlineMs: postTapDeadline,
+  });
+  try {
+    if (stagedAfter.capture !== undefined && !signal?.aborted) {
+      await publishStagedPairedPng(run, stagedAfter.capture, artifacts, record);
+    }
+  } finally {
+    await cleanupStagedCapture(stagedAfter.capture);
+  }
 }
 
 async function finalizePostTapEvidence(opts: PostTapEvidenceOptions): Promise<void> {
-  const { ctx, serial, evidence, artifacts, beforeTap, canPair, tapError, signal } = opts;
-  const { actionId, run, record } = evidence;
+  const { ctx, serial, evidence, artifacts, beforeTap, stagedBefore, tapError, signal } = opts;
+  const { run, record } = evidence;
+  if (stagedBefore !== undefined && run !== undefined) {
+    await publishStagedPairedPng(run, stagedBefore, artifacts, record);
+  }
   const postTapDeadline = Date.now() + OPTIONAL_TAP_EVIDENCE_BUDGET_MS;
   const afterTap =
     run === undefined || signal?.aborted
@@ -600,20 +675,7 @@ async function finalizePostTapEvidence(opts: PostTapEvidenceOptions): Promise<vo
     };
   }
   if (tapError !== undefined) throw tapError;
-  if (canPair && run !== undefined && !signal?.aborted) {
-    await captureAndroidPairedPng({
-      ctx,
-      serial,
-      run,
-      fileName: `${actionId}-after.png`,
-      phase: "after",
-      artifacts,
-      record,
-      beforeProbe: afterTap,
-      signal,
-      deadlineMs: postTapDeadline,
-    });
-  }
+  await captureAndPublishAfterTapPng(opts, afterTap, postTapDeadline);
 }
 
 async function runPairedAndroidTap(opts: PairedTapRunOptions): Promise<void> {
@@ -621,33 +683,31 @@ async function runPairedAndroidTap(opts: PairedTapRunOptions): Promise<void> {
   throwIfRequestAborted(signal, "before evidence capture");
   const canPair =
     evidence.run !== undefined && !(await isEvidenceTruncated(evidence.run).catch(() => true));
-  const beforeTap = await capturePreTapDisplayMapping(
-    ctx,
-    target.serial,
-    evidence,
-    artifacts,
-    canPair,
-    signal,
-  );
-  throwIfRequestAborted(signal, "before sending tap");
-  evidence.record.inputState = "attempted";
-  let tapError: unknown;
+  const preTap = await capturePreTapDisplayMapping(ctx, target.serial, evidence, canPair, signal);
   try {
-    await tap({ serial: target.serial, x, y, env: ctx.env, signal });
-    evidence.record.inputState = "completed";
-  } catch (error) {
-    tapError = error;
+    throwIfRequestAborted(signal, "before sending tap");
+    evidence.record.inputState = "attempted";
+    let tapError: unknown;
+    try {
+      await tap({ serial: target.serial, x, y, env: ctx.env, signal });
+      evidence.record.inputState = "completed";
+    } catch (error) {
+      tapError = error;
+    }
+    await finalizePostTapEvidence({
+      ctx,
+      serial: target.serial,
+      evidence,
+      artifacts,
+      beforeTap: preTap.mapping,
+      stagedBefore: preTap.staged,
+      canPair,
+      tapError,
+      signal,
+    });
+  } finally {
+    await cleanupStagedCapture(preTap.staged);
   }
-  await finalizePostTapEvidence({
-    ctx,
-    serial: target.serial,
-    evidence,
-    artifacts,
-    beforeTap,
-    canPair,
-    tapError,
-    signal,
-  });
 }
 
 function registerAndroidTool5(server: McpServer, ctx: ServerContext): void {

@@ -1340,8 +1340,10 @@ process.exit(0);
       expect(failCapRecords[0]!.captures).toBeUndefined();
 
       // 7. Cancelling/timing out an android_tap MCP request during a slow before capture
-      // must NOT send `input tap`, leave an orphan PNG, or trip the evidence cap (#230).
+      // must NOT send `input tap`, leave any PNG in screenshots/, or trip evidenceTruncated
+      // even when another action appends concurrently to the same run (#230).
       const cancelSessionId = writeAndroidSessionRecord(tapDirs.home, tapDirs.projectDir);
+      const { isEvidenceTruncated } = await import("@pickforge/lab-core");
       const cancelRun = (
         await beginEvidenceRun(
           tapDirs.projectDir,
@@ -1353,83 +1355,39 @@ process.exit(0);
       const cancelFiller = path.join(cancelRun.dir, "logs", "cap-filler.bin");
       fs.mkdirSync(path.dirname(cancelFiller), { recursive: true });
       const cancelFd = fs.openSync(cancelFiller, "w");
+      // Leave 8 KiB free: plenty for action records, less than a paired PNG if leaked into runDir.
       fs.ftruncateSync(cancelFd, EVIDENCE_MAX_BYTES - 8 * 1024);
       fs.closeSync(cancelFd);
       const tapsBeforeCancel = adbLogLines(tapAdbLog).filter((l) => l.includes("input tap")).length;
       fs.writeFileSync(modeFile, "slow-capture");
-      await expect(
-        tapLab.client.callTool(
-          {
-            name: "android_tap",
-            arguments: { session: cancelSessionId, x: 73, y: 83 },
-          },
-          { timeout: 250 },
-        ),
-      ).rejects.toThrow();
-      // Wait past the 600ms fake screencap duration to verify no late tap fires or orphan PNG remains.
+      const cancelTapPromise = tapLab.client.callTool(
+        {
+          name: "android_tap",
+          arguments: { session: cancelSessionId, x: 73, y: 83 },
+        },
+        { timeout: 250 },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      // Overlapping action appends to the same run while the slow capture is in flight.
+      const backWhileCapturing = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_back",
+          arguments: { session: cancelSessionId },
+        }),
+      );
+      expect(backWhileCapturing.ok).toBe(true);
+      await expect(cancelTapPromise).rejects.toThrow();
+      // Wait past the 600ms fake screencap duration to verify no late tap fires or orphan PNG appears.
       await new Promise((resolve) => setTimeout(resolve, 800));
       const tapsAfterCancel = adbLogLines(tapAdbLog).filter((l) => l.includes("input tap")).length;
       expect(tapsAfterCancel).toBe(tapsBeforeCancel);
       const cancelShotsDir = path.join(cancelRun.dir, "screenshots");
       expect(fs.existsSync(cancelShotsDir) ? fs.readdirSync(cancelShotsDir) : []).toEqual([]);
-      const cancelRecords = (await readActions(cancelRun.dir)).filter(
-        (r): r is EvidenceAction => "tool" in r,
+      const allCancelEntries = await readActions(cancelRun.dir);
+      expect(allCancelEntries.some((r) => "evidenceTruncated" in r && r.evidenceTruncated)).toBe(
+        false,
       );
-      expect(cancelRecords.some((r) => "truncated" in r)).toBe(false);
-
-      // 8. Cancelling right as captureRunArtifact publishes the PNG removes the published PNG
-      // before the journal measures the run so no untracked PNG or premature cap truncation occurs (#230).
-      const pubCancelSessionId = writeAndroidSessionRecord(tapDirs.home, tapDirs.projectDir);
-      const pubCancelRun = (
-        await beginEvidenceRun(
-          tapDirs.projectDir,
-          pubCancelSessionId,
-          { slug: "computer-use" },
-          { PICKFORGE_HOME: tapDirs.home, PICKFORGE_STORAGE_MODE: "project-local" },
-        )
-      ).run;
-      const pubFiller = path.join(pubCancelRun.dir, "logs", "cap-filler.bin");
-      fs.mkdirSync(path.dirname(pubFiller), { recursive: true });
-      const pubFd = fs.openSync(pubFiller, "w");
-      fs.ftruncateSync(pubFd, EVIDENCE_MAX_BYTES - 16);
-      fs.closeSync(pubFd);
-      const pubShotsDir = path.join(pubCancelRun.dir, "screenshots");
-      fs.mkdirSync(pubShotsDir, { recursive: true });
-      const pubController = new AbortController();
-      const pubWatcher = fs.watch(pubShotsDir, () => {
-        pubController.abort();
-      });
-      const tapsBeforePubCancel = adbLogLines(tapAdbLog).filter((l) =>
-        l.includes("input tap"),
-      ).length;
-      fs.writeFileSync(modeFile, "landscape-override");
-      try {
-        await expect(
-          tapLab.client.callTool(
-            {
-              name: "android_tap",
-              arguments: { session: pubCancelSessionId, x: 74, y: 84 },
-            },
-            { signal: pubController.signal },
-          ),
-        ).rejects.toThrow();
-      } finally {
-        pubWatcher.close();
-      }
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      expect(adbLogLines(tapAdbLog).filter((l) => l.includes("input tap")).length).toBe(
-        tapsBeforePubCancel,
-      );
-      const pubActions = await readActions(pubCancelRun.dir);
-      const pubTrackedPngs = new Set(
-        pubActions
-          .filter((r): r is EvidenceAction => "tool" in r)
-          .flatMap((r) => (r.artifacts ?? []).map((a) => path.basename(a))),
-      );
-      for (const file of fs.readdirSync(pubShotsDir)) {
-        expect(pubTrackedPngs.has(file)).toBe(true);
-      }
-      expect(pubActions.some((r) => "truncated" in r)).toBe(false);
+      expect(await isEvidenceTruncated(cancelRun)).toBe(false);
     } finally {
       await tapLab.close();
       removeLabDirs(tapDirs);
