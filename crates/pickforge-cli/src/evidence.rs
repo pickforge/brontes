@@ -20,7 +20,7 @@ mod rules;
 mod text_redaction;
 use capture::{capture_from, captured_at, redact_capture, render_capture, Capture, CaptureInput};
 use rules::{
-    render_rule_results, resolve_rule_results, sanitize_rule_inputs,
+    render_rule_results, resolve_rule_refs, resolve_rule_results, sanitize_rule_inputs,
     validate_redacted_rule_references, validate_rule_inputs, RuleResult, RuleResultInput,
 };
 
@@ -378,6 +378,7 @@ pub fn record_at(
     let mut parsed: EvidenceInput =
         serde_json::from_slice(input).map_err(|e| EvidenceError::Input(e.to_string()))?;
     validate_input(&parsed)?;
+    resolve_input_rule_refs(&mut parsed)?;
     sanitize_input(&mut parsed);
 
     let instant = OffsetDateTime::from(now)
@@ -766,6 +767,34 @@ fn validate_artifact(artifact: &ArtifactInput) -> Result<(), EvidenceError> {
     }
     Ok(())
 }
+fn resolve_input_rule_refs(input: &mut EvidenceInput) -> Result<(), EvidenceError> {
+    let step_labels: Vec<&str> = input.steps.iter().map(|s| s.label.as_str()).collect();
+    let before: Vec<&str> = input
+        .before
+        .artifacts
+        .iter()
+        .map(|a| a.label.as_str())
+        .collect();
+    let steps: Vec<Vec<&str>> = input
+        .steps
+        .iter()
+        .map(|s| s.artifacts.iter().map(|a| a.label.as_str()).collect())
+        .collect();
+    let after: Vec<&str> = input
+        .after
+        .artifacts
+        .iter()
+        .map(|a| a.label.as_str())
+        .collect();
+    resolve_rule_refs(
+        &mut input.rule_results,
+        &step_labels,
+        &before,
+        &steps,
+        &after,
+    )
+}
+
 fn validate_step_references(input: &EvidenceInput) -> Result<(), EvidenceError> {
     let mut labels = BTreeSet::new();
     for step in &input.steps {
@@ -1496,6 +1525,9 @@ fn build_run(
     };
     let mut json = serde_json::to_vec_pretty(&doc).expect("typed evidence serializes");
     json.push(b'\n');
+    if json.len() as u64 > MAX_INPUT_BYTES {
+        return Err(EvidenceError::InputTooLarge);
+    }
     write_private(&temp.join("evidence.json"), &json)?;
     write_private(
         &temp.join("report.md"),

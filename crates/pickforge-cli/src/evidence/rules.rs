@@ -53,6 +53,20 @@ impl RuleStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum PhaseRef {
+    Before,
+    Step(usize),
+    After,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ResolvedRuleRefs {
+    pub(super) phase: Option<PhaseRef>,
+    pub(super) device_state_phase: Option<PhaseRef>,
+    pub(super) artifacts: Vec<(PhaseRef, usize)>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RuleResultInput {
@@ -70,6 +84,9 @@ pub(super) struct RuleResultInput {
     #[serde(default)]
     pub(super) evidence: Vec<String>,
     pub(super) summary: String,
+    /// Pre-redaction resolved artifact indices and phase identity.
+    #[serde(skip)]
+    pub(super) resolved: Option<ResolvedRuleRefs>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +138,34 @@ fn validate_rule_semantics(rule: &RuleResultInput) -> Result<(), EvidenceError> 
     Ok(())
 }
 
+fn phase_matches_steps(phase: &str, step_labels: &BTreeSet<&str>) -> bool {
+    if phase == "before" || phase == "after" || step_labels.contains(phase) {
+        return true;
+    }
+    phase
+        .strip_prefix("step:")
+        .is_some_and(|stripped| step_labels.contains(stripped))
+}
+
+fn phase_matches_owned_steps(phase: &str, step_labels: &BTreeSet<String>) -> bool {
+    if phase == "before" || phase == "after" || step_labels.contains(phase) {
+        return true;
+    }
+    phase
+        .strip_prefix("step:")
+        .is_some_and(|stripped| step_labels.contains(stripped))
+}
+
+fn normalize_phase_key<'a>(phase: &'a str, step_labels: &BTreeSet<&str>) -> &'a str {
+    if step_labels.contains(phase) {
+        return phase;
+    }
+    phase
+        .strip_prefix("step:")
+        .filter(|stripped| step_labels.contains(*stripped))
+        .unwrap_or(phase)
+}
+
 fn validate_one_rule_input(
     rule: &RuleResultInput,
     step_labels: &BTreeSet<&str>,
@@ -136,8 +181,10 @@ fn validate_one_rule_input(
     }
     if let Some(phase) = &rule.phase {
         bounded_line(phase, 120, "rule phase")?;
-        if phase != "before" && phase != "after" && !step_labels.contains(phase.as_str()) {
-            return bad("rule phase must be \"before\", \"after\", or a known step label");
+        if !phase_matches_steps(phase, step_labels) {
+            return bad(
+                "rule phase must be \"before\", \"after\", a known step label, or \"step:<label>\"",
+            );
         }
     }
     if let Some(device_state) = &rule.device_state {
@@ -166,7 +213,11 @@ pub(super) fn validate_rule_inputs(
     let mut seen = BTreeSet::new();
     for rule in rules {
         validate_one_rule_input(rule, step_labels)?;
-        if !seen.insert((rule.id.as_str(), rule.phase.as_deref())) {
+        let phase_key = rule
+            .phase
+            .as_deref()
+            .map(|p| normalize_phase_key(p, step_labels));
+        if !seen.insert((rule.id.as_str(), phase_key)) {
             return bad("ruleResults must have unique (id, phase) entries");
         }
     }
@@ -182,11 +233,19 @@ pub(super) fn validate_redacted_rule_references(
         let id = redact_secrets(&rule.id);
         let phase = rule.phase.as_deref().map(redact_secrets);
         if let Some(label) = &phase {
-            if label != "before" && label != "after" && !redacted_steps.contains(label) {
+            if !phase_matches_owned_steps(label, redacted_steps) {
                 return bad("rule phase references unknown step label after redaction");
             }
         }
-        if !seen.insert((id, phase)) {
+        let normalized_phase = phase.map(|p| {
+            if redacted_steps.contains(&p) {
+                return p;
+            }
+            p.strip_prefix("step:")
+                .filter(|s| redacted_steps.contains(*s))
+                .map_or(p.clone(), str::to_owned)
+        });
+        if !seen.insert((id, normalized_phase)) {
             return bad("ruleResults must remain unique after redaction");
         }
     }
@@ -233,76 +292,82 @@ fn artifact_link(artifact: &Artifact) -> RuleEvidenceLink {
     }
 }
 
-fn phase_artifacts<'a>(
-    phase_name: &str,
-    before: &'a Phase,
-    steps: &'a [Step],
-    after: &'a Phase,
-) -> Option<&'a [Artifact]> {
-    if phase_name == "before" {
-        return Some(&before.artifacts);
+fn resolve_phase_ref(raw: &str, step_labels: &[&str]) -> Option<PhaseRef> {
+    if raw == "before" {
+        return Some(PhaseRef::Before);
     }
-    if phase_name == "after" {
-        return Some(&after.artifacts);
+    if raw == "after" {
+        return Some(PhaseRef::After);
     }
-    steps
+    if let Some(idx) = step_labels.iter().position(|&label| label == raw) {
+        return Some(PhaseRef::Step(idx));
+    }
+    let stripped = raw.strip_prefix("step:")?;
+    step_labels
         .iter()
-        .find(|step| step.label == phase_name)
-        .map(|step| step.artifacts.as_slice())
+        .position(|&label| label == stripped)
+        .map(PhaseRef::Step)
 }
 
-fn phase_capture<'a>(
-    phase_name: &str,
-    before: &'a Phase,
-    steps: &'a [Step],
-    after: &'a Phase,
-) -> Option<&'a Capture> {
-    if phase_name == "before" {
-        return Some(&before.capture);
+fn input_phase_labels<'a>(
+    phase_ref: PhaseRef,
+    before: &'a [&'a str],
+    steps: &'a [Vec<&'a str>],
+    after: &'a [&'a str],
+) -> &'a [&'a str] {
+    match phase_ref {
+        PhaseRef::Before => before,
+        PhaseRef::Step(idx) => steps.get(idx).map_or(&[], Vec::as_slice),
+        PhaseRef::After => after,
     }
-    if phase_name == "after" {
-        return Some(&after.capture);
-    }
-    steps
-        .iter()
-        .find(|step| step.label == phase_name)
-        .map(|step| &step.capture)
 }
 
-fn resolve_artifact_link(
+fn push_label_matches(
+    phase_ref: PhaseRef,
+    labels: &[&str],
     label: &str,
-    phase: Option<&str>,
-    before: &Phase,
-    steps: &[Step],
-    after: &Phase,
-) -> Result<RuleEvidenceLink, EvidenceError> {
-    if let Some(phase_name) = phase {
-        if let Some(artifacts) = phase_artifacts(phase_name, before, steps, after) {
-            let matches: Vec<_> = artifacts
-                .iter()
-                .map(artifact_link)
-                .filter(|link| link.label == label)
-                .collect();
-            if matches.len() == 1 {
-                return Ok(matches.into_iter().next().unwrap());
-            }
-            if matches.len() > 1 {
-                return bad(&format!(
-                    "rule evidence label \"{label}\" is ambiguous within phase \"{phase_name}\""
-                ));
-            }
+    matches: &mut Vec<(PhaseRef, usize)>,
+) {
+    for (idx, &candidate) in labels.iter().enumerate() {
+        if candidate == label {
+            matches.push((phase_ref, idx));
         }
     }
-    let all_matches: Vec<_> = before
-        .artifacts
-        .iter()
-        .chain(steps.iter().flat_map(|step| step.artifacts.iter()))
-        .chain(after.artifacts.iter())
-        .map(artifact_link)
-        .filter(|link| link.label == label)
-        .collect();
-    match all_matches.len() {
-        1 => Ok(all_matches.into_iter().next().unwrap()),
+}
+
+fn find_raw_artifact_ref(
+    label: &str,
+    phase: Option<PhaseRef>,
+    before: &[&str],
+    steps: &[Vec<&str>],
+    after: &[&str],
+) -> Result<(PhaseRef, usize), EvidenceError> {
+    let mut matches = Vec::new();
+    if let Some(phase_ref) = phase {
+        let labels = input_phase_labels(phase_ref, before, steps, after);
+        push_label_matches(phase_ref, labels, label, &mut matches);
+        return match matches.len() {
+            1 => Ok(matches[0]),
+            0 => bad(&format!(
+                "rule evidence label \"{label}\" was not found in the specified rule phase"
+            )),
+            _ => bad(&format!(
+                "rule evidence label \"{label}\" is ambiguous within the specified rule phase"
+            )),
+        };
+    }
+    push_label_matches(PhaseRef::Before, before, label, &mut matches);
+    for (step_idx, step_artifacts) in steps.iter().enumerate() {
+        push_label_matches(
+            PhaseRef::Step(step_idx),
+            step_artifacts,
+            label,
+            &mut matches,
+        );
+    }
+    push_label_matches(PhaseRef::After, after, label, &mut matches);
+    match matches.len() {
+        1 => Ok(matches[0]),
         0 => bad(&format!(
             "rule evidence references unknown artifact label \"{label}\""
         )),
@@ -312,25 +377,98 @@ fn resolve_artifact_link(
     }
 }
 
-fn resolve_device_state(
+fn resolve_one_rule_refs(
     rule: &RuleResultInput,
-    before: &Phase,
-    steps: &[Step],
-    after: &Phase,
-) -> String {
-    if let Some(explicit) = &rule.device_state {
-        return explicit.clone();
+    step_labels: &[&str],
+    before: &[&str],
+    steps: &[Vec<&str>],
+    after: &[&str],
+) -> Result<ResolvedRuleRefs, EvidenceError> {
+    let phase = match rule.phase.as_deref() {
+        Some(raw) => Some(resolve_phase_ref(raw, step_labels).ok_or_else(|| {
+            EvidenceError::Input(
+                "rule phase must be \"before\", \"after\", a known step label, or \"step:<label>\""
+                    .into(),
+            )
+        })?),
+        None => None,
+    };
+    let mut artifacts = Vec::with_capacity(rule.evidence.len());
+    let mut linked_phases = BTreeSet::new();
+    for label in &rule.evidence {
+        let found = find_raw_artifact_ref(label, phase, before, steps, after)?;
+        linked_phases.insert(found.0);
+        artifacts.push(found);
     }
-    if let Some(phase_name) = rule.phase.as_deref() {
-        return phase_capture(phase_name, before, steps, after)
-            .map(observed_summary)
-            .unwrap_or_else(|| UNKNOWN.into());
+    let device_state_phase = if let Some(explicit_phase) = phase {
+        Some(explicit_phase)
+    } else if linked_phases.len() == 1 {
+        linked_phases.into_iter().next()
+    } else if linked_phases.len() > 1 {
+        if rule.device_state.is_none() {
+            return bad(
+                "rule evidence spans multiple phases; set rule phase or explicit deviceState",
+            );
+        }
+        None
+    } else {
+        None
+    };
+    Ok(ResolvedRuleRefs {
+        phase,
+        device_state_phase,
+        artifacts,
+    })
+}
+
+/// Resolve all rule evidence labels and phase bindings against raw pre-redaction
+/// artifact labels so redaction can never alias an unknown label to a present one.
+pub(super) fn resolve_rule_refs(
+    rules: &mut [RuleResultInput],
+    step_labels: &[&str],
+    before: &[&str],
+    steps: &[Vec<&str>],
+    after: &[&str],
+) -> Result<(), EvidenceError> {
+    for rule in rules {
+        let resolved = resolve_one_rule_refs(rule, step_labels, before, steps, after)?;
+        rule.resolved = Some(resolved);
     }
-    let after_state = observed_summary(&after.capture);
-    if after_state != UNKNOWN {
-        return after_state;
+    Ok(())
+}
+
+fn stored_artifact<'a>(
+    (phase_ref, idx): (PhaseRef, usize),
+    before: &'a Phase,
+    steps: &'a [Step],
+    after: &'a Phase,
+) -> Option<&'a Artifact> {
+    match phase_ref {
+        PhaseRef::Before => before.artifacts.get(idx),
+        PhaseRef::Step(step_idx) => steps.get(step_idx).and_then(|s| s.artifacts.get(idx)),
+        PhaseRef::After => after.artifacts.get(idx),
     }
-    observed_summary(&before.capture)
+}
+
+fn stored_phase_capture<'a>(
+    phase_ref: PhaseRef,
+    before: &'a Phase,
+    steps: &'a [Step],
+    after: &'a Phase,
+) -> Option<&'a Capture> {
+    match phase_ref {
+        PhaseRef::Before => Some(&before.capture),
+        PhaseRef::Step(step_idx) => steps.get(step_idx).map(|s| &s.capture),
+        PhaseRef::After => Some(&after.capture),
+    }
+}
+
+fn stored_phase_name(phase_ref: PhaseRef, steps: &[Step]) -> Option<String> {
+    match phase_ref {
+        PhaseRef::Before => Some("before".into()),
+        PhaseRef::After => Some("after".into()),
+        PhaseRef::Step(step_idx) => steps.get(step_idx).map(|s| s.label.clone()),
+    }
 }
 
 pub(super) fn resolve_rule_results(
@@ -341,10 +479,16 @@ pub(super) fn resolve_rule_results(
 ) -> Result<Vec<RuleResult>, EvidenceError> {
     let mut results = Vec::with_capacity(inputs.len());
     for rule in inputs {
-        let mut evidence = Vec::with_capacity(rule.evidence.len());
+        let resolved = rule.resolved.ok_or_else(|| {
+            EvidenceError::Input("internal error: rule references were not resolved".into())
+        })?;
+        let mut evidence = Vec::with_capacity(resolved.artifacts.len());
         let mut has_captured = false;
-        for label in &rule.evidence {
-            let link = resolve_artifact_link(label, rule.phase.as_deref(), before, steps, after)?;
+        for target in resolved.artifacts {
+            let artifact = stored_artifact(target, before, steps, after).ok_or_else(|| {
+                EvidenceError::Input("rule evidence references missing stored artifact".into())
+            })?;
+            let link = artifact_link(artifact);
             if link.status == "captured" {
                 has_captured = true;
             }
@@ -355,7 +499,18 @@ pub(super) fn resolve_rule_results(
                 "passed or failed rule results must link at least one captured evidence artifact",
             );
         }
-        let device_state = resolve_device_state(&rule, before, steps, after);
+        let device_state = match &rule.device_state {
+            Some(explicit) => explicit.clone(),
+            None => resolved
+                .device_state_phase
+                .and_then(|p| stored_phase_capture(p, before, steps, after))
+                .map(observed_summary)
+                .unwrap_or_else(|| UNKNOWN.into()),
+        };
+        let phase = resolved
+            .phase
+            .and_then(|p| stored_phase_name(p, steps))
+            .or(rule.phase);
         let finding_note = (rule.method == RuleMethod::LogSearch
             && rule.status == RuleStatus::Passed)
             .then_some(LOG_SEARCH_FINDING_NOTE);
@@ -367,7 +522,7 @@ pub(super) fn resolve_rule_results(
             method: rule.method,
             status: rule.status,
             scope: rule.scope,
-            phase: rule.phase,
+            phase,
             device_state,
             evidence,
             summary: rule.summary,

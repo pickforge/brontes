@@ -232,38 +232,123 @@ async function textArtifacts(dir: DirHandle, doc: JsonObject): Promise<RustEvide
   return artifacts;
 }
 
-async function ruleLink(dir: DirHandle, raw: unknown): Promise<RustEvidenceRuleLink> {
-  const link = object(raw);
-  const label = text(link.label);
-  if (link.status === "unavailable") return { label, status: "unavailable" };
-  if (typeof link.path !== "string") return { label, status: "missing" };
-  const found = link.status === "captured" && await artifactExists(dir, link.path);
-  return { label, path: text(link.path), status: found ? "captured" : "missing" };
+function declaredArtifactPaths(doc: JsonObject): Set<string> {
+  const paths = new Set<string>();
+  for (const ref of phases(doc)) {
+    for (const item of array(ref.value.artifacts)) {
+      const artifact = object(item);
+      if (typeof artifact.path === "string" && isSafeArtifactPath(artifact.path)) {
+        paths.add(artifact.path);
+      }
+    }
+  }
+  return paths;
 }
 
-async function ruleResults(dir: DirHandle, doc: JsonObject): Promise<RustEvidenceRuleResult[]> {
+const RULE_METHODS = new Set(["tree-check", "log-search", "screenshot-review", "uncheckable"]);
+const RULE_STATUSES = new Set(["passed", "failed", "unverified"]);
+
+async function parseRuleLink(
+  dir: DirHandle,
+  raw: unknown,
+  declared: Set<string>,
+): Promise<{ link: RustEvidenceRuleLink; declaredCaptured: boolean } | undefined> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const item = raw as JsonObject;
+  if (typeof item.label !== "string" || item.label.trim() === "") return undefined;
+  const label = text(item.label);
+  if (item.status === "unavailable") return { link: { label, status: "unavailable" }, declaredCaptured: false };
+  if (item.status !== "captured" || typeof item.path !== "string") return undefined;
+  const isDeclared = declared.has(item.path);
+  const found = isDeclared && await artifactExists(dir, item.path);
+  return {
+    link: { label, path: text(item.path), status: found ? "captured" : "missing" },
+    declaredCaptured: isDeclared,
+  };
+}
+
+function hasValidRuleSemantics(
+  item: JsonObject,
+  method: string,
+  status: string,
+  hasDeclaredCaptured: boolean,
+): boolean {
+  if (method === "uncheckable" && status !== "unverified") return false;
+  if (method === "log-search" && status === "passed") {
+    const summary = typeof item.summary === "string" ? item.summary.toLowerCase() : "";
+    if (!summary.includes("not found in this run")) return false;
+  }
+  return status === "unverified" || hasDeclaredCaptured;
+}
+
+function hasRequiredRuleStrings(item: JsonObject): boolean {
+  for (const field of ["id", "title", "source", "version", "scope", "summary"]) {
+    const val = item[field];
+    if (typeof val !== "string" || val.trim() === "") return false;
+  }
+  return true;
+}
+
+async function parseRuleLinks(
+  dir: DirHandle,
+  evidence: unknown[],
+  declared: Set<string>,
+): Promise<{ links: RustEvidenceRuleLink[]; hasDeclaredCaptured: boolean } | undefined> {
+  const links: RustEvidenceRuleLink[] = [];
+  let hasDeclaredCaptured = false;
+  for (const ev of evidence) {
+    const parsed = await parseRuleLink(dir, ev, declared);
+    if (parsed === undefined) return undefined;
+    if (parsed.declaredCaptured) hasDeclaredCaptured = true;
+    links.push(parsed.link);
+  }
+  return { links, hasDeclaredCaptured };
+}
+
+function optionalText(value: unknown): string | undefined {
+  return typeof value === "string" && value !== "" ? text(value) : undefined;
+}
+
+async function parseOneRuleResult(
+  dir: DirHandle,
+  raw: unknown,
+  declared: Set<string>,
+): Promise<RustEvidenceRuleResult | undefined> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const item = raw as JsonObject;
+  const method = item.method;
+  const status = item.status;
+  if (typeof method !== "string" || !RULE_METHODS.has(method)) return undefined;
+  if (typeof status !== "string" || !RULE_STATUSES.has(status)) return undefined;
+  if (!hasRequiredRuleStrings(item) || !Array.isArray(item.evidence)) return undefined;
+  const parsedLinks = await parseRuleLinks(dir, item.evidence, declared);
+  if (parsedLinks === undefined) return undefined;
+  if (!hasValidRuleSemantics(item, method, status, parsedLinks.hasDeclaredCaptured)) return undefined;
+  const phase = optionalText(item.phase);
+  const findingNote = optionalText(item.findingNote);
+  return {
+    id: text(item.id), title: text(item.title), source: text(item.source),
+    version: text(item.version), method: method as RustEvidenceRuleResult["method"],
+    status: status as RustEvidenceRuleResult["status"], scope: text(item.scope),
+    ...(phase !== undefined ? { phase } : {}),
+    deviceState: optionalText(item.deviceState) ?? "unknown",
+    evidence: parsedLinks.links, summary: text(item.summary),
+    ...(findingNote !== undefined ? { findingNote } : {}),
+  };
+}
+
+async function ruleResults(
+  dir: DirHandle,
+  doc: JsonObject,
+): Promise<RustEvidenceRuleResult[] | undefined> {
+  if (doc.ruleResults === undefined) return [];
+  if (!Array.isArray(doc.ruleResults)) return undefined;
+  const declared = declaredArtifactPaths(doc);
   const results: RustEvidenceRuleResult[] = [];
-  for (const raw of array(doc.ruleResults)) {
-    const item = object(raw);
-    const method = item.method;
-    const status = item.status;
-    if (
-      typeof method !== "string" ||
-      !["tree-check", "log-search", "screenshot-review", "uncheckable"].includes(method) ||
-      typeof status !== "string" ||
-      !["passed", "failed", "unverified"].includes(status)
-    ) continue;
-    const links: RustEvidenceRuleLink[] = [];
-    for (const ev of array(item.evidence)) links.push(await ruleLink(dir, ev));
-    results.push({
-      id: text(item.id), title: text(item.title), source: text(item.source),
-      version: text(item.version), method: method as RustEvidenceRuleResult["method"],
-      status: status as RustEvidenceRuleResult["status"], scope: text(item.scope),
-      ...(typeof item.phase === "string" && item.phase !== "" ? { phase: text(item.phase) } : {}),
-      deviceState: typeof item.deviceState === "string" && item.deviceState !== "" ? text(item.deviceState) : "unknown",
-      evidence: links, summary: text(item.summary),
-      ...(typeof item.findingNote === "string" && item.findingNote !== "" ? { findingNote: text(item.findingNote) } : {}),
-    });
+  for (const raw of doc.ruleResults) {
+    const parsed = await parseOneRuleResult(dir, raw, declared);
+    if (parsed === undefined) return undefined;
+    results.push(parsed);
   }
   return results;
 }
@@ -294,6 +379,8 @@ async function readEvidenceIn(dir: DirHandle): Promise<RustEvidenceRun | undefin
   try {
     const doc = object(await readDocument(dir));
     if (!validIdentity(doc, runId)) return result;
+    const parsedRules = await ruleResults(dir, doc);
+    if (parsedRules === undefined) return result;
     return {
       ...result, state: "valid", projectId: text(doc.projectId), createdAt: text(doc.createdAt),
       scenario: text(doc.scenario), outcome: doc.outcome as RustEvidenceRun["outcome"],
@@ -306,7 +393,7 @@ async function readEvidenceIn(dir: DirHandle): Promise<RustEvidenceRun | undefin
       ...(await readScreenshots(dir, doc)),
       captures: captures(doc),
       artifacts: await textArtifacts(dir, doc),
-      ruleResults: await ruleResults(dir, doc),
+      ruleResults: parsedRules,
     };
   } catch {
     return result;

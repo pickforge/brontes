@@ -259,4 +259,15 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   expect(report).toContain("Deleted log (missing)");
   expect(report).toContain("passed (not found in this run; log search is not proof of absence) [log-search]");
   expect(report).toContain("- R-A11Y-CONTRAST (Body text contrast ratio is at least 4.5:1): unverified [uncheckable]");
+
+  // Tampered ruleResults violating epistemic invariants or referencing undeclared files must be corrupt.
+  const badUncheckable = structuredClone(doc);
+  badUncheckable.ruleResults[2].status = "passed";
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUncheckable));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  const badUndeclared = structuredClone(doc);
+  badUndeclared.ruleResults[1].evidence = [{ label: "Report", path: "report.md", status: "captured" }];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUndeclared));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
 });

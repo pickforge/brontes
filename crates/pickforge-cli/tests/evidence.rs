@@ -953,4 +953,89 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
         UNIX_EPOCH
     )
     .is_err());
+
+    // 4. Pre-redaction label resolution: redaction must never alias an unknown label to a present artifact.
+    let mut alias_attempt = build_envelope(&tree_pass, &log_pass, true, true);
+    alias_attempt["before"]["artifacts"][1]["label"] =
+        serde_json::json!("log token=synthetic-present");
+    alias_attempt["ruleResults"][1]["evidence"] =
+        serde_json::json!(["log token=synthetic-missing"]);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&alias_attempt).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    // 5. Phase-consistent device state, strict phase scoping, step:<label> support, and multi-phase rejection.
+    let mut phase_case = build_envelope(&tree_pass, &log_pass, true, true);
+    phase_case["before"]["capture"]["observed"]["density"] = serde_json::json!(320);
+    phase_case["after"]["capture"] = serde_json::json!({
+        "capturedAt": "2026-10-28T16:01:00Z",
+        "observed": { "density": 560 }
+    });
+    phase_case["after"]["artifacts"] = serde_json::json!([
+        { "kind": "log", "origin": "android-logcat", "label": "After logcat", "source": &log_pass, "capturedAt": "2026-10-28T16:01:00Z" }
+    ]);
+    phase_case["steps"] = serde_json::json!([
+        {
+            "label": "toggle",
+            "summary": "Toggled view",
+            "capture": { "capturedAt": "2026-10-28T16:00:30Z", "observed": { "density": 480 } },
+            "observations": [],
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "Step tree", "source": &tree_pass, "capturedAt": "2026-10-28T16:00:30Z" }
+            ]
+        }
+    ]);
+    phase_case["ruleResults"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("phase");
+    phase_case["ruleResults"][2]["phase"] = serde_json::json!("step:toggle");
+    phase_case["ruleResults"][2]["evidence"] = serde_json::json!(["Step tree"]);
+    let phased = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&phase_case).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_500),
+    )
+    .unwrap();
+    let phased_doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&phased.evidence_path).unwrap()).unwrap();
+    assert!(phased_doc["ruleResults"][0]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("density=320"));
+    assert!(!phased_doc["ruleResults"][0]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("560"));
+    assert_eq!(phased_doc["ruleResults"][2]["phase"], "toggle");
+    assert!(phased_doc["ruleResults"][2]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("density=480"));
+
+    let mut wrong_phase = phase_case.clone();
+    wrong_phase["ruleResults"][0]["phase"] = serde_json::json!("after");
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&wrong_phase).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    let mut multi_phase = phase_case.clone();
+    multi_phase["ruleResults"][0]["evidence"] =
+        serde_json::json!(["Intake UI tree", "After logcat"]);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&multi_phase).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
 }
