@@ -125,6 +125,10 @@ struct ArtifactInput {
     /// Why the source could not be captured. Excludes `source`.
     #[serde(default)]
     unavailable: Option<String>,
+    /// Optional expected SHA-256 hex digest of the raw source file bytes.
+    /// When set, recording refuses the artifact if the file changed before copy.
+    #[serde(default)]
+    source_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -720,8 +724,25 @@ fn validate_phase_parts(
     }
     Ok(())
 }
+fn validate_optional_source_sha256(
+    sha: Option<&str>,
+    has_source: bool,
+) -> Result<(), EvidenceError> {
+    let Some(expected) = sha else {
+        return Ok(());
+    };
+    if !has_source {
+        return bad("artifact sourceSha256 requires a source path");
+    }
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return bad("artifact sourceSha256 must be a 64-character hex SHA-256 digest");
+    }
+    Ok(())
+}
+
 fn validate_artifact(artifact: &ArtifactInput) -> Result<(), EvidenceError> {
     bounded_line(&artifact.label, 120, "artifact label")?;
+    validate_optional_source_sha256(artifact.source_sha256.as_deref(), artifact.source.is_some())?;
     if artifact.kind == ArtifactKind::Screenshot {
         if artifact.origin.is_some()
             || artifact.captured_at.is_some()
@@ -1582,7 +1603,8 @@ impl ArtifactStore<'_> {
         for source in input.artifacts {
             let artifact = match (source.kind, &source.source, source.origin) {
                 (ArtifactKind::Screenshot, Some(path), _) => {
-                    let mut artifact = self.image(path, &source.label, phase)?;
+                    let mut artifact =
+                        self.image(path, &source.label, phase, source.source_sha256.as_deref())?;
                     artifact.label = source.label;
                     Artifact::Image(artifact)
                 }
@@ -1595,8 +1617,13 @@ impl ArtifactStore<'_> {
                     reason: source.unavailable.unwrap_or_default(),
                 }),
                 (kind, Some(path), Some(origin)) => {
-                    let (path, format, sha256, bytes) =
-                        self.text(path, &source.label, phase, origin)?;
+                    let (path, format, sha256, bytes) = self.text(
+                        path,
+                        &source.label,
+                        phase,
+                        origin,
+                        source.source_sha256.as_deref(),
+                    )?;
                     Artifact::Text(TextArtifact {
                         kind,
                         origin,
@@ -1646,8 +1673,19 @@ impl ArtifactStore<'_> {
         source: &Path,
         label: &str,
         phase: &str,
+        expected_sha256: Option<&str>,
     ) -> Result<ImageArtifact, EvidenceError> {
         let (bytes, media, ext, hash, image) = read_image(source)?;
+        if let Some(expected) = expected_sha256 {
+            if !hash.eq_ignore_ascii_case(expected) {
+                return Err(EvidenceError::Artifact {
+                    path: source.into(),
+                    reason:
+                        "artifact source bytes changed after evaluation (sourceSha256 mismatch)"
+                            .into(),
+                });
+            }
+        }
         if let Some(existing) = self.images.get(&hash) {
             return Ok(existing.clone());
         }
@@ -1696,12 +1734,24 @@ impl ArtifactStore<'_> {
         label: &str,
         phase: &str,
         origin: ArtifactOrigin,
+        expected_sha256: Option<&str>,
     ) -> Result<(String, &'static str, String, u64), EvidenceError> {
         let raw = read_source(
             source,
             MAX_TEXT_ARTIFACT_BYTES,
             "text artifact exceeds 4 MiB",
         )?;
+        if let Some(expected) = expected_sha256 {
+            let actual = project::sha256_hex(&raw);
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(EvidenceError::Artifact {
+                    path: source.into(),
+                    reason:
+                        "artifact source bytes changed after evaluation (sourceSha256 mismatch)"
+                            .into(),
+                });
+            }
+        }
         let text = String::from_utf8(raw).map_err(|_| EvidenceError::Artifact {
             path: source.into(),
             reason: "text artifact is not valid UTF-8".into(),

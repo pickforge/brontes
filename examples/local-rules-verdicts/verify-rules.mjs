@@ -6,8 +6,8 @@
  *
  * Uses only synthetic patient canaries (`PAT-SYNTH-0042`, `SYNTH-MRN-9001`).
  */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs as parseCliArgs } from "node:util";
@@ -16,6 +16,7 @@ import {
   analyzeUiTreeAccessibility,
   toAndroidAccessibilityEvidenceChecks,
 } from "../../packages/android/dist/index.js";
+import { redactSecrets } from "../../packages/core/dist/index.js";
 
 const EXAMPLE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_RULES_PATH = path.join(EXAMPLE_DIR, "rules.md");
@@ -102,19 +103,42 @@ function normalizeClause(text) {
   return text.replace(/\s+/g, " ").trim();
 }
 
+function collectLevelTwoHeadings(content) {
+  const headings = [];
+  const lines = content.split(/\r?\n/);
+  let offset = 0;
+  let fence = null;
+  for (const line of lines) {
+    const lineEnd = offset + line.length;
+    const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (fence === null) fence = { ch: marker[0], len: marker.length };
+      else if (marker[0] === fence.ch && marker.length >= fence.len && /^\s*$/.test(line.slice(fenceMatch[0].length))) {
+        fence = null;
+      }
+    } else if (fence === null) {
+      const heading = /^[ ]{0,3}##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+      if (heading) headings.push({ text: heading[1].trim(), start: offset, bodyStart: lineEnd });
+    }
+    offset = lineEnd + 1;
+  }
+  return headings;
+}
+
 function parseSections(content, rulesPath) {
   const sections = new Map();
-  const matches = [...content.matchAll(/^##\s+([A-Z0-9-]+):\s+(.+)$/gm)];
-  for (let i = 0; i < matches.length; i += 1) {
-    const match = matches[i];
-    const id = match[1].trim();
+  const headings = collectLevelTwoHeadings(content);
+  for (let i = 0; i < headings.length; i += 1) {
+    const heading = headings[i];
+    const named = /^([^:\s][^:]*?):\s+(.+)$/.exec(heading.text);
+    const id = named ? named[1].trim() : `RULE-HEADING-${i + 1}`;
+    const title = named ? named[2].trim() : heading.text;
     if (sections.has(id)) {
       throw new Error(`Rules file ${rulesPath} defines duplicate rule heading "## ${id}:"`);
     }
-    const title = match[2].trim();
-    const bodyStart = match.index + match[0].length;
-    const bodyEnd = i + 1 < matches.length ? matches[i + 1].index : content.length;
-    const body = normalizeClause(content.slice(bodyStart, bodyEnd));
+    const bodyEnd = i + 1 < headings.length ? headings[i + 1].start : content.length;
+    const body = normalizeClause(content.slice(heading.bodyStart, bodyEnd));
     sections.set(id, { title, body });
   }
   return sections;
@@ -747,16 +771,9 @@ function readBoundedBytes(fd, maxBytes) {
   return { oversized: false, buffer: Buffer.concat(chunks, total) };
 }
 
-function writePrivateSnapshot(buffer, fileName) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pickforge-rules-snap-"));
-  fs.chmodSync(dir, 0o700);
-  const snapPath = path.join(dir, fileName);
-  fs.writeFileSync(snapPath, buffer, { mode: 0o400, flag: "wx" });
-  return snapPath;
-}
-
-function readCheckedCaptureFile(filePath, label, snapName, explicitTimestamp) {
-  const fd = fs.openSync(filePath, fs.constants.O_RDONLY);
+function readCheckedCaptureFile(filePath, label, preserveXmlPasswordFlags, explicitTimestamp) {
+  const absolutePath = path.resolve(filePath);
+  const fd = fs.openSync(absolutePath, fs.constants.O_RDONLY);
   let capturedAt;
   let readResult;
   try {
@@ -774,12 +791,9 @@ function readCheckedCaptureFile(filePath, label, snapName, explicitTimestamp) {
       summary: `Captured ${label} file exceeds the 4 MiB evidence limit; dependent rule(s) could not be verified.`,
     };
   }
+  let text;
   try {
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-      readResult.buffer,
-    );
-    const snapshotPath = writePrivateSnapshot(readResult.buffer, snapName);
-    return { ok: true, text, snapshotPath, capturedAt };
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readResult.buffer);
   } catch {
     return {
       ok: false,
@@ -788,6 +802,20 @@ function readCheckedCaptureFile(filePath, label, snapName, explicitTimestamp) {
       summary: `Captured ${label} file is not valid UTF-8; dependent rule(s) could not be verified.`,
     };
   }
+  const redacted = redactSecrets(
+    text,
+    preserveXmlPasswordFlags ? { preserveXmlPasswordFlags: true } : {},
+  );
+  if (Buffer.byteLength(redacted, "utf8") > MAX_TEXT_ARTIFACT_BYTES) {
+    return {
+      ok: false,
+      capturedAt,
+      unavailableReason: `Captured ${label} file exceeds the 4 MiB evidence limit after redaction`,
+      summary: `Captured ${label} file exceeds the 4 MiB evidence limit after redaction; dependent rule(s) could not be verified.`,
+    };
+  }
+  const sourceSha256 = createHash("sha256").update(readResult.buffer).digest("hex");
+  return { ok: true, text, sourcePath: absolutePath, sourceSha256, capturedAt };
 }
 
 function buildTextArtifact(decoded, spec) {
@@ -796,7 +824,8 @@ function buildTextArtifact(decoded, spec) {
       kind: spec.kind,
       origin: spec.origin,
       label: spec.label,
-      source: decoded.snapshotPath,
+      source: decoded.sourcePath,
+      sourceSha256: decoded.sourceSha256,
       capturedAt: decoded.capturedAt,
     };
   }
@@ -818,8 +847,8 @@ function resolveAfterSummary(outcome) {
 export function evaluateLocalRules(options) {
   const { scenario, uiTree, logcat, observed = {}, appBuild, capturedAt, projectDir } = options;
   const meta = parseMarkdownRules(options.rulesPath ?? DEFAULT_RULES_PATH, projectDir);
-  const decodedTree = readCheckedCaptureFile(uiTree, "UI tree", "ui-tree.xml", capturedAt);
-  const decodedLog = readCheckedCaptureFile(logcat, "logcat", "logcat.txt", capturedAt);
+  const decodedTree = readCheckedCaptureFile(uiTree, "UI tree", true, capturedAt);
+  const decodedLog = readCheckedCaptureFile(logcat, "logcat", false, capturedAt);
   const density = observed.density;
   const hasDensity = typeof density === "number" && Number.isFinite(density) && density > 0;
   const inspected = decodedTree.ok
