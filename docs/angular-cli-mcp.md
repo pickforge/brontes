@@ -68,17 +68,18 @@ Use `./node_modules/.bin/ng` directly if your harness runs without `npx` on `PAT
 2. **Start and wait for the dev server via `angular-cli`**:
    - Call `list_projects` to confirm the target project name.
    - Call `devserver_start` (which picks a free local port by default) and note the `address` it returns.
-   - Call `devserver_wait_for_build` and check its returned `status` and logs. Open the app only after `status` is `success`; inspect the build logs on `failure`, and retry `devserver_wait_for_build` if the result is `timeout` or `unknown`.
+   - Call `devserver_wait_for_build` and inspect both `status` and the latest build logs (`logs`). Because Angular CLI `22.3.1` can report `status: "success"` after an initial build failure, verify that the latest build logs show no compilation errors and that the returned `address` responds before opening the app; retry `devserver_wait_for_build` if `status` is `timeout` or `unknown`.
 3. **Inspect the live app in the Pickforge browser session**:
-   - Once the build reports `status: "success"`, open the `address` returned by `devserver_start` through `pickforge-lab-browser`, exercise the changed flow, and inspect live DOM, console errors, and network requests.
+   - Once the latest build logs are clean and the `address` responds, open it through `pickforge-lab-browser`, exercise the changed flow, and inspect live DOM, console errors, and network requests.
    - Capture and inspect an inline PNG screenshot through `pickforge-lab-browser` so the screenshot is recorded in the active browser evidence run.
 4. **Iterate and re-verify**:
    - Edit Angular components or templates.
-   - Call `devserver_wait_for_build` until `status` is `success` (or call `run_target` to run unit/lint targets).
+   - Call `devserver_wait_for_build` and check both `status: "success"` and clean rebuild logs (or call `run_target` to run unit/lint targets).
    - Re-check the running app and capture a fresh inline PNG screenshot through `pickforge-lab-browser` to confirm runtime behavior and zero client errors.
 5. **Record evidence and finalize**:
-   - Call `artifact_report` on `pickforge-lab` to read the active browser run ID and the run-relative path of the recorded PNG screenshot.
-   - Call `evidence_outcome` with that run ID and inspected screenshot path (a `passed` outcome requires at least one recorded successful interaction and an inspected screenshot from the same run), or record standalone evidence with `pickforge evidence record`.
+   - Call `artifact_list` on `pickforge-lab` and find the run whose `sessionId` matches your browser session (calling `artifact_report` without `runId` defaults to the most recent run, which can be a newer unrelated session).
+   - Call `artifact_report` with that `runId` to read the run-relative path of the recorded PNG screenshot.
+   - Call `evidence_outcome` with `{ runId, scenario, status: "pass" | "fail" | "partial" | "blocked", inspectedScreenshots: ["<run-relative-png-path>"] }` (recording `status: "pass"` requires at least one recorded successful interaction and an inspected screenshot from that same run), or record standalone evidence with `pickforge evidence record`.
 6. **Clean up**:
    - Call `devserver_stop` so `ng serve` does not linger.
    - Destroy the Pickforge browser session (`session_destroy` or `pickforge-lab session destroy <id>`) as a separate final step so isolated Chrome exits and its evidence run finalizes.
