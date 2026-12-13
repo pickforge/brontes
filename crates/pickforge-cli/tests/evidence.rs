@@ -1109,4 +1109,37 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
         UNIX_EPOCH
     )
     .is_err());
+
+    // 8. Passing log-search qualifier must survive redaction, and blank step labels must be rejected.
+    let mut redacted_qualifier = build_envelope(&tree_pass, &log_pass, true, true);
+    redacted_qualifier["ruleResults"][1]["summary"] =
+        serde_json::json!(r#"Example log token="not found in this run""#);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&redacted_qualifier).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    let mut blank_step = build_envelope(&tree_pass, &log_pass, true, true);
+    blank_step["steps"] = serde_json::json!([
+        {
+            "label": "   ",
+            "summary": "Blank step",
+            "observations": [],
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "Blank step tree", "source": &tree_pass, "capturedAt": "2026-10-28T16:00:30Z" }
+            ]
+        }
+    ]);
+    blank_step["ruleResults"][0]["phase"] = serde_json::json!("step:   ");
+    blank_step["ruleResults"][0]["evidence"] = serde_json::json!(["Blank step tree"]);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&blank_step).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
 }

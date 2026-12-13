@@ -342,4 +342,16 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   badWrongKind.ruleResults[3].evidence = [{ label: treeArt.label, path: treeArt.path, status: "captured" }];
   fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badWrongKind));
   expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  // Duplicate (id, phase) verdicts and missing-label step binding via "step:" must be corrupt.
+  const badDuplicateRule = structuredClone(doc);
+  badDuplicateRule.ruleResults.push({ ...badDuplicateRule.ruleResults[0], status: "passed" });
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badDuplicateRule));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  const badEmptyStepPhase = structuredClone(doc);
+  badEmptyStepPhase.steps = [{ summary: "Unlabeled step", artifacts: [doc.before.artifacts[1]] }];
+  badEmptyStepPhase.ruleResults[1].phase = "step:";
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badEmptyStepPhase));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
 });

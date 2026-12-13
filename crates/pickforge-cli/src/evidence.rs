@@ -688,6 +688,9 @@ fn validate_phase(phase: &PhaseInput, name: &str) -> Result<(), EvidenceError> {
 }
 fn validate_step(step: &StepInput, index: usize) -> Result<(), EvidenceError> {
     bounded_line(&step.label, 120, "step label")?;
+    if rules::is_blank_field(&step.label) {
+        return bad("step label must not be blank");
+    }
     validate_phase_parts(
         &step.summary,
         step.capture.as_ref(),

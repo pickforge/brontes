@@ -147,6 +147,9 @@ enum PhaseKey {
 
 fn resolve_phase_key(raw: &str, step_labels: &BTreeSet<&str>) -> Option<PhaseKey> {
     if let Some(stripped) = raw.strip_prefix("step:") {
+        if is_blank_field(stripped) {
+            return None;
+        }
         return step_labels
             .contains(stripped)
             .then(|| PhaseKey::Step(stripped.to_owned()));
@@ -164,6 +167,9 @@ fn resolve_phase_key(raw: &str, step_labels: &BTreeSet<&str>) -> Option<PhaseKey
 
 fn resolve_owned_phase_key(raw: &str, step_labels: &BTreeSet<String>) -> Option<PhaseKey> {
     if let Some(stripped) = raw.strip_prefix("step:") {
+        if is_blank_field(stripped) {
+            return None;
+        }
         return step_labels
             .contains(stripped)
             .then(|| PhaseKey::Step(stripped.to_owned()));
@@ -179,7 +185,7 @@ fn resolve_owned_phase_key(raw: &str, step_labels: &BTreeSet<String>) -> Option<
         .then(|| PhaseKey::Step(raw.to_owned()))
 }
 
-fn is_blank_field(value: &str) -> bool {
+pub(super) fn is_blank_field(value: &str) -> bool {
     value.chars().all(|c| c.is_whitespace() || c == '\u{FEFF}')
 }
 
@@ -257,6 +263,20 @@ pub(super) fn validate_redacted_rule_references(
     let mut seen = BTreeSet::new();
     for rule in rules {
         let id = redact_secrets(&rule.id);
+        let summary = redact_secrets(&rule.summary);
+        if is_blank_field(&summary) {
+            return bad("rule summary must remain nonempty after redaction");
+        }
+        if rule.method == RuleMethod::LogSearch
+            && rule.status == RuleStatus::Passed
+            && !summary
+                .to_ascii_lowercase()
+                .contains(LOG_SEARCH_NOT_FOUND_PHRASE)
+        {
+            return bad(
+                "a passing log-search rule summary must keep \"not found in this run\" after redaction",
+            );
+        }
         let phase_key = match rule.phase.as_deref() {
             Some(raw) => {
                 let redacted = redact_secrets(raw);
@@ -319,6 +339,9 @@ fn artifact_link(artifact: &Artifact) -> RuleEvidenceLink {
 
 fn resolve_phase_ref(raw: &str, step_labels: &[&str]) -> Option<PhaseRef> {
     if let Some(stripped) = raw.strip_prefix("step:") {
+        if is_blank_field(stripped) {
+            return None;
+        }
         return step_labels
             .iter()
             .position(|&label| label == stripped)

@@ -272,81 +272,231 @@ function unverifiedRuleMismatch(id, meta, method, scope, evidenceLabel) {
   };
 }
 
-function parseXmlAttrs(rawAttrs) {
+const XML_ENTITIES = new Map([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+]);
+
+function isValidXmlCharCode(cp) {
+  if (cp === 0x9 || cp === 0xa || cp === 0xd) return true;
+  if (cp >= 0x20 && cp <= 0xd7ff) return true;
+  if (cp >= 0xe000 && cp <= 0xfffd) return true;
+  return cp >= 0x10000 && cp <= 0x10ffff;
+}
+
+function decodeXmlEntity(token) {
+  if (XML_ENTITIES.has(token)) return XML_ENTITIES.get(token);
+  if (token.startsWith("#x") || token.startsWith("#X")) {
+    const hex = token.slice(2);
+    if (!/^[0-9A-Fa-f]+$/.test(hex)) return null;
+    const cp = Number.parseInt(hex, 16);
+    return isValidXmlCharCode(cp) ? String.fromCodePoint(cp) : null;
+  }
+  if (token.startsWith("#")) {
+    const dec = token.slice(1);
+    if (!/^[0-9]+$/.test(dec)) return null;
+    const cp = Number.parseInt(dec, 10);
+    return isValidXmlCharCode(cp) ? String.fromCodePoint(cp) : null;
+  }
+  return null;
+}
+
+function decodeStrictXmlAttrValue(raw) {
+  if (raw.includes("<")) return null;
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    const amp = raw.indexOf("&", i);
+    if (amp === -1) return out + raw.slice(i);
+    out += raw.slice(i, amp);
+    const semi = raw.indexOf(";", amp + 1);
+    if (semi === -1) return null;
+    const decoded = decodeXmlEntity(raw.slice(amp + 1, semi));
+    if (decoded === null) return null;
+    out += decoded;
+    i = semi + 1;
+  }
+  return out;
+}
+
+function encodeXmlAttr(value) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function skipWs(xml, pos) {
+  while (pos < xml.length && /\s/.test(xml[pos])) pos += 1;
+  return pos;
+}
+
+function readXmlName(xml, pos) {
+  const re = /[A-Za-z_][\w:.-]*/y;
+  re.lastIndex = pos;
+  const match = re.exec(xml);
+  return match ? { name: match[0], next: re.lastIndex } : null;
+}
+
+function readXmlAttrPair(xml, pos) {
+  const nameToken = readXmlName(xml, pos);
+  if (nameToken === null) return null;
+  let i = skipWs(xml, nameToken.next);
+  if (xml[i] !== "=") return null;
+  i = skipWs(xml, i + 1);
+  const quote = xml[i];
+  if (quote !== '"' && quote !== "'") return null;
+  const close = xml.indexOf(quote, i + 1);
+  if (close === -1) return null;
+  const value = decodeStrictXmlAttrValue(xml.slice(i + 1, close));
+  if (value === null) return null;
+  return { name: nameToken.name, value, next: close + 1 };
+}
+
+function readXmlOpenTagTail(xml, start) {
   const attrs = new Map();
-  const attrRe = /\s+([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
-  let pos = 0;
-  while (pos < rawAttrs.length) {
-    if (rawAttrs.slice(pos).trim() === "") break;
-    attrRe.lastIndex = pos;
-    const match = attrRe.exec(rawAttrs);
-    if (!match || attrs.has(match[1])) return null;
-    attrs.set(match[1], match[2] ?? match[3] ?? "");
-    pos = attrRe.lastIndex;
+  let pos = start;
+  while (pos < xml.length) {
+    const afterWs = skipWs(xml, pos);
+    if (xml[afterWs] === ">") return { attrs, selfClosing: false, next: afterWs + 1 };
+    if (xml[afterWs] === "/" && xml[afterWs + 1] === ">") {
+      return { attrs, selfClosing: true, next: afterWs + 2 };
+    }
+    if (afterWs === pos) return null;
+    const pair = readXmlAttrPair(xml, afterWs);
+    if (pair === null || attrs.has(pair.name)) return null;
+    attrs.set(pair.name, pair.value);
+    pos = pair.next;
   }
-  return attrs;
+  return null;
 }
 
-function recordIntakeNode(attrs, state) {
-  if (attrs.get("package") !== "dev.pickforge.examples.intake") return;
-  const resId = attrs.get("resource-id");
-  if (!resId) return;
-  state.intakeIds.add(resId);
-  if (attrs.get("clickable") === "true") state.clickableIntakeIds.add(resId);
+function readXmlCloseTag(xml, start, stack) {
+  const nameToken = readXmlName(xml, start);
+  if (nameToken === null) return null;
+  const afterWs = skipWs(xml, nameToken.next);
+  if (xml[afterWs] !== ">") return null;
+  const top = stack.pop();
+  if (top === undefined || top.name !== nameToken.name) return null;
+  return afterWs + 1;
 }
 
-function stepXmlTag(match, stack, state, sawRoot) {
-  const [, closing, name, rawAttrs, selfClosing] = match;
-  if (closing === "/") {
-    return rawAttrs.trim() === "" && selfClosing === "" && stack.pop() === name ? sawRoot : null;
+function stripXmlProlog(xml) {
+  let pos = xml.startsWith("\uFEFF") ? 1 : 0;
+  pos = skipWs(xml, pos);
+  if (xml.startsWith("<?xml", pos)) {
+    const end = xml.indexOf("?>", pos + 5);
+    if (end === -1) return null;
+    pos = skipWs(xml, end + 2);
   }
-  const nextSawRoot = stack.length === 0 ? (!sawRoot && name === "hierarchy" ? true : null) : sawRoot;
-  if (nextSawRoot === null) return null;
-  const attrs = parseXmlAttrs(rawAttrs);
-  if (attrs === null) return null;
-  if (name === "node") recordIntakeNode(attrs, state);
-  if (selfClosing !== "/") stack.push(name);
-  return nextSawRoot;
+  return pos;
 }
 
-function inspectUiTreeXml(xml) {
-  const state = { intakeIds: new Set(), clickableIntakeIds: new Set() };
-  const cleaned = xml.replace(/^\uFEFF?\s*(?:<\?xml[\s\S]*?\?>\s*)?/, "").trim();
-  if (!cleaned.startsWith("<hierarchy")) return { wellFormed: false, ...state };
+function readXmlOpenTag(xml, start, stack, hasRoot) {
+  const nameToken = readXmlName(xml, start);
+  if (nameToken === null) return null;
+  const expected = stack.length === 0 ? "hierarchy" : "node";
+  if (nameToken.name !== expected || (stack.length === 0 && hasRoot)) return null;
+  const tail = readXmlOpenTagTail(xml, nameToken.next);
+  if (tail === null) return null;
+  const elem = { name: nameToken.name, attrs: tail.attrs, children: [] };
+  if (stack.length > 0) stack.at(-1).children.push(elem);
+  if (!tail.selfClosing) stack.push(elem);
+  return { elem, next: tail.next, isRoot: stack.length === (tail.selfClosing ? 0 : 1) && !hasRoot };
+}
+
+function stepStrictXmlTag(xml, pos, stack, root) {
+  if (xml[pos + 1] === "/") {
+    const next = readXmlCloseTag(xml, pos + 2, stack);
+    return next === null ? null : { next, root };
+  }
+  const opened = readXmlOpenTag(xml, pos + 1, stack, root !== null);
+  if (opened === null) return null;
+  return { next: opened.next, root: opened.isRoot ? opened.elem : root };
+}
+
+function parseStrictUiTreeXml(xml) {
+  let pos = stripXmlProlog(xml);
+  if (pos === null) return null;
   const stack = [];
-  const tagRe = /<(\/?)([A-Za-z_][\w:.-]*)((?:\s+[^<>]*?)?)(\/?)>/g;
-  let lastIndex = 0;
-  let sawRoot = false;
-  for (const match of cleaned.matchAll(tagRe)) {
-    if (cleaned.slice(lastIndex, match.index).trim() !== "") return { wellFormed: false, ...state };
-    lastIndex = match.index + match[0].length;
-    const nextRoot = stepXmlTag(match, stack, state, sawRoot);
-    if (nextRoot === null) return { wellFormed: false, ...state };
-    sawRoot = nextRoot;
+  let root = null;
+  while (pos < xml.length) {
+    pos = skipWs(xml, pos);
+    if (pos >= xml.length) break;
+    if (xml[pos] !== "<") return null;
+    const stepped = stepStrictXmlTag(xml, pos, stack, root);
+    if (stepped === null) return null;
+    root = stepped.root;
+    pos = stepped.next;
+  }
+  return root !== null && stack.length === 0 ? root : null;
+}
+
+function collectIntakeNodes(children, state) {
+  const out = [];
+  for (const child of children) {
+    const nested = collectIntakeNodes(child.children, state);
+    if (child.attrs.get("package") === "dev.pickforge.examples.intake") {
+      const resId = child.attrs.get("resource-id");
+      if (resId) {
+        state.intakeIds.add(resId);
+        if (child.attrs.get("clickable") === "true") state.clickableIntakeIds.add(resId);
+      }
+      out.push({ attrs: child.attrs, children: nested });
+    } else {
+      out.push(...nested);
+    }
+  }
+  return out;
+}
+
+function serializeNodes(nodes) {
+  return nodes
+    .map((node) => {
+      const attrs = [...node.attrs.entries()]
+        .map(([k, v]) => ` ${k}="${encodeXmlAttr(v)}"`)
+        .join("");
+      if (node.children.length === 0) return `<node${attrs} />`;
+      return `<node${attrs}>${serializeNodes(node.children)}</node>`;
+    })
+    .join("");
+}
+
+function inspectAndFilterIntakeTree(xml) {
+  const root = parseStrictUiTreeXml(xml);
+  if (root === null) {
+    return {
+      intakeXml: undefined,
+      error:
+        "Captured UI tree XML is malformed or truncated (invalid tags, attributes, or entities); tree rules could not be verified.",
+    };
+  }
+  const state = { intakeIds: new Set(), clickableIntakeIds: new Set() };
+  const intakeNodes = collectIntakeNodes(root.children, state);
+  const missing = EXPECTED_INTAKE_IDS.filter((id) => !state.intakeIds.has(id));
+  if (missing.length > 0) {
+    return {
+      intakeXml: undefined,
+      error: `Captured UI tree is missing expected PatientIntakeActivity control(s): ${missing.join(", ")}; tree rules could not be verified.`,
+    };
+  }
+  const missingClickable = EXPECTED_CLICKABLE_INTAKE_IDS.filter(
+    (id) => !state.clickableIntakeIds.has(id),
+  );
+  if (missingClickable.length > 0) {
+    return {
+      intakeXml: undefined,
+      error: `Captured UI tree is missing clickable state on expected PatientIntakeActivity control(s): ${missingClickable.join(", ")}; tree rules could not be verified.`,
+    };
   }
   return {
-    wellFormed: sawRoot && stack.length === 0 && cleaned.slice(lastIndex).trim() === "",
-    ...state,
+    intakeXml: `<hierarchy>${serializeNodes(intakeNodes)}</hierarchy>`,
+    error: undefined,
   };
-}
-
-function validateIntakeTreeCapture(xml, report) {
-  const inspected = inspectUiTreeXml(xml);
-  if (!inspected.wellFormed) {
-    return "Captured UI tree XML is malformed or truncated (invalid attributes or unclosed hierarchy/node tags); tree rules could not be verified.";
-  }
-  const missing = EXPECTED_INTAKE_IDS.filter((id) => !inspected.intakeIds.has(id));
-  const missingClickable = EXPECTED_CLICKABLE_INTAKE_IDS.filter(
-    (id) => !inspected.clickableIntakeIds.has(id),
-  );
-  if (missing.length > 0) {
-    return `Captured UI tree is missing expected PatientIntakeActivity control(s): ${missing.join(", ")}; tree rules could not be verified.`;
-  }
-  if (missingClickable.length > 0 || report.clickableNodes < EXPECTED_CLICKABLE_INTAKE_IDS.length) {
-    const detail = missingClickable.join(", ") || "clickable controls";
-    return `Captured UI tree is missing clickable state on expected PatientIntakeActivity control(s): ${detail}; tree rules could not be verified.`;
-  }
-  return undefined;
 }
 
 function buildTreeRule(id, meta, check, findings, treeCaptureError) {
@@ -486,12 +636,19 @@ export function evaluateLocalRules(options) {
   const logs = fs.readFileSync(logcat, "utf8");
   const density = observed.density;
   const hasDensity = typeof density === "number" && Number.isFinite(density) && density > 0;
-  const report = analyzeUiTreeAccessibility(xml, hasDensity ? { density } : {});
+  const inspected = inspectAndFilterIntakeTree(xml);
+  const report = analyzeUiTreeAccessibility(
+    inspected.intakeXml ?? "",
+    hasDensity ? { density } : {},
+  );
+  const treeCaptureError =
+    inspected.error ??
+    (report.clickableNodes < EXPECTED_CLICKABLE_INTAKE_IDS.length
+      ? "Captured UI tree did not parse all expected clickable PatientIntakeActivity controls; tree rules could not be verified."
+      : undefined);
   const byCheck = new Map(report.checks.map((c) => [c.name, c]));
   const unlabeled = report.findings.filter((f) => f.kind === "unlabeled-clickable");
   const smallTargets = report.findings.filter((f) => f.kind === "small-touch-target");
-
-  const treeCaptureError = validateIntakeTreeCapture(xml, report);
 
   const ruleResults = [
     buildTreeRule("R-A11Y-LABEL", meta, byCheck.get(ANDROID_A11Y_HEURISTIC_CHECKS.unlabeledClickable), unlabeled, treeCaptureError),
