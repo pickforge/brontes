@@ -14,6 +14,8 @@ const KEY_PATTERN = new RegExp(
 // `secret_key` uses the same rule (#389). No `i` flag: `[A-Z]` must stay
 // case-sensitive.
 const TOKEN_KEY_RE = /[Tt][Oo][Kk][Ee][Nn](?:[-_.0-9A-Z]|$)/;
+// Qualified plurals such as `api_tokens` are secret, unlike `prompt_tokens`.
+const PLURAL_TOKEN_KEY_RE = /(?:api|access|auth|refresh|bearer|session)[-_.]?tokens/i;
 
 // Bare `session`/`sessionId`-style keys are credentials, but session-adjacent
 // metadata (`sessionCount`, `sessionStatus`, `SESSION_MANAGER`) is not: the
@@ -44,18 +46,40 @@ const ASSIGNMENT_RE = new RegExp(
   "gi",
 );
 
-// A bearer value must look like a credential: it has a digit, a `=`, or a
-// symbol between word characters, or it is 20 letters or longer. So "the
-// bearer of this card" keeps its words. The Rust redactor uses the same rule.
-const BEARER_VALUE_RE =
-  /(\bBearer\s+)(?:<[^<>\r\n]*>|[A-Za-z]*(?:[0-9=]|[-._~+/][A-Za-z0-9])[^\s"'<>]*|[A-Za-z]{20,})/gi;
+// A bearer value is a credential when it has a digit, a `=`, or a symbol
+// before a word character, or is 20 characters or longer. So "the bearer of
+// this card" keeps its words. The Rust redactor uses the same rule (#389).
+const BEARER_VALUE_RE = /(\bBearer\s+)(<[^<>\r\n]*>|[A-Za-z0-9._~+/-]+=*)/gi;
 
-// `Cookie:` / `Set-Cookie:` lines lose their whole value, up to a quote or
-// angle bracket that ends an embedding JSON string or XML attribute. A quoted
-// pair value (`sid="abc"`) is part of the cookie, and an unterminated one runs
-// to the end of the line. Same rule as Rust (#389).
+function isBearerCredential(value: string): boolean {
+  return (
+    value.startsWith("<") ||
+    value.length >= 20 ||
+    /[0-9=]|[-._~+/][A-Za-z0-9]/.test(value)
+  );
+}
+
+// `Cookie:` lines lose their whole value, up to a quote or angle bracket that
+// ends an embedding JSON string or XML attribute. A quote right after `=`
+// opens a quoted pair value, also JSON-escaped, and an unterminated one runs
+// to the end of the line. An apostrophe before a letter or digit (o'brien) is
+// part of the value. Same rule as Rust (#389).
 const COOKIE_RE =
-  /(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:="[^"\r\n]*"?|='[^'\r\n]*'?|[^\r\n"'<>\\])+)/gi;
+  /(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:="[^"\r\n]*"?|='[^'\r\n]*'?|=\\"(?:[^"\\\r\n]|\\[^"])*(?:\\")?|'[A-Za-z0-9]|[^\r\n"'<>\\])+)/gi;
+
+// A Set-Cookie value keeps its cookie name and known attributes. Any other
+// shape loses the whole value.
+const SET_COOKIE_RE =
+  /^([^=;\s]+=)[^;]*((?:;[ \t]*(?:path|domain|expires|max-age|samesite|httponly|secure|partitioned)(?:=[^;]*)?)*)[ \t]*$/i;
+
+// A flat object or array under a secret JSON key loses every string value.
+// A key there that looks like a credential (16 or more token characters with
+// a digit) is redacted too: it can be the credential itself. Same as Rust.
+const OPAQUE_KEY_RE = /^(?=[^"]*[0-9])[A-Za-z0-9._~+/=-]{16,}$/;
+const JSON_CONTAINER_FIELD_RE = new RegExp(
+  `("[^"\\r\\n]*(?:token|secret|password|passwd|api[_-]?key|authorization|cookie)[^"\\r\\n]*"\\s*:\\s*)([{\\[][^{}\\[\\]"]*(?:"(?:[^"\\\\]|\\\\.)*"[^{}\\[\\]"]*)*[}\\]])`,
+  "gi",
+);
 
 // `Authorization:` header lines redact the full remainder so every scheme
 // (Bearer, Basic, Digest, ...) fails closed. Balanced quoted parameters
@@ -95,6 +119,8 @@ const LITERAL_RE =
 function redactCookieHeaders(text: string): string {
   // A value that starts with a quote is a whole quoted value: keep its quotes.
   return text.replace(COOKIE_RE, (_match, prefix: string, value: string) => {
+    const pair = /^set-cookie/i.test(prefix) ? SET_COOKIE_RE.exec(value) : null;
+    if (pair !== null) return `${prefix}${pair[1]}${REPLACEMENT}${pair[2]}`;
     const quote = value.startsWith('\\"') ? '\\"' : /^["']/.test(value) ? value[0]! : "";
     return `${prefix}${quote}${REPLACEMENT}${quote}`;
   });
@@ -206,6 +232,14 @@ export function redactSecrets(
       ? `${prefix}"${REPLACEMENT}"`
       : match,
   );
+  result = result.replace(JSON_CONTAINER_FIELD_RE, (match, prefix: string, value: string) =>
+    isSecretName(prefix.slice(1, prefix.lastIndexOf('"')))
+      ? prefix +
+        value.replace(/"((?:[^"\\]|\\.)*)"(\s*:)?/g, (str, body: string, colon?: string) =>
+          colon !== undefined && !OPAQUE_KEY_RE.test(body) ? str : `"${REPLACEMENT}"${colon ?? ""}`,
+        )
+      : match,
+  );
   result = result.replace(AUTHORIZATION_HEADER_RE, `$1${REPLACEMENT}`);
   const preservedOffsets =
     options.preserveXmlPasswordFlags === true
@@ -225,7 +259,9 @@ export function redactSecrets(
       return `${prefix}${REPLACEMENT}`;
     },
   );
-  result = result.replace(BEARER_VALUE_RE, `$1${REPLACEMENT}`);
+  result = result.replace(BEARER_VALUE_RE, (match, prefix: string, value: string) =>
+    isBearerCredential(value) ? `${prefix}${REPLACEMENT}` : match,
+  );
   result = result.replace(JWT_RE, REPLACEMENT);
   result = result.replace(QUERY_VALUE_RE, `$1${REPLACEMENT}`);
   result = result.replace(CDP_WEBSOCKET_RE, `$1${REPLACEMENT}`);
@@ -233,7 +269,9 @@ export function redactSecrets(
 }
 
 export function isSecretKey(key: string): boolean {
-  return KEY_PATTERN.test(key) || TOKEN_KEY_RE.test(key);
+  return (
+    KEY_PATTERN.test(key) || TOKEN_KEY_RE.test(key) || PLURAL_TOKEN_KEY_RE.test(key)
+  );
 }
 
 export function redactEnv(
