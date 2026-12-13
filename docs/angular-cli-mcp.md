@@ -9,7 +9,11 @@ Checked against `@angular/cli` `22.3.1` (`angular-cli-server` `22.3.1`), `ng mcp
 
 `ng mcp` manages builds, tests, and `ng serve` build status through the workspace's own Angular CLI version, but it does **not** expose live browser runtime context (DOM state, rendered component state, console/client errors, or network failures) beyond build and test output.
 
-Because it adds no browser runtime inspection surface of its own, Pickforge does not ship a dedicated Angular pack. Use Pickforge's `base` pack together with a Pickforge browser session (`pickforge-lab` + `pickforge-lab-browser`) alongside `ng mcp`.
+Because it adds no browser runtime inspection surface of its own, Pickforge does not ship a dedicated Angular pack. On Linux hosts, use Pickforge's `base` pack together with a Pickforge browser session (`pickforge-lab` + `pickforge-lab-browser`) alongside `ng mcp`.
+
+## Prerequisites
+
+The Pickforge headed browser lab runs on Linux and requires the desktop lab dependencies (`Xvfb`, `xdotool`, and screenshot tooling) plus Chrome or Chromium on `PATH`. See the **Headed browser lab** row in the [README support matrix](../README.md#support-matrix) for current limits.
 
 ## Setup
 
@@ -21,7 +25,7 @@ In your Angular workspace root:
 pickforge init --pack base
 ```
 
-If no Flutter or Android marker is present at the root, plain `pickforge init` selects `base` automatically.
+Plain `pickforge init` selects `base` only when framework detection returns no match; pass `--pack base` explicitly in monorepos that contain Flutter or Android child projects.
 
 ### 2. Register Pickforge MCP with the browser DevTools relay
 
@@ -64,13 +68,17 @@ Use `./node_modules/.bin/ng` directly if your harness runs without `npx` on `PAT
 2. **Start and wait for the dev server via `angular-cli`**:
    - Call `list_projects` to confirm the target project name.
    - Call `devserver_start` (which picks a free local port by default) and note the `address` it returns.
-   - Call `devserver_wait_for_build` to wait for the initial build status and logs.
+   - Call `devserver_wait_for_build` and check its returned `status` and logs. Open the app only after `status` is `success`; inspect the build logs on `failure`, and retry `devserver_wait_for_build` if the result is `timeout` or `unknown`.
 3. **Inspect the live app in the Pickforge browser session**:
-   - Open the `address` returned by `devserver_start` through `pickforge-lab-browser` to inspect live DOM, console errors, network requests, and screenshots.
+   - Once the build reports `status: "success"`, open the `address` returned by `devserver_start` through `pickforge-lab-browser`, exercise the changed flow, and inspect live DOM, console errors, and network requests.
+   - Capture and inspect an inline PNG screenshot through `pickforge-lab-browser` so the screenshot is recorded in the active browser evidence run.
 4. **Iterate and re-verify**:
    - Edit Angular components or templates.
-   - Call `devserver_wait_for_build` to confirm the incremental rebuild succeeded (or `run_target` to run unit/lint targets).
-   - Re-check the running app in the Pickforge browser session to confirm runtime behavior and zero client errors.
-5. **Clean up and finalize evidence**:
+   - Call `devserver_wait_for_build` until `status` is `success` (or call `run_target` to run unit/lint targets).
+   - Re-check the running app and capture a fresh inline PNG screenshot through `pickforge-lab-browser` to confirm runtime behavior and zero client errors.
+5. **Record evidence and finalize**:
+   - Call `artifact_report` on `pickforge-lab` to read the active browser run ID and the run-relative path of the recorded PNG screenshot.
+   - Call `evidence_outcome` with that run ID and inspected screenshot path (a `passed` outcome requires at least one recorded successful interaction and an inspected screenshot from the same run), or record standalone evidence with `pickforge evidence record`.
+6. **Clean up**:
    - Call `devserver_stop` so `ng serve` does not linger.
-   - Record your explicit outcome (`evidence_outcome`) and destroy the Pickforge browser session (`session_destroy` or `pickforge-lab session destroy <id>`) so isolated Chrome exits and its evidence run finalizes (or record standalone evidence with `pickforge evidence record`).
+   - Destroy the Pickforge browser session (`session_destroy` or `pickforge-lab session destroy <id>`) as a separate final step so isolated Chrome exits and its evidence run finalizes.
