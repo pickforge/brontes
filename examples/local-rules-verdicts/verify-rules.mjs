@@ -288,7 +288,12 @@ const INLINE_LINK_LABEL_RE =
   /\[((?:\\[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]|[^[\]\\]|\\(?![!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])){1,999})\]/y;
 
 function normalizeLinkLabel(raw) {
-  return raw.trim().replace(/[ \t\r\n]+/g, " ").toLowerCase();
+  return raw
+    .replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "")
+    .replace(/[ \t\r\n]+/g, " ")
+    .toLowerCase()
+    .toUpperCase()
+    .toLowerCase();
 }
 
 function parseLinkLabel(text, start) {
@@ -485,9 +490,23 @@ function skipInlineWs(text, from) {
   return i;
 }
 
+const FORBIDDEN_SINGLE_LINE_CHARS_RE =
+  /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu;
+
 function sanitizeExcludedSpan(raw) {
-  const cleaned = raw.replace(/[\x00-\x1f\x7f]+/g, " ");
+  const cleaned = raw.replace(FORBIDDEN_SINGLE_LINE_CHARS_RE, " ");
   return cleaned.trim().length > 0 ? cleaned : "#";
+}
+
+function sanitizeVersionValue(raw) {
+  const cleaned = raw
+    .replace(FORBIDDEN_SINGLE_LINE_CHARS_RE, " ")
+    .replace(/ +/g, " ")
+    .trim();
+  const chars = Array.from(cleaned);
+  const bounded = chars.length > 120 ? chars.slice(0, 120).join("").trimEnd() : cleaned;
+  const value = bounded.length > 0 ? bounded : "invalid";
+  return { value, altered: value !== raw };
 }
 
 function consumeInlineLinkTail(text, openParen) {
@@ -521,8 +540,7 @@ function matchReferenceLinkTail(text, closeBracket, opener, linkRefDefs) {
       return -1;
     }
     const ref = parseInlineLinkLabel(text, closeBracket + 1);
-    if (ref && linkRefDefs.has(ref.label)) return ref.end;
-    return -1;
+    if (ref) return linkRefDefs.has(ref.label) ? ref.end : -1;
   }
   const selfLabel = parseInlineLinkLabel(text, opener.openPos);
   if (selfLabel && selfLabel.end === closeBracket + 1 && linkRefDefs.has(selfLabel.label)) {
@@ -544,10 +562,8 @@ function consumeBracketSpan(text, i, bracketStack, linkRefDefs) {
   if (ch !== "]") return null;
   const opener = bracketStack.pop();
   if (!opener || !opener.active) return { next: i + 1, replacement: "]" };
-  const tailEnd =
-    text[i + 1] === "("
-      ? consumeInlineLinkTail(text, i + 1)
-      : matchReferenceLinkTail(text, i, opener, linkRefDefs);
+  let tailEnd = text[i + 1] === "(" ? consumeInlineLinkTail(text, i + 1) : -1;
+  if (tailEnd < 0) tailEnd = matchReferenceLinkTail(text, i, opener, linkRefDefs);
   if (tailEnd < 0) return { next: i + 1, replacement: "]" };
   if (!opener.isImage) deactivateEnclosingLinks(bracketStack);
   const replacement = tailEnd > i + 1 ? `]${sanitizeExcludedSpan(text.slice(i + 1, tailEnd))}` : "]";
@@ -763,16 +779,17 @@ function updateContainerLeaf(inner, wasInPara, allowSetext, state, col = 0) {
 
 function stepContainerLine(line, state) {
   if (state.containers.length === 0) return false;
+  const prevDepth = state.containers.length;
   const { matched, rest, col } = matchExistingContainers(line, state.containers);
-  const allMatched = matched === state.containers.length;
+  const allMatched = matched === prevDepth;
   if (!allMatched && canLazyContinue(state, matched, rest, col)) {
     state.containerParaLines.push(rest);
     pushBodyLine(state, line);
     return true;
   }
   state.containers.length = matched;
+  if (matched < prevDepth) flushContainerPara(state);
   if (matched === 0) {
-    flushContainerPara(state);
     state.containerFence = null;
     state.containerHtmlBlock = null;
     return false;
@@ -981,7 +998,8 @@ export function parseMarkdownRules(rulesPath, projectDir = EXAMPLE_DIR) {
   if (versions.length > 1) {
     throw new Error(`Rules file ${rulesPath} defines multiple top-level "Version:" header lines`);
   }
-  const version = versions[0];
+  const sanitizedVersion = sanitizeVersionValue(versions[0]);
+  const version = sanitizedVersion.value;
   const sections = parseSections(rawSections, rulesPath);
   const rules = new Map();
   const matchesImplemented = new Map();
@@ -992,7 +1010,7 @@ export function parseMarkdownRules(rulesPath, projectDir = EXAMPLE_DIR) {
     }
     rules.set(id, section.title);
     const fixed = IMPLEMENTED_RULE_CLAUSES.get(id);
-    const sameVersion = version === IMPLEMENTED_RULES_VERSION;
+    const sameVersion = !sanitizedVersion.altered && version === IMPLEMENTED_RULES_VERSION;
     const sameClause = !section.hasCodeBlock && section.title === fixed.title && section.body === fixed.body;
     matchesImplemented.set(id, sameVersion && sameClause);
   }

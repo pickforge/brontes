@@ -317,6 +317,8 @@ pub enum EvidenceError {
     Receipt(String),
     #[error("evidence input exceeds the 1 MiB limit")]
     InputTooLarge,
+    #[error("stored evidence document exceeds the 1 MiB limit")]
+    DocumentTooLarge,
     #[error("evidence input is not valid UTF-8")]
     InputUtf8,
     #[error("invalid evidence input: {0}")]
@@ -1550,7 +1552,11 @@ fn build_run(
     let mut json = serde_json::to_vec_pretty(&doc).expect("typed evidence serializes");
     json.push(b'\n');
     if json.len() as u64 > MAX_INPUT_BYTES {
-        return Err(EvidenceError::InputTooLarge);
+        json = serde_json::to_vec(&doc).expect("typed evidence serializes");
+        json.push(b'\n');
+        if json.len() as u64 > MAX_INPUT_BYTES {
+            return Err(EvidenceError::DocumentTooLarge);
+        }
     }
     write_private(&temp.join("evidence.json"), &json)?;
     write_private(
