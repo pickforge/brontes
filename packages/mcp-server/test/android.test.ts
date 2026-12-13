@@ -1131,12 +1131,12 @@ process.exit(0);
         '  *"dumpsys display"*)',
         `    N="$(cat '${countFile}')"`,
         '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then',
-        "      printf '%s\\n' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' '    mBaseDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId \"local:0\"}' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 200 x 100, rotation 1, type INTERNAL, uniqueId \"local:0\"}'",
+        "      printf '%s\\n' '  Display Devices: size=1' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:0\", 1080 x 2400, type INTERNAL}' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' '    mBaseDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId \"local:0\"}' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 200 x 100, rotation 1, type INTERNAL, uniqueId \"local:0\"}'",
         '    elif [ "$MODE" = "flip-180" ]; then',
         '      if [ "$N" -le 2 ]; then ROTI=0; else ROTI=2; fi',
-        "      printf '%s\\n' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' \"    mOverrideDisplayInfo=DisplayInfo{\\\"Built-in\\\", displayId 0, real 100 x 200, rotation $ROTI, type INTERNAL, uniqueId \\\"local:0\\\"}\"",
+        "      printf '%s\\n' '  Display Devices: size=1' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:0\", 1080 x 2400, type INTERNAL}' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' \"    mOverrideDisplayInfo=DisplayInfo{\\\"Built-in\\\", displayId 0, real 100 x 200, rotation $ROTI, type INTERNAL, uniqueId \\\"local:0\\\"}\"",
         '    elif [ "$MODE" = "ambiguous" ]; then',
-        "      printf '%s\\n' '  Logical Displays: size=2' '  Display 0:' '    mDisplayId=0' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 100 x 200, rotation 0, type INTERNAL, uniqueId \"local:0\"}' '  Display 1:' '    mDisplayId=1' '    mBaseDisplayInfo=DisplayInfo{\"HDMI\", displayId 1, real 100 x 200, rotation 0, type EXTERNAL, uniqueId \"ext:1\"}'",
+        "      printf '%s\\n' '  Display Devices: size=2' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:0\", 1080 x 2400, type INTERNAL}' '    DisplayDeviceInfo{\"HDMI\": uniqueId=\"ext:1\", 100 x 200, type EXTERNAL}' '  Logical Displays: size=2' '  Display 0:' '    mDisplayId=0' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 100 x 200, rotation 0, type INTERNAL, uniqueId \"local:0\"}' '  Display 1:' '    mDisplayId=1' '    mBaseDisplayInfo=DisplayInfo{\"HDMI\", displayId 1, real 100 x 200, rotation 0, type EXTERNAL, uniqueId \"ext:1\"}'",
         '    else',
         '      exit 1',
         '    fi ;;',
@@ -1267,6 +1267,53 @@ process.exit(0);
       expect(html).toContain("Touch: tap at 33, 44 · before · attempted");
       expect(html).not.toContain("Touch: tap at 20, 30");
       expect(html).not.toContain("Touch: tap at 15, 25");
+
+      // 6. Crossing the 100 MiB run cap with paired captures removes dropped PNGs and keeps tap metadata
+      // on both success and failure.
+      const { EVIDENCE_MAX_BYTES } = await import("@pickforge/lab-core");
+      const filler = path.join(runDir, "logs", "cap-filler.bin");
+      fs.mkdirSync(path.dirname(filler), { recursive: true });
+      const fd = fs.openSync(filler, "w");
+      fs.ftruncateSync(fd, EVIDENCE_MAX_BYTES - 16);
+      fs.closeSync(fd);
+      const screenshotsDir = path.join(runDir, "screenshots");
+      const shotsBeforeCap = new Set(fs.readdirSync(screenshotsDir));
+
+      fs.writeFileSync(modeFile, "landscape-override");
+      const cappedOk = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_tap",
+          arguments: { session: tapSessionId, x: 61, y: 71 },
+        }),
+      );
+      expect(cappedOk.ok).toBe(true);
+
+      fs.writeFileSync(modeFile, "tap-fail");
+      const cappedErr = await tapLab.client.callTool({
+        name: "android_tap",
+        arguments: { session: tapSessionId, x: 62, y: 72 },
+      });
+      expect((cappedErr as { isError?: boolean }).isError).toBe(true);
+      expect(parseToolJson(cappedErr).errors.join("\n")).toContain("tap rejected");
+
+      expect(new Set(fs.readdirSync(screenshotsDir))).toEqual(shotsBeforeCap);
+      const allAfterCap = (await readActions(runDir)).filter((r): r is EvidenceAction => "tool" in r);
+      expect(allAfterCap).toHaveLength(7);
+      expect(allAfterCap[5]).toMatchObject({
+        tool: "android_tap",
+        status: "ok",
+        target: { x: 61, y: 71, coordinateSpace: "android-logical" },
+      });
+      expect(allAfterCap[5]!.artifacts).toBeUndefined();
+      expect(allAfterCap[5]!.captures).toBeUndefined();
+      expect(allAfterCap[6]).toMatchObject({
+        tool: "android_tap",
+        status: "error",
+        inputState: "attempted",
+        target: { x: 62, y: 72, coordinateSpace: "android-logical" },
+      });
+      expect(allAfterCap[6]!.artifacts).toBeUndefined();
+      expect(allAfterCap[6]!.captures).toBeUndefined();
     } finally {
       await tapLab.close();
       removeLabDirs(tapDirs);

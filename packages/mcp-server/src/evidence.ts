@@ -210,6 +210,24 @@ async function removeWrittenTextArtifacts(
   }
 }
 
+async function removeWrittenCaptures(
+  tool: string,
+  run: RunHandle,
+  captures: readonly EvidenceCaptureLink[],
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const item of captures) {
+    const relative = runRelative(run, item.path);
+    if (relative === undefined || seen.has(relative)) continue;
+    seen.add(relative);
+    const parts = relative.split(path.sep);
+    if (parts.length !== 2 || parts[0] !== "screenshots") continue;
+    await run.removeArtifact(parts[0], parts[1]!).catch((error) => {
+      reportEvidenceFailure(tool, error);
+    });
+  }
+}
+
 function downgradeEvidenceArtifactInResult<T extends ToolReport>(
   result: T,
   reason: string,
@@ -433,9 +451,13 @@ async function handleCappedSuccess<T extends ToolReport, S>(
 ): Promise<T> {
   let next = result;
   const hasText = attempt.record.textArtifacts.length > 0;
+  const hasCaptures = attempt.record.captures.length > 0;
   if (hasText) {
     await removeWrittenTextArtifacts(options.tool, run, attempt.record.textArtifacts);
     next = downgradeEvidenceArtifactInResult(next, "Evidence run cap reached");
+  }
+  if (hasCaptures) {
+    await removeWrittenCaptures(options.tool, run, attempt.record.captures);
   }
   if (options.onRecordingFailure !== undefined) {
     const failed = options.onRecordingFailure(next, "capped");
@@ -444,11 +466,11 @@ async function handleCappedSuccess<T extends ToolReport, S>(
     await recordFailure(attempt, new Error(failed.errors?.join("; ")), false);
     return failed;
   }
-  if (hasText) {
+  if (hasText || hasCaptures) {
     const { artifacts: _a, captures: _c, ...base } = action;
     const metadataAction: EvidenceAction = {
       ...base,
-      textArtifacts: cappedTextArtifacts(attempt.record.textArtifacts),
+      ...(hasText ? { textArtifacts: cappedTextArtifacts(attempt.record.textArtifacts) } : {}),
     };
     await recordBestEffort(options.tool, async () => {
       await appendAction(run, metadataAction);
@@ -531,7 +553,12 @@ async function recordFailure(
             ),
       );
     }
-    await appendAction(run, action);
+    const appended = await appendAction(run, action);
+    if (appended.outcome === "capped" && includeCaptures && attempt.record.captures.length > 0) {
+      await removeWrittenCaptures(attempt.tool, run, attempt.record.captures);
+      const { artifacts: _a, captures: _c, ...metadataAction } = action;
+      await appendAction(run, metadataAction);
+    }
   });
 }
 

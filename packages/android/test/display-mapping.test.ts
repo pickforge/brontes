@@ -47,36 +47,77 @@ function displayDump(opts: {
   ].join("\n");
 }
 
+function displayDevicesFixture(
+  deviceSize: number,
+  deviceUniqueId: string,
+  deviceType: string,
+  extraDevices: string,
+): string[] {
+  return [
+    `  Display Devices: size=${deviceSize}`,
+    `    DisplayDeviceInfo{"Built-in Screen": uniqueId="${deviceUniqueId}", 1080 x 2400, modeId 1, density 420, type ${deviceType}, address {port=0}, state ON}`,
+    "      mAdapter=LocalDisplayAdapter",
+    `      mUniqueId=${deviceUniqueId}`,
+    extraDevices,
+  ];
+}
+
+function buildInfoFields(real: string, rotation: number, type: string | null, uniqueId: string | null): string {
+  const parts = ['"Built-in Screen"', "displayId 0", `real ${real}`, `rotation ${rotation}`];
+  if (type !== null) parts.push(`type ${type}`);
+  if (uniqueId !== null) parts.push(`uniqueId "${uniqueId}"`);
+  return parts.join(", ");
+}
+
 function logicalDisplaysDump(opts: {
   baseReal?: string;
   overrideReal?: string;
   rotation?: number;
-  type?: string;
-  uniqueId?: string;
+  type?: string | null;
+  uniqueId?: string | null;
   extra?: string;
   size?: number;
+  deviceSize?: number;
+  extraDevices?: string;
+  deviceUniqueId?: string;
+  deviceType?: string;
+  omitDisplayDevices?: boolean;
+  android11Indent?: boolean;
 } = {}): string {
-  const {
-    baseReal = "1080 x 2400",
-    overrideReal = "738 x 1810",
-    rotation = 0,
-    type = "INTERNAL",
-    uniqueId = "local:4619827259835644672",
-    extra = "",
-    size = extra === "" ? 1 : 2,
-  } = opts;
-  return [
-    "DISPLAY MANAGER (dumpsys display)",
+  const cfg = {
+    baseReal: "1080 x 2400",
+    overrideReal: "1080 x 2400",
+    rotation: 0,
+    type: "INTERNAL" as string | null,
+    uniqueId: "local:4619827259835644672" as string | null,
+    extra: "",
+    extraDevices: "",
+    omitDisplayDevices: false,
+    android11Indent: false,
+    ...opts,
+  };
+  const size = cfg.size ?? (cfg.extra === "" ? 1 : 2);
+  const deviceSize = cfg.deviceSize ?? (cfg.extraDevices === "" ? 1 : 2);
+  const deviceUniqueId = cfg.deviceUniqueId ?? cfg.uniqueId ?? "local:4619827259835644672";
+  const deviceType = cfg.deviceType ?? cfg.type ?? "INTERNAL";
+  const dInd = cfg.android11Indent ? "    " : "  ";
+  const bInd = cfg.android11Indent ? "      " : "    ";
+  const lines = ["DISPLAY MANAGER (dumpsys display)"];
+  if (!cfg.omitDisplayDevices) {
+    lines.push(...displayDevicesFixture(deviceSize, deviceUniqueId, deviceType, cfg.extraDevices));
+  }
+  lines.push(
     `  Logical Displays: size=${size}`,
-    "  Display 0:",
-    "    mDisplayId=0",
-    "    mIsEnabled=true",
-    `    mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, real ${baseReal}, rotation 0, type ${type}, uniqueId "${uniqueId}"}`,
-    `    mOverrideDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, real ${overrideReal}, rotation ${rotation}, type ${type}, uniqueId "${uniqueId}"}`,
-    extra,
+    `${dInd}Display 0:`,
+    `${bInd}mDisplayId=0`,
+    `${bInd}mIsEnabled=true`,
+    `${bInd}mBaseDisplayInfo=DisplayInfo{${buildInfoFields(cfg.baseReal, 0, cfg.type, cfg.uniqueId)}}`,
+    `${bInd}mOverrideDisplayInfo=DisplayInfo{${buildInfoFields(cfg.overrideReal, cfg.rotation, cfg.type, cfg.uniqueId)}}`,
+    cfg.extra,
     "  DeviceStateToLayoutMap:",
     "    mIsPortInDisplayLayoutEnabled=true",
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 const tempDirs: string[] = [];
@@ -94,9 +135,11 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
     ["ROTATION_180", 180, "1080x2400", 1080, 2400],
     ["ROTATION_270", 270, "2400x1080", 2400, 1080],
   ] as const)("verifies default display at %s (%i deg)", (rotName, deg, cur, width, height) => {
+    const rotIdx = ROTATION_INDEX[rotName]!;
     const mapping = parseVerifiedAndroidDisplayMapping(
       displayDump({ rotation: rotName, cur }),
       "Physical size: 1080x2400\n",
+      logicalDisplaysDump({ overrideReal: cur.replace("x", " x "), rotation: rotIdx }),
     );
     expect(mapping).toEqual({
       displayId: 0,
@@ -117,6 +160,7 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
     const mapping = parseVerifiedAndroidDisplayMapping(
       displayDump({ rotation: "ROTATION_90", cur: "1280x720" }),
       "Physical size: 1080x2400\nOverride size: 720x1280\n",
+      logicalDisplaysDump({ overrideReal: "1280 x 720", rotation: 1 }),
     );
     expect(mapping).toMatchObject({ displayId: 0, rotation: 90, width: 1280, height: 720 });
   });
@@ -150,7 +194,34 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
     });
   });
 
-  it("accepts numeric mCurrentRotation and benign VIRTUAL/OVERLAY secondary displays", () => {
+  it("verifies Android 11 indented Logical Displays layout across all live probe outputs", () => {
+    const winDump = [
+      "WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)",
+      "  Display: mDisplayId=0",
+      "    init=1080x2400 420dpi cur=1080x2400 app=1080x2400",
+      "    mDisplayInfo=DisplayInfo{\"Built-in Screen\", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId \"local:11\"}",
+      "    mCurrentRotation=ROTATION_0",
+    ].join("\n");
+    const mapping = parseVerifiedAndroidDisplayMapping(
+      winDump,
+      "Physical size: 1080x2400\n",
+      logicalDisplaysDump({
+        overrideReal: "1080 x 2400",
+        rotation: 0,
+        uniqueId: "local:11",
+        android11Indent: true,
+      }),
+    );
+    expect(mapping).toEqual({
+      displayId: 0,
+      uniqueId: "local:11",
+      rotation: 0,
+      width: 1080,
+      height: 2400,
+    });
+  });
+
+  it("accepts numeric mCurrentRotation and benign VIRTUAL/OVERLAY secondary displays and devices", () => {
     const dump = [
       "  Display: mDisplayId=0",
       '    cur=1080x2400 mDisplayInfo=DisplayInfo{"Built-in", displayId 0, uniqueId "local:0", type INTERNAL, rotation 2, real 1080 x 2400}',
@@ -162,7 +233,19 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
       '    cur=320x240 mDisplayInfo=DisplayInfo{"Overlay", displayId 3, uniqueId "overlay:1", type OVERLAY}',
       "    mCurrentRotation=0",
     ].join("\n");
-    expect(parseVerifiedAndroidDisplayMapping(dump, "Physical size: 1080x2400")).toEqual({
+    const dispDump = logicalDisplaysDump({
+      overrideReal: "1080 x 2400",
+      rotation: 2,
+      uniqueId: "local:0",
+      deviceSize: 3,
+      extraDevices: [
+        '    DisplayDeviceInfo{"ScreenRecord": uniqueId="virtual:1", 640 x 480, type VIRTUAL, state ON}',
+        "      mAdapter=VirtualDisplayAdapter",
+        '    DisplayDeviceInfo{"Overlay": uniqueId="overlay:1", 320 x 240, type OVERLAY, state ON}',
+        "      mAdapter=OverlayDisplayAdapter",
+      ].join("\n"),
+    });
+    expect(parseVerifiedAndroidDisplayMapping(dump, "Physical size: 1080x2400", dispDump)).toEqual({
       displayId: 0,
       uniqueId: "local:0",
       rotation: 180,
@@ -172,13 +255,48 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
   });
 
   it.each([
-    ["missing display 0", "  Display: mDisplayId=1\n    cur=1080x2400 mCurrentRotation=ROTATION_0", "Physical size: 1080x2400", undefined],
-    ["duplicate display 0", `${displayDump()}\n${displayDump()}`, "Physical size: 1080x2400", undefined],
-    ["missing display type", displayDump({ type: null }), "Physical size: 1080x2400", undefined],
-    ["missing display uniqueId", displayDump({ uniqueId: null }), "Physical size: 1080x2400", undefined],
-    ["non-INTERNAL primary display", displayDump({ type: "EXTERNAL" }), "Physical size: 1080x2400", undefined],
-    ["conflicting 0/180 rotation", displayDump({ rotation: "ROTATION_0", infoRotation: 2 }), "Physical size: 1080x2400", undefined],
-    ["conflicting logical sizes", displayDump({ cur: "1080x2400", real: "720 x 1280" }), "Physical size: 1080x2400", undefined],
+    [
+      "missing display 0",
+      "  Display: mDisplayId=1\n    cur=1080x2400 mCurrentRotation=ROTATION_0",
+      "Physical size: 1080x2400",
+      logicalDisplaysDump(),
+    ],
+    [
+      "duplicate display 0",
+      `${displayDump()}\n${displayDump()}`,
+      "Physical size: 1080x2400",
+      logicalDisplaysDump(),
+    ],
+    [
+      "missing display type",
+      displayDump({ type: null }),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump({ type: null }),
+    ],
+    [
+      "missing display uniqueId",
+      displayDump({ uniqueId: null }),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump({ uniqueId: null }),
+    ],
+    [
+      "non-INTERNAL primary display",
+      displayDump({ type: "EXTERNAL" }),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump({ type: "EXTERNAL" }),
+    ],
+    [
+      "conflicting 0/180 rotation",
+      displayDump({ rotation: "ROTATION_0", infoRotation: 2 }),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump(),
+    ],
+    [
+      "conflicting logical sizes",
+      displayDump({ cur: "1080x2400", real: "720 x 1280" }),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump(),
+    ],
     [
       "identity only in untrusted window section",
       [
@@ -187,7 +305,7 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
         '  Window #0 Window{abc u0 App mDisplayInfo=DisplayInfo{"Built-in", type INTERNAL, uniqueId "local:0"}}:',
       ].join("\n"),
       "Physical size: 1080x2400",
-      undefined,
+      logicalDisplaysDump({ type: null, uniqueId: null }),
     ],
     [
       "ambiguous secondary EXTERNAL display",
@@ -195,7 +313,7 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
         extra: '  Display: mDisplayId=1\n    cur=1920x1080 mDisplayInfo=DisplayInfo{"HDMI", displayId 1, type EXTERNAL, uniqueId "ext:1"}\n    mCurrentRotation=ROTATION_0',
       }),
       "Physical size: 1080x2400",
-      undefined,
+      logicalDisplaysDump(),
     ],
     [
       "ambiguous secondary INTERNAL display",
@@ -203,13 +321,13 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
         extra: '  Display: mDisplayId=1\n    cur=1080x2400 mDisplayInfo=DisplayInfo{"Second", displayId 1, type INTERNAL, uniqueId "local:2"}\n    mCurrentRotation=ROTATION_0',
       }),
       "Physical size: 1080x2400",
-      undefined,
+      logicalDisplaysDump(),
     ],
     [
       "secondary display with unknown type",
       displayDump({ extra: "  Display: mDisplayId=1\n    cur=1080x2400 mCurrentRotation=ROTATION_0" }),
       "Physical size: 1080x2400",
-      undefined,
+      logicalDisplaysDump(),
     ],
     [
       "ambiguous secondary display in dumpsys display",
@@ -225,14 +343,85 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
       }),
     ],
     [
+      "two physical display devices with only one logical display",
+      displayDump(),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump({
+        overrideReal: "1080 x 2400",
+        deviceSize: 2,
+        extraDevices: [
+          '    DisplayDeviceInfo{"Secondary Panel": uniqueId="local:999999999999", 1080 x 2400, modeId 1, density 420, type INTERNAL, state OFF}',
+          "      mAdapter=LocalDisplayAdapter",
+          "      mUniqueId=local:999999999999",
+        ].join("\n"),
+      }),
+    ],
+    [
+      "physical device uniqueId mismatch with logical display 0",
+      displayDump(),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump({ deviceUniqueId: "local:other-physical-panel" }),
+    ],
+    [
+      "missing Display Devices section in dumpsys display",
+      displayDump(),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump({ omitDisplayDevices: true }),
+    ],
+    [
+      "invalid trusted mRotation=4 beside valid frame rotation",
+      [
+        "WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)",
+        "  Display: mDisplayId=0 (organized)",
+        "    cur=1080x2400",
+        "  DisplayFrames w=1080 h=2400 r=0",
+        "  DisplayRotation",
+        "    mRotation=4",
+      ].join("\n"),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump({ overrideReal: "1080 x 2400", rotation: 0 }),
+    ],
+    [
+      "invalid mCurrentRotation token alongside valid rotation",
+      displayDump({
+        extra: "  DisplayRotation\n    mCurrentRotation=ROTATION_45",
+      }),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump(),
+    ],
+    [
+      "conflicting duplicate Physical size lines in wm size",
+      displayDump(),
+      "Physical size: 1080x2400\nPhysical size: 720x1280\n",
+      logicalDisplaysDump(),
+    ],
+    [
       "conflicting rotation between window displays and dumpsys display",
       displayDump({ rotation: "ROTATION_0", infoRotation: 0 }),
       "Physical size: 1080x2400",
       logicalDisplaysDump({ overrideReal: "1080 x 2400", rotation: 2 }),
     ],
-    ["rotated size mismatch", displayDump({ rotation: "ROTATION_90", cur: "1080x2400" }), "Physical size: 1080x2400", undefined],
-    ["missing rotation", '  Display: mDisplayId=0\n    cur=1080x2400 mDisplayInfo=DisplayInfo{"Built-in", type INTERNAL, uniqueId "local:0"}', "Physical size: 1080x2400", undefined],
-    ["missing wm size", displayDump(), "", undefined],
+    [
+      "rotated size mismatch",
+      displayDump({ rotation: "ROTATION_90", cur: "1080x2400" }),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump({ overrideReal: "1080 x 2400", rotation: 1 }),
+    ],
+    [
+      "missing rotation",
+      '  Display: mDisplayId=0\n    cur=1080x2400 mDisplayInfo=DisplayInfo{"Built-in", type INTERNAL, uniqueId "local:0"}',
+      "Physical size: 1080x2400",
+      [
+        "DISPLAY MANAGER (dumpsys display)",
+        "  Display Devices: size=1",
+        '    DisplayDeviceInfo{"Built-in": uniqueId="local:0", 1080 x 2400, type INTERNAL}',
+        "  Logical Displays: size=1",
+        "  Display 0:",
+        "    mDisplayId=0",
+        '    mBaseDisplayInfo=DisplayInfo{"Built-in", displayId 0, real 1080 x 2400, type INTERNAL, uniqueId "local:0"}',
+      ].join("\n"),
+    ],
+    ["missing wm size", displayDump(), "", logicalDisplaysDump()],
   ])("fails closed on %s", (_label, dump, wmSize, displayDumpArg) => {
     expect(parseVerifiedAndroidDisplayMapping(dump, wmSize, displayDumpArg)).toBeUndefined();
   });
@@ -261,7 +450,7 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
         "    printf '%s\\n' '  Display: mDisplayId=0' '    cur=2400x1080' '  DisplayRotation' '    mRotation=3' '    mCurrentRotation=ROTATION_270'",
         "    ;;",
         '  *"dumpsys display"*)',
-        "    printf '%s\\n' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' '    mBaseDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId \"local:9\"}' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 2400 x 1080, rotation 3, type INTERNAL, uniqueId \"local:9\"}'",
+        "    printf '%s\\n' '  Display Devices: size=1' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:9\", 1080 x 2400, type INTERNAL}' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' '    mBaseDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId \"local:9\"}' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 2400 x 1080, rotation 3, type INTERNAL, uniqueId \"local:9\"}'",
         "    ;;",
         '  *"wm size"*)',
         "    echo 'Physical size: 1080x2400'",
@@ -295,7 +484,7 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
         "    head -c 10500000 /dev/zero | tr '\\0' 'x'",
         "    ;;",
         '  *"dumpsys display"*)',
-        "    printf '%s\\n' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 2400 x 1080, rotation 3, type INTERNAL, uniqueId \"local:9\"}'",
+        "    printf '%s\\n' '  Display Devices: size=1' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:9\", 1080 x 2400, type INTERNAL}' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 2400 x 1080, rotation 3, type INTERNAL, uniqueId \"local:9\"}'",
         "    ;;",
         '  *"wm size"*) echo "Physical size: 1080x2400" ;;',
         "esac",
