@@ -17,7 +17,7 @@ import {
   analyzeUiTreeAccessibility,
   toAndroidAccessibilityEvidenceChecks,
 } from "../../packages/android/dist/index.js";
-import { redactSecrets } from "../../packages/core/dist/index.js";
+import { isSecretKey, redactSecrets } from "../../packages/core/dist/index.js";
 
 const EXAMPLE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_RULES_PATH = path.join(EXAMPLE_DIR, "rules.md");
@@ -1236,11 +1236,13 @@ function hasLiveFlags(values) {
   return keys.some((key) => values[key] !== undefined);
 }
 
+const LOG_MARKER_RE = /^[A-Za-z0-9._-]+$/;
+
 function parseOptionalLogMarker(raw) {
   if (raw === undefined) return undefined;
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > 200 || hasControlOrBidi(trimmed)) {
-    throw new Error("--log-marker must be a non-empty single-line token (<= 200 chars) without control characters");
+  if (trimmed.length === 0 || trimmed.length > 200 || !LOG_MARKER_RE.test(trimmed)) {
+    throw new Error("--log-marker must be a non-empty identifier (1-200 chars matching [A-Za-z0-9._-])");
   }
   return trimmed;
 }
@@ -1681,6 +1683,77 @@ function extractRunMarkerLine(line) {
   return m ? m[1].trim() : null;
 }
 
+function scanJsonStringEnd(text, start) {
+  let i = start + 1;
+  while (i < text.length) {
+    if (text[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (text[i] === '"') return i + 1;
+    i += 1;
+  }
+  return text.length;
+}
+
+function scanBalancedContainerEnd(text, start) {
+  let depth = 0;
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"') {
+      i = scanJsonStringEnd(text, i);
+      continue;
+    }
+    if (ch === "{" || ch === "[") depth += 1;
+    else if (ch === "}" || ch === "]") {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+    i += 1;
+  }
+  return text.length;
+}
+
+function scanStructuredValueEnd(text, start) {
+  const open = text[start];
+  if (open === '"') return scanJsonStringEnd(text, start);
+  if (open === "{" || open === "[") return scanBalancedContainerEnd(text, start);
+  const scalar = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\b/.exec(text.slice(start));
+  return scalar ? start + scalar[0].length : -1;
+}
+
+function decodeStructuredKey(rawKey) {
+  if (rawKey.startsWith('"')) {
+    try {
+      return JSON.parse(rawKey);
+    } catch {
+      return rawKey.slice(1, -1);
+    }
+  }
+  return rawKey.startsWith('\\"') ? rawKey.slice(2, -2) : rawKey;
+}
+
+function redactStructuredJsonSecrets(text) {
+  const keyRe = /("(?:[^"\\]|\\.)*"|\\"(?:[^"\\]|\\.)*\\"|[A-Za-z0-9_.-]+)(\s*[:=]\s*)/g;
+  let out = "";
+  let cursor = 0;
+  for (let m = keyRe.exec(text); m !== null; m = keyRe.exec(text)) {
+    if (!isSecretKey(decodeStructuredKey(m[1]))) continue;
+    const valStart = m.index + m[0].length;
+    const valEnd = scanStructuredValueEnd(text, valStart);
+    if (valEnd <= valStart) continue;
+    out += `${text.slice(cursor, valStart)}"[REDACTED]"`;
+    cursor = valEnd;
+    keyRe.lastIndex = valEnd;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
+function redactUiFindingText(value) {
+  return redactSecrets(redactStructuredJsonSecrets(value));
+}
+
 function sliceLogAfterRunMarker(logs, logMarker) {
   if (!logMarker) {
     return {
@@ -1689,15 +1762,39 @@ function sliceLogAfterRunMarker(logs, logMarker) {
         "No --log-marker was supplied to confirm the start of this run in logcat; emit a unique PickforgeRulesStart marker before driving the flow so earlier evicted lines cannot masquerade as a clean run.",
     };
   }
-  const lines = logs.split(/\r?\n/);
-  const markerIdx = lines.findIndex((line) => extractRunMarkerLine(line.trim()) === logMarker);
-  if (markerIdx === -1) {
+  if (!LOG_MARKER_RE.test(logMarker)) {
     return {
       ok: false,
-      summary: `Captured logcat does not contain the run-start marker "${redactSecrets(logMarker)}" under tag PickforgeRulesStart; earlier log lines may have been evicted, so the synthetic canary check could not be verified.`,
+      summary:
+        "The supplied --log-marker is invalid (must match [A-Za-z0-9._-]+); synthetic canary check could not be verified.",
     };
   }
-  return { ok: true, scopedText: lines.slice(markerIdx + 1).join("\n") };
+  const lines = logs.split(/\r?\n/);
+  const matches = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (extractRunMarkerLine(lines[i].trim()) === logMarker) matches.push(i);
+  }
+  if (matches.length === 0) {
+    return {
+      ok: false,
+      summary: `Captured logcat does not contain the run-start marker "${logMarker}" under tag PickforgeRulesStart; earlier log lines may have been evicted, so the synthetic canary check could not be verified.`,
+    };
+  }
+  if (matches.length > 1) {
+    return {
+      ok: false,
+      summary: `Captured logcat contains duplicate PickforgeRulesStart markers for "${logMarker}"; use a unique marker per run so the log interval is unambiguous.`,
+    };
+  }
+  const markerIdx = matches[0];
+  let endIdx = lines.length;
+  for (let i = markerIdx + 1; i < lines.length; i += 1) {
+    if (extractRunMarkerLine(lines[i].trim()) !== null) {
+      endIdx = i;
+      break;
+    }
+  }
+  return { ok: true, scopedText: lines.slice(markerIdx + 1, endIdx).join("\n") };
 }
 
 function hasExercisedSaveLogRecord(logs) {
@@ -1737,7 +1834,7 @@ function buildLogcatRule(meta, decodedLog, logMarker) {
     return unverifiedLogcatResult(id, meta, scope, scoped.summary);
   }
   const logs = scoped.scopedText;
-  const safeMarker = redactSecrets(logMarker);
+  const safeMarker = redactUiFindingText(logMarker);
   const matched = SYNTHETIC_CANARIES.filter((canary) => logs.includes(canary));
   if (matched.length > 0) {
     return {
@@ -2056,7 +2153,7 @@ export function evaluateLocalRules(options) {
     : { intakeXml: undefined, error: decodedTree.summary };
   const report = analyzeUiTreeAccessibility(
     inspected.intakeXml ?? "",
-    hasDensity ? { density, redact: redactSecrets } : { redact: redactSecrets },
+    hasDensity ? { density, redact: redactUiFindingText } : { redact: redactUiFindingText },
   );
   const treeCaptureError =
     inspected.error ??
