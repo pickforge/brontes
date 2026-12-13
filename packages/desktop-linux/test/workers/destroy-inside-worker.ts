@@ -14,7 +14,7 @@ if (id === undefined || home === undefined || reportPath === undefined) {
   process.exit(2);
 }
 
-const env = { ...process.env, PICKFORGE_HOME: home };
+const env = { ...process.env, BRONTES_HOME: undefined, PICKFORGE_HOME: home };
 let report: { ok: boolean; pid: number; error?: string };
 try {
   await destroyDesktopSession(id, env);

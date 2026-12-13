@@ -34,7 +34,7 @@ afterEach(async () => {
 
 function runCli(args: string[]): Promise<CliResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn("bun", [cliPath, ...args], {
+    const child = spawn(process.execPath, [cliPath, ...args], {
       env: {
         HOME: home,
         PICKFORGE_HOME: home,
@@ -94,13 +94,13 @@ describe("pickforge-lab session status", () => {
     const id = await writeDesktopSessionRecord();
 
     const json = await runCli(["session", "status", id, "--json"]);
-    expect(json.code).toBe(0);
+    expect(json.code, `stdout: ${json.stdout}\nstderr: ${json.stderr}`).toBe(0);
     const report = parseJson(json);
     expect(report.sessions[0].status).toBe("dead");
     expect(report.sessions[0].desktop.xvfbAlive).toBe(false);
 
     const text = await runCli(["session", "status", id]);
-    expect(text.code).toBe(0);
+    expect(text.code, `stdout: ${text.stdout}\nstderr: ${text.stderr}`).toBe(0);
     expect(text.stdout).toContain(`${id}  desktop  dead`);
     expect(text.stdout).toContain("xvfb=dead");
   }, cliSpawnTimeout(2));
