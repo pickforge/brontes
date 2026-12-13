@@ -235,63 +235,124 @@ async function textArtifacts(dir: DirHandle, doc: JsonObject): Promise<RustEvide
 const RESERVED_RUN_FILES = new Set(["evidence.json", "report.md", "report.html"]);
 const VALID_SCREENSHOT_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const VALID_SCREENSHOT_FORMATS = new Set(["png", "jpeg", "jpg", "webp"]);
+const METHOD_REQUIRED_KIND: Readonly<Record<string, string>> = {
+  "screenshot-review": "screenshot",
+  "tree-check": "tree",
+  "log-search": "log",
+};
 
+interface PhaseArtifactBucket {
+  captured: Map<string, Set<string>>;
+  unavailable: Set<string>;
+}
 interface DeclaredRuleArtifacts {
-  all: Set<string>;
-  byPhase: Map<string, Set<string>>;
+  all: PhaseArtifactBucket;
+  byPhase: Map<string, PhaseArtifactBucket>;
+}
+
+function isBlankField(value: string): boolean {
+  return value.replace(/\u0085/g, "").trim() === "";
+}
+
+function newPhaseBucket(): PhaseArtifactBucket {
+  return { captured: new Map(), unavailable: new Set() };
 }
 
 function artifactPairKey(label: string, filePath: string): string {
   return `${label}\0${filePath}`;
 }
 
-function phaseDeclarationKey(ref: PhaseRef): string {
-  return ref.phase === "step" ? `step:${ref.step ?? ""}` : ref.phase;
+function recordCapturedArtifact(
+  bucket: PhaseArtifactBucket,
+  label: string,
+  filePath: string,
+  kind: string,
+): void {
+  const key = artifactPairKey(label, filePath);
+  const kinds = bucket.captured.get(key) ?? new Set<string>();
+  kinds.add(kind);
+  bucket.captured.set(key, kinds);
 }
 
-function isDeclarableRuleArtifact(artifact: JsonObject): { label: string; path: string } | undefined {
-  if (typeof artifact.label !== "string" || artifact.label.trim() === "") return undefined;
+function isValidScreenshotArtifact(artifact: JsonObject): boolean {
+  const okMedia =
+    typeof artifact.mediaType === "string" && VALID_SCREENSHOT_MEDIA_TYPES.has(artifact.mediaType);
+  const okFormat =
+    typeof artifact.format === "string" && VALID_SCREENSHOT_FORMATS.has(artifact.format);
+  const okStatus = artifact.status === undefined || artifact.status === "captured";
+  return (okMedia || okFormat) && okStatus;
+}
+
+function isDeclarableCapturedArtifact(
+  artifact: JsonObject,
+): { label: string; path: string; kind: string } | undefined {
+  if (typeof artifact.label !== "string" || isBlankField(artifact.label)) return undefined;
   if (typeof artifact.path !== "string" || !isSafeArtifactPath(artifact.path)) return undefined;
   if (RESERVED_RUN_FILES.has(artifact.path)) return undefined;
   if (artifact.kind === "screenshot") {
-    const okMedia =
-      typeof artifact.mediaType === "string" && VALID_SCREENSHOT_MEDIA_TYPES.has(artifact.mediaType);
-    const okFormat =
-      typeof artifact.format === "string" && VALID_SCREENSHOT_FORMATS.has(artifact.format);
-    const okStatus = artifact.status === undefined || artifact.status === "captured";
-    return (okMedia || okFormat) && okStatus
-      ? { label: text(artifact.label), path: artifact.path }
+    return isValidScreenshotArtifact(artifact)
+      ? { label: artifact.label, path: artifact.path, kind: "screenshot" }
       : undefined;
   }
-  if (typeof artifact.kind !== "string" || artifact.status !== "captured") return undefined;
-  return { label: text(artifact.label), path: artifact.path };
+  if (typeof artifact.kind !== "string" || isBlankField(artifact.kind) || artifact.status !== "captured") {
+    return undefined;
+  }
+  return { label: artifact.label, path: artifact.path, kind: artifact.kind };
+}
+
+function isDeclarableUnavailableLabel(artifact: JsonObject): string | undefined {
+  if (artifact.status !== "unavailable" || artifact.path !== undefined) return undefined;
+  if (typeof artifact.label !== "string" || isBlankField(artifact.label)) return undefined;
+  if (typeof artifact.kind !== "string" || isBlankField(artifact.kind)) return undefined;
+  return artifact.label;
+}
+
+function rawPhaseEntries(doc: JsonObject): Array<{ key: string; value: JsonObject }> {
+  const entries: Array<{ key: string; value: JsonObject }> = [
+    { key: "before", value: object(doc.before) },
+  ];
+  for (const item of array(doc.steps)) {
+    const step = object(item);
+    const rawLabel = typeof step.label === "string" && !isBlankField(step.label) ? step.label : "";
+    entries.push({ key: `step:${rawLabel}`, value: step });
+  }
+  entries.push({ key: "after", value: object(doc.after) });
+  return entries;
 }
 
 function declaredRuleArtifacts(doc: JsonObject): DeclaredRuleArtifacts {
-  const all = new Set<string>();
-  const byPhase = new Map<string, Set<string>>();
-  for (const ref of phases(doc)) {
-    const pKey = phaseDeclarationKey(ref);
-    const bucket = byPhase.get(pKey) ?? new Set<string>();
-    byPhase.set(pKey, bucket);
-    for (const item of array(ref.value.artifacts)) {
-      const candidate = isDeclarableRuleArtifact(object(item));
-      if (candidate !== undefined) {
-        const pair = artifactPairKey(candidate.label, candidate.path);
-        all.add(pair);
-        bucket.add(pair);
+  const all = newPhaseBucket();
+  const byPhase = new Map<string, PhaseArtifactBucket>();
+  for (const entry of rawPhaseEntries(doc)) {
+    const bucket = byPhase.get(entry.key) ?? newPhaseBucket();
+    byPhase.set(entry.key, bucket);
+    for (const item of array(entry.value.artifacts)) {
+      const artifact = object(item);
+      const unavailableLabel = isDeclarableUnavailableLabel(artifact);
+      if (unavailableLabel !== undefined) {
+        all.unavailable.add(unavailableLabel);
+        bucket.unavailable.add(unavailableLabel);
+        continue;
+      }
+      const captured = isDeclarableCapturedArtifact(artifact);
+      if (captured !== undefined) {
+        recordCapturedArtifact(all, captured.label, captured.path, captured.kind);
+        recordCapturedArtifact(bucket, captured.label, captured.path, captured.kind);
       }
     }
   }
   return { all, byPhase };
 }
 
-function lookupPhaseDeclaredSet(
+function lookupPhaseDeclaredBucket(
   declared: DeclaredRuleArtifacts,
-  phase: string | undefined,
-): Set<string> | undefined {
-  if (phase === undefined) return declared.all;
-  return declared.byPhase.get(phase) ?? declared.byPhase.get(`step:${phase}`);
+  rawPhase: string | undefined,
+): PhaseArtifactBucket | undefined {
+  if (rawPhase === undefined) return declared.all;
+  if (rawPhase.startsWith("step:") || rawPhase === "before" || rawPhase === "after") {
+    return declared.byPhase.get(rawPhase);
+  }
+  return declared.byPhase.get(`step:${rawPhase}`);
 }
 
 const RULE_METHODS = new Set(["tree-check", "log-search", "screenshot-review", "uncheckable"]);
@@ -300,19 +361,22 @@ const RULE_STATUSES = new Set(["passed", "failed", "unverified"]);
 async function parseRuleLink(
   dir: DirHandle,
   raw: unknown,
-  allowed: Set<string>,
-): Promise<{ link: RustEvidenceRuleLink; declaredCaptured: boolean } | undefined> {
+  allowed: PhaseArtifactBucket,
+): Promise<{ link: RustEvidenceRuleLink; kinds: Set<string> | undefined } | undefined> {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const item = raw as JsonObject;
-  if (typeof item.label !== "string" || item.label.trim() === "") return undefined;
-  const label = text(item.label);
-  if (item.status === "unavailable") return { link: { label, status: "unavailable" }, declaredCaptured: false };
+  if (typeof item.label !== "string" || isBlankField(item.label)) return undefined;
+  if (item.status === "unavailable") {
+    if (item.path !== undefined || !allowed.unavailable.has(item.label)) return undefined;
+    return { link: { label: text(item.label), status: "unavailable" }, kinds: undefined };
+  }
   if (item.status !== "captured" || typeof item.path !== "string") return undefined;
-  if (!allowed.has(artifactPairKey(label, item.path))) return undefined;
+  const kinds = allowed.captured.get(artifactPairKey(item.label, item.path));
+  if (kinds === undefined) return undefined;
   const found = await artifactExists(dir, item.path);
   return {
-    link: { label, path: text(item.path), status: found ? "captured" : "missing" },
-    declaredCaptured: true,
+    link: { label: text(item.label), path: text(item.path), status: found ? "captured" : "missing" },
+    kinds,
   };
 }
 
@@ -320,20 +384,20 @@ function hasValidRuleSemantics(
   item: JsonObject,
   method: string,
   status: string,
-  hasDeclaredCaptured: boolean,
+  hasMethodArtifact: boolean,
 ): boolean {
   if (method === "uncheckable" && status !== "unverified") return false;
   if (method === "log-search" && status === "passed") {
     const summary = typeof item.summary === "string" ? item.summary.toLowerCase() : "";
     if (!summary.includes("not found in this run")) return false;
   }
-  return status === "unverified" || hasDeclaredCaptured;
+  return status === "unverified" || hasMethodArtifact;
 }
 
 function hasRequiredRuleStrings(item: JsonObject): boolean {
   for (const field of ["id", "title", "source", "version", "scope", "summary"]) {
     const val = item[field];
-    if (typeof val !== "string" || val.trim() === "") return false;
+    if (typeof val !== "string" || isBlankField(val)) return false;
   }
   return true;
 }
@@ -341,21 +405,27 @@ function hasRequiredRuleStrings(item: JsonObject): boolean {
 async function parseRuleLinks(
   dir: DirHandle,
   evidence: unknown[],
-  allowed: Set<string>,
-): Promise<{ links: RustEvidenceRuleLink[]; hasDeclaredCaptured: boolean } | undefined> {
+  allowed: PhaseArtifactBucket,
+  method: string,
+): Promise<{ links: RustEvidenceRuleLink[]; hasMethodArtifact: boolean } | undefined> {
+  const requiredKind = METHOD_REQUIRED_KIND[method];
   const links: RustEvidenceRuleLink[] = [];
-  let hasDeclaredCaptured = false;
+  let hasMethodArtifact = false;
   for (const ev of evidence) {
     const parsed = await parseRuleLink(dir, ev, allowed);
     if (parsed === undefined) return undefined;
-    if (parsed.declaredCaptured) hasDeclaredCaptured = true;
+    if (requiredKind !== undefined && parsed.kinds?.has(requiredKind) === true) {
+      hasMethodArtifact = true;
+    }
     links.push(parsed.link);
   }
-  return { links, hasDeclaredCaptured };
+  return { links, hasMethodArtifact };
 }
 
-function optionalText(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? text(value) : undefined;
+function parseOptionalRuleString(value: unknown): { ok: boolean; raw?: string } {
+  if (value === undefined) return { ok: true };
+  if (typeof value !== "string" || isBlankField(value)) return { ok: false };
+  return { ok: true, raw: value };
 }
 
 function asValidRuleObject(raw: unknown): {
@@ -387,20 +457,22 @@ async function parseOneRuleResult(
   const valid = asValidRuleObject(raw);
   if (valid === undefined) return undefined;
   const { item, method, status, evidence } = valid;
-  const phase = optionalText(item.phase);
-  const allowed = lookupPhaseDeclaredSet(declared, phase);
+  const rawPhase = parseOptionalRuleString(item.phase);
+  const rawDeviceState = parseOptionalRuleString(item.deviceState);
+  const rawFindingNote = parseOptionalRuleString(item.findingNote);
+  if (!rawPhase.ok || !rawDeviceState.ok || !rawFindingNote.ok) return undefined;
+  const allowed = lookupPhaseDeclaredBucket(declared, rawPhase.raw);
   if (allowed === undefined) return undefined;
-  const parsedLinks = await parseRuleLinks(dir, evidence, allowed);
+  const parsedLinks = await parseRuleLinks(dir, evidence, allowed, method);
   if (parsedLinks === undefined) return undefined;
-  if (!hasValidRuleSemantics(item, method, status, parsedLinks.hasDeclaredCaptured)) return undefined;
-  const findingNote = optionalText(item.findingNote);
+  if (!hasValidRuleSemantics(item, method, status, parsedLinks.hasMethodArtifact)) return undefined;
   return {
     id: text(item.id), title: text(item.title), source: text(item.source),
     version: text(item.version), method, status, scope: text(item.scope),
-    ...(phase !== undefined ? { phase } : {}),
-    deviceState: optionalText(item.deviceState) ?? "unknown",
+    ...(rawPhase.raw !== undefined ? { phase: text(rawPhase.raw) } : {}),
+    deviceState: rawDeviceState.raw !== undefined ? text(rawDeviceState.raw) : "unknown",
     evidence: parsedLinks.links, summary: text(item.summary),
-    ...(findingNote !== undefined ? { findingNote } : {}),
+    ...(rawFindingNote.raw !== undefined ? { findingNote: text(rawFindingNote.raw) } : {}),
   };
 }
 

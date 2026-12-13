@@ -320,4 +320,26 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   badUnavailable.ruleResults[1].evidence = [{ label: "Fake log", path: "report.md", status: "captured" }];
   fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUnavailable));
   expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  // Blank phase, undeclared unavailable link, redaction-aliased label, and wrong-kind method link must all be corrupt.
+  const badBlankPhase = structuredClone(doc);
+  badBlankPhase.ruleResults[1].phase = "   ";
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badBlankPhase));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  const badUndeclaredUnavailable = structuredClone(doc);
+  badUndeclaredUnavailable.ruleResults[2].evidence = [{ label: "Never declared", status: "unavailable" }];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUndeclaredUnavailable));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  const badRedactionAlias = structuredClone(doc);
+  badRedactionAlias.before.artifacts[1].label = "Log token=synthetic-stored-alpha";
+  badRedactionAlias.ruleResults[1].evidence = [{ label: "Log token=synthetic-linked-beta", path: logArt.path, status: "captured" }];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badRedactionAlias));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  const badWrongKind = structuredClone(doc);
+  badWrongKind.ruleResults[3].evidence = [{ label: treeArt.label, path: treeArt.path, status: "captured" }];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badWrongKind));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
 });

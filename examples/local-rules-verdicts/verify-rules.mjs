@@ -64,6 +64,11 @@ const EXPECTED_INTAKE_IDS = [
   "dev.pickforge.examples.intake:id/edit_patient_name",
   "dev.pickforge.examples.intake:id/btn_save_intake",
 ];
+const EXPECTED_CLICKABLE_INTAKE_IDS = [
+  "dev.pickforge.examples.intake:id/btn_quick_note",
+  "dev.pickforge.examples.intake:id/edit_patient_name",
+  "dev.pickforge.examples.intake:id/btn_save_intake",
+];
 
 const PRESETS = {
   "seeded-failure": {
@@ -96,12 +101,15 @@ function normalizeClause(text) {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function parseSections(content) {
+function parseSections(content, rulesPath) {
   const sections = new Map();
   const matches = [...content.matchAll(/^##\s+([A-Z0-9-]+):\s+(.+)$/gm)];
   for (let i = 0; i < matches.length; i += 1) {
     const match = matches[i];
     const id = match[1].trim();
+    if (sections.has(id)) {
+      throw new Error(`Rules file ${rulesPath} defines duplicate rule heading "## ${id}:"`);
+    }
     const title = match[2].trim();
     const bodyStart = match.index + match[0].length;
     const bodyEnd = i + 1 < matches.length ? matches[i + 1].index : content.length;
@@ -119,7 +127,7 @@ export function parseMarkdownRules(rulesPath) {
     throw new Error(`Rules file ${rulesPath} is missing a "Version: <version>" header line`);
   }
   const version = versionMatch[1].trim();
-  const sections = parseSections(content);
+  const sections = parseSections(content, rulesPath);
   const rules = new Map();
   const matchesImplemented = new Map();
   for (const id of REQUIRED_RULE_IDS) {
@@ -266,60 +274,77 @@ function unverifiedRuleMismatch(id, meta, method, scope, evidenceLabel) {
 
 function parseXmlAttrs(rawAttrs) {
   const attrs = new Map();
-  for (const match of rawAttrs.matchAll(/([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+  const attrRe = /\s+([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
+  let pos = 0;
+  while (pos < rawAttrs.length) {
+    if (rawAttrs.slice(pos).trim() === "") break;
+    attrRe.lastIndex = pos;
+    const match = attrRe.exec(rawAttrs);
+    if (!match || attrs.has(match[1])) return null;
     attrs.set(match[1], match[2] ?? match[3] ?? "");
+    pos = attrRe.lastIndex;
   }
   return attrs;
 }
 
-function recordIntakeNodeId(rawAttrs, intakeIds) {
-  const attrs = parseXmlAttrs(rawAttrs);
+function recordIntakeNode(attrs, state) {
   if (attrs.get("package") !== "dev.pickforge.examples.intake") return;
   const resId = attrs.get("resource-id");
-  if (resId) intakeIds.add(resId);
+  if (!resId) return;
+  state.intakeIds.add(resId);
+  if (attrs.get("clickable") === "true") state.clickableIntakeIds.add(resId);
 }
 
-function stepXmlTag(match, stack, intakeIds, sawRoot) {
+function stepXmlTag(match, stack, state, sawRoot) {
   const [, closing, name, rawAttrs, selfClosing] = match;
   if (closing === "/") {
-    return stack.pop() === name ? sawRoot : null;
+    return rawAttrs.trim() === "" && selfClosing === "" && stack.pop() === name ? sawRoot : null;
   }
   const nextSawRoot = stack.length === 0 ? (!sawRoot && name === "hierarchy" ? true : null) : sawRoot;
   if (nextSawRoot === null) return null;
-  if (name === "node") recordIntakeNodeId(rawAttrs, intakeIds);
+  const attrs = parseXmlAttrs(rawAttrs);
+  if (attrs === null) return null;
+  if (name === "node") recordIntakeNode(attrs, state);
   if (selfClosing !== "/") stack.push(name);
   return nextSawRoot;
 }
 
 function inspectUiTreeXml(xml) {
+  const state = { intakeIds: new Set(), clickableIntakeIds: new Set() };
   const cleaned = xml.replace(/^\uFEFF?\s*(?:<\?xml[\s\S]*?\?>\s*)?/, "").trim();
-  if (!cleaned.startsWith("<hierarchy")) return { wellFormed: false, intakeIds: new Set() };
+  if (!cleaned.startsWith("<hierarchy")) return { wellFormed: false, ...state };
   const stack = [];
-  const intakeIds = new Set();
   const tagRe = /<(\/?)([A-Za-z_][\w:.-]*)((?:\s+[^<>]*?)?)(\/?)>/g;
   let lastIndex = 0;
   let sawRoot = false;
   for (const match of cleaned.matchAll(tagRe)) {
-    if (cleaned.slice(lastIndex, match.index).trim() !== "") return { wellFormed: false, intakeIds };
+    if (cleaned.slice(lastIndex, match.index).trim() !== "") return { wellFormed: false, ...state };
     lastIndex = match.index + match[0].length;
-    const nextRoot = stepXmlTag(match, stack, intakeIds, sawRoot);
-    if (nextRoot === null) return { wellFormed: false, intakeIds };
+    const nextRoot = stepXmlTag(match, stack, state, sawRoot);
+    if (nextRoot === null) return { wellFormed: false, ...state };
     sawRoot = nextRoot;
   }
   return {
     wellFormed: sawRoot && stack.length === 0 && cleaned.slice(lastIndex).trim() === "",
-    intakeIds,
+    ...state,
   };
 }
 
 function validateIntakeTreeCapture(xml, report) {
   const inspected = inspectUiTreeXml(xml);
   if (!inspected.wellFormed) {
-    return "Captured UI tree XML is malformed or truncated (unclosed hierarchy/node tags); tree rules could not be verified.";
+    return "Captured UI tree XML is malformed or truncated (invalid attributes or unclosed hierarchy/node tags); tree rules could not be verified.";
   }
   const missing = EXPECTED_INTAKE_IDS.filter((id) => !inspected.intakeIds.has(id));
-  if (missing.length > 0 || report.clickableNodes < 1) {
-    return `Captured UI tree is missing expected PatientIntakeActivity control(s): ${missing.join(", ") || "clickable controls"}; tree rules could not be verified.`;
+  const missingClickable = EXPECTED_CLICKABLE_INTAKE_IDS.filter(
+    (id) => !inspected.clickableIntakeIds.has(id),
+  );
+  if (missing.length > 0) {
+    return `Captured UI tree is missing expected PatientIntakeActivity control(s): ${missing.join(", ")}; tree rules could not be verified.`;
+  }
+  if (missingClickable.length > 0 || report.clickableNodes < EXPECTED_CLICKABLE_INTAKE_IDS.length) {
+    const detail = missingClickable.join(", ") || "clickable controls";
+    return `Captured UI tree is missing clickable state on expected PatientIntakeActivity control(s): ${detail}; tree rules could not be verified.`;
   }
   return undefined;
 }

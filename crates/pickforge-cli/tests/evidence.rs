@@ -1086,13 +1086,26 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
     )
     .is_err());
 
-    // 6. Whitespace-only rule fields must be rejected so writer and reader agree.
-    let mut blank_id = build_envelope(&tree_pass, &log_pass, true, true);
-    blank_id["ruleResults"][0]["id"] = serde_json::json!("   ");
+    // 6. Whitespace-only (including Unicode BOM U+FEFF) rule fields must be rejected so writer and reader agree.
+    for blank in ["   ", "\u{FEFF}"] {
+        let mut blank_id = build_envelope(&tree_pass, &log_pass, true, true);
+        blank_id["ruleResults"][0]["id"] = serde_json::json!(blank);
+        assert!(record_at(
+            &project,
+            &env,
+            &serde_json::to_vec(&blank_id).unwrap(),
+            UNIX_EPOCH
+        )
+        .is_err());
+    }
+
+    // 7. A passing/failed rule must link at least one captured artifact matching its method kind.
+    let mut wrong_kind = build_envelope(&tree_pass, &log_pass, true, true);
+    wrong_kind["ruleResults"][0]["method"] = serde_json::json!("screenshot-review");
     assert!(record_at(
         &project,
         &env,
-        &serde_json::to_vec(&blank_id).unwrap(),
+        &serde_json::to_vec(&wrong_kind).unwrap(),
         UNIX_EPOCH
     )
     .is_err());

@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use super::capture::{observed_summary, Capture};
 use super::{
-    bad, bounded_line, bounded_text, normalize_markdown, redact_secrets, Artifact, EvidenceError,
-    Phase, Step, UNKNOWN,
+    bad, bounded_line, bounded_text, normalize_markdown, redact_secrets, Artifact, ArtifactKind,
+    EvidenceError, Phase, Step, UNKNOWN,
 };
 
 pub(super) const MAX_RULE_RESULTS: usize = 64;
@@ -179,9 +179,13 @@ fn resolve_owned_phase_key(raw: &str, step_labels: &BTreeSet<String>) -> Option<
         .then(|| PhaseKey::Step(raw.to_owned()))
 }
 
+fn is_blank_field(value: &str) -> bool {
+    value.chars().all(|c| c.is_whitespace() || c == '\u{FEFF}')
+}
+
 fn bounded_nonblank_line(value: &str, max_len: usize, field: &str) -> Result<(), EvidenceError> {
     bounded_line(value, max_len, field)?;
-    if value.trim().is_empty() {
+    if is_blank_field(value) {
         return bad(&format!("{field} must not be blank"));
     }
     Ok(())
@@ -197,7 +201,7 @@ fn validate_one_rule_input(
     bounded_nonblank_line(&rule.version, 120, "rule version")?;
     bounded_nonblank_line(&rule.scope, 240, "rule scope")?;
     bounded_text(&rule.summary, 2000, "rule summary")?;
-    if rule.summary.trim().is_empty() {
+    if is_blank_field(&rule.summary) {
         return bad("rule summary must be nonempty");
     }
     let phase_key = match &rule.phase {
@@ -498,6 +502,15 @@ fn stored_phase_name(phase_ref: PhaseRef, steps: &[Step]) -> Option<String> {
     }
 }
 
+fn artifact_matches_method(artifact: &Artifact, method: RuleMethod) -> bool {
+    match (method, artifact) {
+        (RuleMethod::ScreenshotReview, Artifact::Image(_)) => true,
+        (RuleMethod::TreeCheck, Artifact::Text(txt)) => txt.kind == ArtifactKind::Tree,
+        (RuleMethod::LogSearch, Artifact::Text(txt)) => txt.kind == ArtifactKind::Log,
+        _ => false,
+    }
+}
+
 pub(super) fn resolve_rule_results(
     inputs: Vec<RuleResultInput>,
     before: &Phase,
@@ -510,21 +523,21 @@ pub(super) fn resolve_rule_results(
             EvidenceError::Input("internal error: rule references were not resolved".into())
         })?;
         let mut evidence = Vec::with_capacity(resolved.artifacts.len());
-        let mut has_captured = false;
+        let mut has_method_artifact = false;
         for target in resolved.artifacts {
             let artifact = stored_artifact(target, before, steps, after).ok_or_else(|| {
                 EvidenceError::Input("rule evidence references missing stored artifact".into())
             })?;
-            let link = artifact_link(artifact);
-            if link.status == "captured" {
-                has_captured = true;
+            if artifact_matches_method(artifact, rule.method) {
+                has_method_artifact = true;
             }
-            evidence.push(link);
+            evidence.push(artifact_link(artifact));
         }
-        if rule.status != RuleStatus::Unverified && !has_captured {
-            return bad(
-                "passed or failed rule results must link at least one captured evidence artifact",
-            );
+        if rule.status != RuleStatus::Unverified && !has_method_artifact {
+            return bad(&format!(
+                "passed or failed {} rule results must link at least one captured matching artifact",
+                rule.method.name()
+            ));
         }
         let device_state = match &rule.device_state {
             Some(explicit) => explicit.clone(),
