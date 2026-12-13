@@ -1085,4 +1085,15 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
         UNIX_EPOCH
     )
     .is_err());
+
+    // 6. Whitespace-only rule fields must be rejected so writer and reader agree.
+    let mut blank_id = build_envelope(&tree_pass, &log_pass, true, true);
+    blank_id["ruleResults"][0]["id"] = serde_json::json!("   ");
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&blank_id).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
 }

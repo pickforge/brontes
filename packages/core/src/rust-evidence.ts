@@ -233,30 +233,65 @@ async function textArtifacts(dir: DirHandle, doc: JsonObject): Promise<RustEvide
 }
 
 const RESERVED_RUN_FILES = new Set(["evidence.json", "report.md", "report.html"]);
+const VALID_SCREENSHOT_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const VALID_SCREENSHOT_FORMATS = new Set(["png", "jpeg", "jpg", "webp"]);
 
-function isDeclarableRuleArtifact(artifact: JsonObject): string | undefined {
+interface DeclaredRuleArtifacts {
+  all: Set<string>;
+  byPhase: Map<string, Set<string>>;
+}
+
+function artifactPairKey(label: string, filePath: string): string {
+  return `${label}\0${filePath}`;
+}
+
+function phaseDeclarationKey(ref: PhaseRef): string {
+  return ref.phase === "step" ? `step:${ref.step ?? ""}` : ref.phase;
+}
+
+function isDeclarableRuleArtifact(artifact: JsonObject): { label: string; path: string } | undefined {
   if (typeof artifact.label !== "string" || artifact.label.trim() === "") return undefined;
   if (typeof artifact.path !== "string" || !isSafeArtifactPath(artifact.path)) return undefined;
   if (RESERVED_RUN_FILES.has(artifact.path)) return undefined;
   if (artifact.kind === "screenshot") {
-    const okFormat = typeof artifact.format === "string" && VALID_SCREENSHOT_FORMATS.has(artifact.format);
+    const okMedia =
+      typeof artifact.mediaType === "string" && VALID_SCREENSHOT_MEDIA_TYPES.has(artifact.mediaType);
+    const okFormat =
+      typeof artifact.format === "string" && VALID_SCREENSHOT_FORMATS.has(artifact.format);
     const okStatus = artifact.status === undefined || artifact.status === "captured";
-    return okFormat && okStatus ? artifact.path : undefined;
+    return (okMedia || okFormat) && okStatus
+      ? { label: text(artifact.label), path: artifact.path }
+      : undefined;
   }
   if (typeof artifact.kind !== "string" || artifact.status !== "captured") return undefined;
-  return artifact.path;
+  return { label: text(artifact.label), path: artifact.path };
 }
 
-function declaredArtifactPaths(doc: JsonObject): Set<string> {
-  const paths = new Set<string>();
+function declaredRuleArtifacts(doc: JsonObject): DeclaredRuleArtifacts {
+  const all = new Set<string>();
+  const byPhase = new Map<string, Set<string>>();
   for (const ref of phases(doc)) {
+    const pKey = phaseDeclarationKey(ref);
+    const bucket = byPhase.get(pKey) ?? new Set<string>();
+    byPhase.set(pKey, bucket);
     for (const item of array(ref.value.artifacts)) {
       const candidate = isDeclarableRuleArtifact(object(item));
-      if (candidate !== undefined) paths.add(candidate);
+      if (candidate !== undefined) {
+        const pair = artifactPairKey(candidate.label, candidate.path);
+        all.add(pair);
+        bucket.add(pair);
+      }
     }
   }
-  return paths;
+  return { all, byPhase };
+}
+
+function lookupPhaseDeclaredSet(
+  declared: DeclaredRuleArtifacts,
+  phase: string | undefined,
+): Set<string> | undefined {
+  if (phase === undefined) return declared.all;
+  return declared.byPhase.get(phase) ?? declared.byPhase.get(`step:${phase}`);
 }
 
 const RULE_METHODS = new Set(["tree-check", "log-search", "screenshot-review", "uncheckable"]);
@@ -265,7 +300,7 @@ const RULE_STATUSES = new Set(["passed", "failed", "unverified"]);
 async function parseRuleLink(
   dir: DirHandle,
   raw: unknown,
-  declared: Set<string>,
+  allowed: Set<string>,
 ): Promise<{ link: RustEvidenceRuleLink; declaredCaptured: boolean } | undefined> {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const item = raw as JsonObject;
@@ -273,11 +308,11 @@ async function parseRuleLink(
   const label = text(item.label);
   if (item.status === "unavailable") return { link: { label, status: "unavailable" }, declaredCaptured: false };
   if (item.status !== "captured" || typeof item.path !== "string") return undefined;
-  const isDeclared = declared.has(item.path);
-  const found = isDeclared && await artifactExists(dir, item.path);
+  if (!allowed.has(artifactPairKey(label, item.path))) return undefined;
+  const found = await artifactExists(dir, item.path);
   return {
     link: { label, path: text(item.path), status: found ? "captured" : "missing" },
-    declaredCaptured: isDeclared,
+    declaredCaptured: true,
   };
 }
 
@@ -306,12 +341,12 @@ function hasRequiredRuleStrings(item: JsonObject): boolean {
 async function parseRuleLinks(
   dir: DirHandle,
   evidence: unknown[],
-  declared: Set<string>,
+  allowed: Set<string>,
 ): Promise<{ links: RustEvidenceRuleLink[]; hasDeclaredCaptured: boolean } | undefined> {
   const links: RustEvidenceRuleLink[] = [];
   let hasDeclaredCaptured = false;
   for (const ev of evidence) {
-    const parsed = await parseRuleLink(dir, ev, declared);
+    const parsed = await parseRuleLink(dir, ev, allowed);
     if (parsed === undefined) return undefined;
     if (parsed.declaredCaptured) hasDeclaredCaptured = true;
     links.push(parsed.link);
@@ -320,14 +355,15 @@ async function parseRuleLinks(
 }
 
 function optionalText(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? text(value) : undefined;
+  return typeof value === "string" && value.trim() !== "" ? text(value) : undefined;
 }
 
-async function parseOneRuleResult(
-  dir: DirHandle,
-  raw: unknown,
-  declared: Set<string>,
-): Promise<RustEvidenceRuleResult | undefined> {
+function asValidRuleObject(raw: unknown): {
+  item: JsonObject;
+  method: RustEvidenceRuleResult["method"];
+  status: RustEvidenceRuleResult["status"];
+  evidence: unknown[];
+} | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const item = raw as JsonObject;
   const method = item.method;
@@ -335,15 +371,32 @@ async function parseOneRuleResult(
   if (typeof method !== "string" || !RULE_METHODS.has(method)) return undefined;
   if (typeof status !== "string" || !RULE_STATUSES.has(status)) return undefined;
   if (!hasRequiredRuleStrings(item) || !Array.isArray(item.evidence)) return undefined;
-  const parsedLinks = await parseRuleLinks(dir, item.evidence, declared);
+  return {
+    item,
+    method: method as RustEvidenceRuleResult["method"],
+    status: status as RustEvidenceRuleResult["status"],
+    evidence: item.evidence,
+  };
+}
+
+async function parseOneRuleResult(
+  dir: DirHandle,
+  raw: unknown,
+  declared: DeclaredRuleArtifacts,
+): Promise<RustEvidenceRuleResult | undefined> {
+  const valid = asValidRuleObject(raw);
+  if (valid === undefined) return undefined;
+  const { item, method, status, evidence } = valid;
+  const phase = optionalText(item.phase);
+  const allowed = lookupPhaseDeclaredSet(declared, phase);
+  if (allowed === undefined) return undefined;
+  const parsedLinks = await parseRuleLinks(dir, evidence, allowed);
   if (parsedLinks === undefined) return undefined;
   if (!hasValidRuleSemantics(item, method, status, parsedLinks.hasDeclaredCaptured)) return undefined;
-  const phase = optionalText(item.phase);
   const findingNote = optionalText(item.findingNote);
   return {
     id: text(item.id), title: text(item.title), source: text(item.source),
-    version: text(item.version), method: method as RustEvidenceRuleResult["method"],
-    status: status as RustEvidenceRuleResult["status"], scope: text(item.scope),
+    version: text(item.version), method, status, scope: text(item.scope),
     ...(phase !== undefined ? { phase } : {}),
     deviceState: optionalText(item.deviceState) ?? "unknown",
     evidence: parsedLinks.links, summary: text(item.summary),
@@ -357,7 +410,7 @@ async function ruleResults(
 ): Promise<RustEvidenceRuleResult[] | undefined> {
   if (doc.ruleResults === undefined) return [];
   if (!Array.isArray(doc.ruleResults)) return undefined;
-  const declared = declaredArtifactPaths(doc);
+  const declared = declaredRuleArtifacts(doc);
   const results: RustEvidenceRuleResult[] = [];
   for (const raw of doc.ruleResults) {
     const parsed = await parseOneRuleResult(dir, raw, declared);

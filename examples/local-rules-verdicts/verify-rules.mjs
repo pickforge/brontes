@@ -33,31 +33,37 @@ const IMPLEMENTED_RULE_CLAUSES = new Map([
     "R-A11Y-LABEL",
     {
       title: "Every tappable control has a label",
-      requiredTokens: ["text", "content-desc", "hint"],
+      body: "Every clickable or tappable UI control on the intake screen must expose a non-empty accessible label through `text`, `content-desc`, or `hint`. Icon-only buttons without a spoken label fail this rule.",
     },
   ],
   [
     "R-A11Y-TARGET-48DP",
     {
       title: "Tap targets are at least 48dp",
-      requiredTokens: ["48dp"],
+      body: "Every clickable control on the intake screen must measure at least `48dp` wide and `48dp` tall at the device's observed display density.",
     },
   ],
   [
     "R-PRIV-LOGCAT-CANARY",
     {
       title: "Synthetic patient identifiers never reach logcat",
-      requiredTokens: ["PAT-SYNTH-0042", "SYNTH-MRN-9001"],
+      body: "Submitting or navigating the intake form with synthetic patient identifiers (`PAT-SYNTH-0042`, `SYNTH-MRN-9001`) must never emit those identifiers to Android logcat. Because log inspection only observes what ran in the session, a clean search reports \"not found in this run\" rather than claiming proof of absence across untested code paths.",
     },
   ],
   [
     "R-A11Y-CONTRAST",
     {
       title: "Body text contrast ratio is at least 4.5:1",
-      requiredTokens: ["4.5:1", "unverified"],
+      body: "Primary body copy and form labels must maintain at least a 4.5:1 WCAG contrast ratio against their rendered background surface. Pickforge does not compute per-pixel contrast ratios from UI trees or logcat alone, so this rule must be recorded as `unverified` (`uncheckable`), never `passed`.",
     },
   ],
 ]);
+const EXPECTED_INTAKE_IDS = [
+  "dev.pickforge.examples.intake:id/intake_title",
+  "dev.pickforge.examples.intake:id/btn_quick_note",
+  "dev.pickforge.examples.intake:id/edit_patient_name",
+  "dev.pickforge.examples.intake:id/btn_save_intake",
+];
 
 const PRESETS = {
   "seeded-failure": {
@@ -90,10 +96,6 @@ function normalizeClause(text) {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function loadBaselineSections() {
-  return parseSections(fs.readFileSync(DEFAULT_RULES_PATH, "utf8"));
-}
-
 function parseSections(content) {
   const sections = new Map();
   const matches = [...content.matchAll(/^##\s+([A-Z0-9-]+):\s+(.+)$/gm)];
@@ -118,7 +120,6 @@ export function parseMarkdownRules(rulesPath) {
   }
   const version = versionMatch[1].trim();
   const sections = parseSections(content);
-  const baseline = loadBaselineSections();
   const rules = new Map();
   const matchesImplemented = new Map();
   for (const id of REQUIRED_RULE_IDS) {
@@ -127,14 +128,9 @@ export function parseMarkdownRules(rulesPath) {
       throw new Error(`Rules file ${rulesPath} is missing required rule heading "## ${id}: <title>"`);
     }
     rules.set(id, section.title);
-    const expected = baseline.get(id);
-    const clause = IMPLEMENTED_RULE_CLAUSES.get(id);
+    const fixed = IMPLEMENTED_RULE_CLAUSES.get(id);
     const sameVersion = version === IMPLEMENTED_RULES_VERSION;
-    const sameClause =
-      expected !== undefined &&
-      section.title === expected.title &&
-      section.body === expected.body &&
-      clause.requiredTokens.every((token) => `${section.title} ${section.body}`.includes(token));
+    const sameClause = section.title === fixed.title && section.body === fixed.body;
     matchesImplemented.set(id, sameVersion && sameClause);
   }
   const rel = path.relative(REPO_ROOT, absolute);
@@ -268,14 +264,62 @@ function unverifiedRuleMismatch(id, meta, method, scope, evidenceLabel) {
   };
 }
 
-function validateIntakeTreeCapture(xml, report) {
-  if (!/<hierarchy\b[\s\S]*<\/hierarchy>\s*$/.test(xml)) {
-    return "Captured UI tree XML is truncated or missing a closing </hierarchy> tag; tree rules could not be verified.";
+function parseXmlAttrs(rawAttrs) {
+  const attrs = new Map();
+  for (const match of rawAttrs.matchAll(/([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+    attrs.set(match[1], match[2] ?? match[3] ?? "");
   }
-  const hasIntakePackage = xml.includes("dev.pickforge.examples.intake");
-  const hasSaveControl = xml.includes("dev.pickforge.examples.intake:id/btn_save_intake");
-  if (!hasIntakePackage || !hasSaveControl || report.clickableNodes < 1) {
-    return "Captured UI tree does not contain a complete PatientIntakeActivity screen with interactive controls; tree rules could not be verified.";
+  return attrs;
+}
+
+function recordIntakeNodeId(rawAttrs, intakeIds) {
+  const attrs = parseXmlAttrs(rawAttrs);
+  if (attrs.get("package") !== "dev.pickforge.examples.intake") return;
+  const resId = attrs.get("resource-id");
+  if (resId) intakeIds.add(resId);
+}
+
+function stepXmlTag(match, stack, intakeIds, sawRoot) {
+  const [, closing, name, rawAttrs, selfClosing] = match;
+  if (closing === "/") {
+    return stack.pop() === name ? sawRoot : null;
+  }
+  const nextSawRoot = stack.length === 0 ? (!sawRoot && name === "hierarchy" ? true : null) : sawRoot;
+  if (nextSawRoot === null) return null;
+  if (name === "node") recordIntakeNodeId(rawAttrs, intakeIds);
+  if (selfClosing !== "/") stack.push(name);
+  return nextSawRoot;
+}
+
+function inspectUiTreeXml(xml) {
+  const cleaned = xml.replace(/^\uFEFF?\s*(?:<\?xml[\s\S]*?\?>\s*)?/, "").trim();
+  if (!cleaned.startsWith("<hierarchy")) return { wellFormed: false, intakeIds: new Set() };
+  const stack = [];
+  const intakeIds = new Set();
+  const tagRe = /<(\/?)([A-Za-z_][\w:.-]*)((?:\s+[^<>]*?)?)(\/?)>/g;
+  let lastIndex = 0;
+  let sawRoot = false;
+  for (const match of cleaned.matchAll(tagRe)) {
+    if (cleaned.slice(lastIndex, match.index).trim() !== "") return { wellFormed: false, intakeIds };
+    lastIndex = match.index + match[0].length;
+    const nextRoot = stepXmlTag(match, stack, intakeIds, sawRoot);
+    if (nextRoot === null) return { wellFormed: false, intakeIds };
+    sawRoot = nextRoot;
+  }
+  return {
+    wellFormed: sawRoot && stack.length === 0 && cleaned.slice(lastIndex).trim() === "",
+    intakeIds,
+  };
+}
+
+function validateIntakeTreeCapture(xml, report) {
+  const inspected = inspectUiTreeXml(xml);
+  if (!inspected.wellFormed) {
+    return "Captured UI tree XML is malformed or truncated (unclosed hierarchy/node tags); tree rules could not be verified.";
+  }
+  const missing = EXPECTED_INTAKE_IDS.filter((id) => !inspected.intakeIds.has(id));
+  if (missing.length > 0 || report.clickableNodes < 1) {
+    return `Captured UI tree is missing expected PatientIntakeActivity control(s): ${missing.join(", ") || "clickable controls"}; tree rules could not be verified.`;
   }
   return undefined;
 }
@@ -319,12 +363,16 @@ function buildTreeRule(id, meta, check, findings, treeCaptureError) {
   };
 }
 
+const THREADTIME_SAVE_RE =
+  /^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+[VDIWEFA]\s+PatientIntake\s*:\s*Saved intake record\b/;
+const BRIEF_SAVE_RE = /^[VDIWEFA]\/PatientIntake(?:\(\s*\d+\))?:\s*Saved intake record\b/;
+
 function hasExercisedSaveLogRecord(logs) {
   const lines = logs
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith("--------- beginning of "));
-  return lines.some((line) => /\bPatientIntake\b.*Saved intake record/i.test(line));
+  return lines.some((line) => THREADTIME_SAVE_RE.test(line) || BRIEF_SAVE_RE.test(line));
 }
 
 function buildLogcatRule(meta, logs) {
@@ -429,6 +477,15 @@ export function evaluateLocalRules(options) {
   const outcome = resolveOutcome(ruleResults);
   const treeTs = fileTimestamp(uiTree, capturedAt);
   const logTs = fileTimestamp(logcat, capturedAt);
+  const checks =
+    treeCaptureError === undefined
+      ? toAndroidAccessibilityEvidenceChecks(report)
+      : toAndroidAccessibilityEvidenceChecks(report).map((check) => ({
+          ...check,
+          status: "unknown",
+          summary: treeCaptureError,
+        }));
+
   return {
     schemaVersion: 4,
     scenario,
@@ -457,7 +514,7 @@ export function evaluateLocalRules(options) {
       artifacts: [],
     },
     sourceChanges: [],
-    checks: toAndroidAccessibilityEvidenceChecks(report),
+    checks,
     limitations: [
       "R-PRIV-LOGCAT-CANARY inspects logcat captured during this run only; not found in this run is not proof of absence.",
       "R-A11Y-CONTRAST cannot be verified by Pickforge and stays unverified.",

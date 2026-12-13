@@ -179,22 +179,30 @@ fn resolve_owned_phase_key(raw: &str, step_labels: &BTreeSet<String>) -> Option<
         .then(|| PhaseKey::Step(raw.to_owned()))
 }
 
+fn bounded_nonblank_line(value: &str, max_len: usize, field: &str) -> Result<(), EvidenceError> {
+    bounded_line(value, max_len, field)?;
+    if value.trim().is_empty() {
+        return bad(&format!("{field} must not be blank"));
+    }
+    Ok(())
+}
+
 fn validate_one_rule_input(
     rule: &RuleResultInput,
     step_labels: &BTreeSet<&str>,
 ) -> Result<Option<PhaseKey>, EvidenceError> {
-    bounded_line(&rule.id, 80, "rule id")?;
-    bounded_line(&rule.title, 200, "rule title")?;
-    bounded_line(&rule.source, 300, "rule source")?;
-    bounded_line(&rule.version, 120, "rule version")?;
-    bounded_line(&rule.scope, 240, "rule scope")?;
+    bounded_nonblank_line(&rule.id, 80, "rule id")?;
+    bounded_nonblank_line(&rule.title, 200, "rule title")?;
+    bounded_nonblank_line(&rule.source, 300, "rule source")?;
+    bounded_nonblank_line(&rule.version, 120, "rule version")?;
+    bounded_nonblank_line(&rule.scope, 240, "rule scope")?;
     bounded_text(&rule.summary, 2000, "rule summary")?;
     if rule.summary.trim().is_empty() {
         return bad("rule summary must be nonempty");
     }
     let phase_key = match &rule.phase {
         Some(phase) => {
-            bounded_line(phase, 120, "rule phase")?;
+            bounded_nonblank_line(phase, 120, "rule phase")?;
             Some(resolve_phase_key(phase, step_labels).ok_or_else(|| {
                 EvidenceError::Input(
                     "rule phase must be \"before\", \"after\", a known step label, or \"step:<label>\""
@@ -205,7 +213,7 @@ fn validate_one_rule_input(
         None => None,
     };
     if let Some(device_state) = &rule.device_state {
-        bounded_line(device_state, 400, "rule deviceState")?;
+        bounded_nonblank_line(device_state, 400, "rule deviceState")?;
     }
     if rule.evidence.len() > MAX_RULE_EVIDENCE_LINKS {
         return bad(&format!(
@@ -213,7 +221,7 @@ fn validate_one_rule_input(
         ));
     }
     for label in &rule.evidence {
-        bounded_line(label, 120, "rule evidence label")?;
+        bounded_nonblank_line(label, 120, "rule evidence label")?;
     }
     validate_rule_semantics(rule)?;
     Ok(phase_key)

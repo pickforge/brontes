@@ -200,8 +200,16 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   const { rustDir } = await mixedRuns(project);
   const dir = copyRustFixture(path.dirname(rustDir), "v4");
   const doc = JSON.parse(fs.readFileSync(path.join(dir, "evidence.json"), "utf8"));
-  const treePath = doc.before.artifacts[0].path as string;
-  const logPath = doc.before.artifacts[1].path as string;
+  const treeArt = doc.before.artifacts[0] as { label: string; path: string };
+  const logArt = doc.before.artifacts[1] as { label: string; path: string };
+  // Add a declared text artifact whose backing file is absent (testing "missing" status)
+  // and a Rust-shaped screenshot artifact (`mediaType`, no `format`) to verify screenshot-review round-trip.
+  doc.before.artifacts.push(
+    { kind: "log", origin: "android-logcat", label: "Deleted log", path: "artifacts/gone.txt", status: "captured", format: "text" },
+    { kind: "screenshot", label: "Before screen", path: "artifacts/before-screen.png", mediaType: "image/png", sha256: "abc", bytes: 4 },
+  );
+  fs.mkdirSync(path.join(dir, "artifacts"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "artifacts/before-screen.png"), "png!");
   doc.ruleResults = [
     {
       id: "R-A11Y-LABEL",
@@ -211,9 +219,10 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
       method: "tree-check",
       status: "failed",
       scope: "PatientIntakeActivity intake form",
+      phase: "before",
       deviceState: "density=420, fontScale=1.0",
       evidence: [
-        { label: "UI tree", path: treePath, status: "captured" },
+        { label: treeArt.label, path: treeArt.path, status: "captured" },
         { label: "Deleted log", path: "artifacts/gone.txt", status: "captured" },
       ],
       summary: `btn_quick_note lacks label (${plantedSecret})`,
@@ -227,9 +236,10 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
       method: "log-search",
       status: "passed",
       scope: "PatientIntakeActivity save flow",
+      phase: "before",
       deviceState: "density=420",
       evidence: [
-        { label: "Logcat", path: logPath, status: "captured" },
+        { label: logArt.label, path: logArt.path, status: "captured" },
       ],
       summary: "Synthetic canary SYNTH-MRN-9001 was not found in this run.",
     },
@@ -245,13 +255,29 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
       evidence: [],
       summary: "Cannot measure contrast ratio from UI tree alone.",
     },
+    {
+      id: "R-VISUAL-LAYOUT",
+      title: "No clipped header text on intake screen",
+      source: "examples/local-rules-verdicts/rules.md",
+      version: "1.0",
+      method: "screenshot-review",
+      status: "passed",
+      scope: "PatientIntakeActivity intake form",
+      phase: "before",
+      deviceState: "density=420",
+      evidence: [
+        { label: "Before screen", path: "artifacts/before-screen.png", status: "captured" },
+      ],
+      summary: "Header renders cleanly in screenshot.",
+    },
   ];
   fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(doc));
   const run = await readRustEvidenceRun(dir);
   expect(run?.state).toBe("valid");
-  expect(run!.ruleResults).toHaveLength(3);
+  expect(run!.ruleResults).toHaveLength(4);
   expect(run!.ruleResults[0]!.evidence[0]!.status).toBe("captured");
   expect(run!.ruleResults[0]!.evidence[1]!.status).toBe("missing");
+  expect(run!.ruleResults[3]!.evidence[0]!.status).toBe("captured");
   expect(JSON.stringify(run)).not.toContain(plantedSecret);
   const report = renderRustEvidenceReport(run!).join("\n");
   expect(report).toContain("Rules:");
@@ -260,7 +286,7 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   expect(report).toContain("passed (not found in this run; log search is not proof of absence) [log-search]");
   expect(report).toContain("- R-A11Y-CONTRAST (Body text contrast ratio is at least 4.5:1): unverified [uncheckable]");
 
-  // Tampered ruleResults violating epistemic invariants or referencing undeclared files must be corrupt.
+  // Tampered ruleResults violating epistemic invariants, phase/label matching, or referencing undeclared files must be corrupt.
   const badUncheckable = structuredClone(doc);
   badUncheckable.ruleResults[2].status = "passed";
   fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUncheckable));
@@ -269,6 +295,16 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   const badUndeclared = structuredClone(doc);
   badUndeclared.ruleResults[1].evidence = [{ label: "Report", path: "report.md", status: "captured" }];
   fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUndeclared));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  const badWrongLabel = structuredClone(doc);
+  badWrongLabel.ruleResults[1].evidence = [{ label: "Mismatched label", path: logArt.path, status: "captured" }];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badWrongLabel));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  const badCrossPhase = structuredClone(doc);
+  badCrossPhase.ruleResults[1].phase = "after";
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badCrossPhase));
   expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
 
   // Declaring report.md as an unavailable artifact in a phase must still be rejected as a captured rule link.

@@ -42,8 +42,8 @@ adb logcat -c
 adb shell am start -n dev.pickforge.examples.intake/.PatientIntakeActivity
 adb shell uiautomator dump /sdcard/intake-ui.xml
 adb exec-out cat /sdcard/intake-ui.xml > /tmp/intake-ui.xml
-# Tap the "Save intake" button on the emulator (or via Pickforge Android tap), then capture logcat:
-adb logcat -d -v threadtime PatientIntake:I '*:S' > /tmp/intake-logcat.txt
+# Tap the "Save intake" button on the emulator (or via Pickforge Android tap), then capture the full logcat buffer:
+adb logcat -d -v threadtime > /tmp/intake-logcat.txt
 DENSITY="$(adb shell wm density | awk '/Override density|Physical density/{d=$NF} END{print d}')"
 
 # 4. Evaluate rules.md against the live captures and record evidence
