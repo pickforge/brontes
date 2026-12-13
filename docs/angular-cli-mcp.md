@@ -74,7 +74,7 @@ Use `./node_modules/.bin/ng` directly if your harness runs without `npx` on `PAT
    - Capture and inspect an inline PNG screenshot through `pickforge-lab-browser` so the screenshot is recorded in the active browser evidence run.
 4. **Iterate and re-verify**:
    - Edit Angular components or templates.
-   - Keep polling `devserver_wait_for_build` until the logs show a completed, successful rebuild for that edit (if the file watcher takes longer than a second to pick up the edit, an immediate call can return the previous build's `status: "success"` and logs). Run unit and lint targets separately with `run_target`.
+   - Poll `devserver_wait_for_build` for fresh build logs after each edit (if the file watcher takes longer than a second to pick up the edit, an immediate call can return the previous build's `status: "success"` and logs). Stop and fix compilation errors from a fresh failed build before polling again; if the logs stay unchanged after a short wait, check whether the dev server saw the edit. Run any unit test and lint targets shown by `list_projects` separately with `run_target`.
    - Re-check the running app in the Pickforge browser session to confirm the edit is live with zero client errors, and capture a fresh inline PNG screenshot through `pickforge-lab-browser`.
 5. **Record evidence and finalize**:
    - Keep the browser session ID returned when you created the session.
