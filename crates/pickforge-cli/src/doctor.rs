@@ -18,6 +18,7 @@ use crate::state::{project_state_dir, state_root, StateError, HOME_ENV_VAR};
 /// Required build tools per framework, in report order.
 const FLUTTER_TOOLS: [&str; 2] = ["flutter", "dart"];
 const ANDROID_TOOLS: [&str; 2] = ["android", "adb"];
+const NEXTJS_TOOLS: [&str; 2] = ["node", "npx"];
 /// Supported agent harnesses, in report order. At least one must exist.
 const HARNESSES: [&str; 3] = ["claude", "codex", "pi"];
 
@@ -123,6 +124,15 @@ fn resolve_framework_check(
             ),
             &ANDROID_TOOLS,
         ),
+        Some(PackChoice::Nextjs) => (
+            Some("nextjs".to_string()),
+            Check::new(
+                "project.framework",
+                CheckStatus::Pass,
+                "Next.js pack selected (--pack nextjs)",
+            ),
+            &NEXTJS_TOOLS,
+        ),
         Some(PackChoice::Base) => (
             Some("base".to_string()),
             Check::new(
@@ -156,6 +166,15 @@ fn auto_framework_check(canonical: &Path) -> (Option<String>, Check, &'static [&
             ),
             &ANDROID_TOOLS,
         ),
+        Ok(ProjectDetection::Single(Framework::Nextjs)) => (
+            Some("nextjs".to_string()),
+            Check::new(
+                "project.framework",
+                CheckStatus::Pass,
+                "Next.js 16+ project detected (package.json declares next >= 16)",
+            ),
+            &NEXTJS_TOOLS,
+        ),
         Ok(ProjectDetection::AmbiguousRoot(found)) => {
             let names = found
                 .iter()
@@ -167,7 +186,7 @@ fn auto_framework_check(canonical: &Path) -> (Option<String>, Check, &'static [&
                 CheckStatus::Fail,
                 format!("multiple frameworks detected at project root ({names})"),
             )
-            .with_remediation("pass --pack <flutter|android|base>");
+            .with_remediation("pass --pack <flutter|android|nextjs|base>");
             (None, check, &[])
         }
         Ok(ProjectDetection::AmbiguousChildren(found)) => {
@@ -191,7 +210,7 @@ fn auto_framework_check(canonical: &Path) -> (Option<String>, Check, &'static [&
             Check::new(
                 "project.framework",
                 CheckStatus::Pass,
-                "framework-neutral base pack selected (no Flutter or native Android markers detected)",
+                "framework-neutral base pack selected (no Flutter, native Android, or Next.js 16+ markers detected)",
             ),
             &[],
         ),
@@ -244,6 +263,7 @@ fn tool_remediation(tool: &str) -> &'static str {
         "flutter" | "dart" => "install the Flutter SDK and put its bin directory on PATH",
         "android" => "install Google's Android CLI (https://developer.android.com/tools/android-cli) and put it on PATH",
         "adb" => "install Android SDK platform-tools and put adb on PATH",
+        "node" | "npx" => "install Node.js (including npx) and put it on PATH",
         _ => "install the required tool and put it on PATH",
     }
 }

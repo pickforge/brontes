@@ -48,6 +48,7 @@ impl FromStr for Harness {
 pub enum PackChoice {
     Flutter,
     Android,
+    Nextjs,
     Base,
 }
 
@@ -56,6 +57,7 @@ impl PackChoice {
         match self {
             Self::Flutter => IntegrationPack::flutter(),
             Self::Android => IntegrationPack::android(),
+            Self::Nextjs => IntegrationPack::nextjs(),
             Self::Base => IntegrationPack::base(),
         }
     }
@@ -66,6 +68,7 @@ impl fmt::Display for PackChoice {
         f.write_str(match self {
             Self::Flutter => "flutter",
             Self::Android => "android",
+            Self::Nextjs => "nextjs",
             Self::Base => "base",
         })
     }
@@ -78,9 +81,10 @@ impl FromStr for PackChoice {
         match value {
             "flutter" => Ok(Self::Flutter),
             "android" => Ok(Self::Android),
+            "nextjs" => Ok(Self::Nextjs),
             "base" => Ok(Self::Base),
             _ => Err(format!(
-                "unknown pack {value:?}; expected one of: flutter, android, base"
+                "unknown pack {value:?}; expected one of: flutter, android, nextjs, base"
             )),
         }
     }
@@ -194,6 +198,31 @@ impl IntegrationPack {
                     name: "pickforge-android".into(),
                     content: include_bytes!("../assets/skills/pickforge-android/SKILL.md").to_vec(),
                     ownership_marker: "<!-- pickforge-managed: pickforge-android -->".into(),
+                    targets: default_workflow_targets(),
+                },
+                Self::rules_workflow(),
+            ],
+        }
+    }
+
+    /// Next.js 16+ runtime MCP pack: wires `next-devtools-mcp` and installs
+    /// the short Next.js workflow skill alongside the local-rules verdict skill.
+    pub fn nextjs() -> Self {
+        Self {
+            name: "pickforge-nextjs".into(),
+            version: 1,
+            mcp_servers: vec![McpServerSpec {
+                name: "pickforge-nextjs".into(),
+                command: "npx".into(),
+                args: vec!["-y".into(), "next-devtools-mcp@latest".into()],
+                harness_args: Vec::new(),
+            }],
+            required_tools: vec!["node".into(), "npx".into()],
+            workflows: vec![
+                WorkflowSpec {
+                    name: "pickforge-nextjs".into(),
+                    content: include_bytes!("../assets/skills/pickforge-nextjs/SKILL.md").to_vec(),
+                    ownership_marker: "<!-- pickforge-managed: pickforge-nextjs -->".into(),
                     targets: default_workflow_targets(),
                 },
                 Self::rules_workflow(),

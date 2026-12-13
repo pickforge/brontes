@@ -319,12 +319,14 @@ fn parse_pubspec(raw: &str) -> Result<(), FrameworkError> {
 }
 
 const GRADLE_MAX_BYTES: usize = 256 * 1024;
+const PACKAGE_JSON_MAX_BYTES: usize = 1024 * 1024;
 const MONOREPO_SCAN_LIMIT: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Framework {
     Flutter,
     Android,
+    Nextjs,
 }
 
 impl fmt::Display for Framework {
@@ -332,6 +334,7 @@ impl fmt::Display for Framework {
         f.write_str(match self {
             Self::Flutter => "flutter",
             Self::Android => "android",
+            Self::Nextjs => "nextjs",
         })
     }
 }
@@ -766,6 +769,431 @@ pub fn detect_android(project_dir: &Path) -> bool {
     .any(|rel| file_contains_android_plugin(&project_dir.join(rel)))
 }
 
+const NEXTJS_MIN_MAJOR: u64 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SemverKey {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    is_release: bool,
+}
+
+impl SemverKey {
+    const fn release(major: u64, minor: u64, patch: u64) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+            is_release: true,
+        }
+    }
+
+    const fn prerelease(major: u64, minor: u64, patch: u64) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+            is_release: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PartialVersion {
+    major: u64,
+    minor: Option<u64>,
+    patch: Option<u64>,
+    has_prerelease: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SemverBound {
+    key: SemverKey,
+    inclusive: bool,
+}
+
+fn parse_semver_num(part: &str) -> Option<u64> {
+    if part.is_empty() || (part.len() > 1 && part.starts_with('0')) {
+        return None;
+    }
+    if !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
+}
+
+fn is_wildcard_part(part: &str) -> bool {
+    matches!(part, "x" | "X" | "*")
+}
+
+fn valid_semver_meta(meta: &str) -> bool {
+    !meta.is_empty()
+        && meta
+            .split('.')
+            .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+fn strip_version_suffixes(raw: &str) -> Option<(&str, bool)> {
+    let (without_build, build) = match raw.split_once('+') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (raw, None),
+    };
+    if let Some(meta) = build {
+        if !valid_semver_meta(meta) {
+            return None;
+        }
+    }
+    match without_build.split_once('-') {
+        Some((core, pre)) => valid_semver_meta(pre).then_some((core, true)),
+        None => Some((without_build, false)),
+    }
+}
+
+fn parse_partial_version(raw: &str) -> Option<PartialVersion> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V', '=']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (core, has_prerelease) = strip_version_suffixes(trimmed)?;
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let major = parse_semver_num(parts[0])?;
+    let minor = match parts.get(1).copied() {
+        None => None,
+        Some(p) if is_wildcard_part(p) => None,
+        Some(p) => Some(parse_semver_num(p)?),
+    };
+    let patch = match parts.get(2).copied() {
+        None => None,
+        Some(p) if is_wildcard_part(p) => None,
+        Some(p) => {
+            minor?;
+            Some(parse_semver_num(p)?)
+        }
+    };
+    if has_prerelease && patch.is_none() {
+        return None;
+    }
+    Some(PartialVersion {
+        major,
+        minor,
+        patch,
+        has_prerelease,
+    })
+}
+
+fn partial_lower_key(v: PartialVersion) -> SemverKey {
+    let minor = v.minor.unwrap_or(0);
+    let patch = v.patch.unwrap_or(0);
+    if v.has_prerelease {
+        SemverKey::prerelease(v.major, minor, patch)
+    } else {
+        SemverKey::release(v.major, minor, patch)
+    }
+}
+
+fn partial_upper_exclusive(v: PartialVersion) -> Option<SemverKey> {
+    match (v.minor, v.patch) {
+        (None, _) => v
+            .major
+            .checked_add(1)
+            .map(|m| SemverKey::prerelease(m, 0, 0)),
+        (Some(minor), None) => minor
+            .checked_add(1)
+            .map(|mi| SemverKey::prerelease(v.major, mi, 0)),
+        (Some(_), Some(_)) => None,
+    }
+}
+
+fn caret_bounds(v: PartialVersion) -> Option<(Option<SemverBound>, Option<SemverBound>)> {
+    let lower = SemverBound {
+        key: partial_lower_key(v),
+        inclusive: true,
+    };
+    let upper_key = if v.major > 0 {
+        SemverKey::prerelease(v.major.checked_add(1)?, 0, 0)
+    } else if let Some(minor) = v.minor.filter(|&m| m > 0) {
+        SemverKey::prerelease(0, minor.checked_add(1)?, 0)
+    } else if let Some(patch) = v.patch {
+        SemverKey::prerelease(0, 0, patch.checked_add(1)?)
+    } else {
+        SemverKey::prerelease(0, 1, 0)
+    };
+    Some((
+        Some(lower),
+        Some(SemverBound {
+            key: upper_key,
+            inclusive: false,
+        }),
+    ))
+}
+
+fn tilde_bounds(v: PartialVersion) -> Option<(Option<SemverBound>, Option<SemverBound>)> {
+    let lower = SemverBound {
+        key: partial_lower_key(v),
+        inclusive: true,
+    };
+    let upper_key = match v.minor {
+        Some(minor) => SemverKey::prerelease(v.major, minor.checked_add(1)?, 0),
+        None => SemverKey::prerelease(v.major.checked_add(1)?, 0, 0),
+    };
+    Some((
+        Some(lower),
+        Some(SemverBound {
+            key: upper_key,
+            inclusive: false,
+        }),
+    ))
+}
+
+fn exact_or_xrange_bounds(v: PartialVersion) -> (Option<SemverBound>, Option<SemverBound>) {
+    let lower = SemverBound {
+        key: partial_lower_key(v),
+        inclusive: true,
+    };
+    let upper = match partial_upper_exclusive(v) {
+        Some(key) => SemverBound {
+            key,
+            inclusive: false,
+        },
+        None => SemverBound {
+            key: partial_lower_key(v),
+            inclusive: true,
+        },
+    };
+    (Some(lower), Some(upper))
+}
+
+fn gt_bounds(v: PartialVersion) -> Option<(Option<SemverBound>, Option<SemverBound>)> {
+    let lower = match (v.minor, v.patch) {
+        (None, _) => SemverBound {
+            key: SemverKey::release(v.major.checked_add(1)?, 0, 0),
+            inclusive: true,
+        },
+        (Some(minor), None) => SemverBound {
+            key: SemverKey::release(v.major, minor.checked_add(1)?, 0),
+            inclusive: true,
+        },
+        (Some(_), Some(_)) => SemverBound {
+            key: partial_lower_key(v),
+            inclusive: false,
+        },
+    };
+    Some((Some(lower), None))
+}
+
+fn parse_comparator(token: &str) -> Option<(Option<SemverBound>, Option<SemverBound>)> {
+    let (op, rest) = if let Some(r) = token.strip_prefix(">=") {
+        (">=", r)
+    } else if let Some(r) = token.strip_prefix("<=") {
+        ("<=", r)
+    } else if let Some(r) = token.strip_prefix('>') {
+        (">", r)
+    } else if let Some(r) = token.strip_prefix('<') {
+        ("<", r)
+    } else if let Some(r) = token.strip_prefix('^') {
+        ("^", r)
+    } else if let Some(r) = token.strip_prefix('~') {
+        ("~", r)
+    } else if let Some(r) = token.strip_prefix('=') {
+        ("=", r)
+    } else {
+        ("", token)
+    };
+    let v = parse_partial_version(rest)?;
+    match op {
+        "^" => caret_bounds(v),
+        "~" => tilde_bounds(v),
+        ">=" => Some((
+            Some(SemverBound {
+                key: partial_lower_key(v),
+                inclusive: true,
+            }),
+            None,
+        )),
+        ">" => gt_bounds(v),
+        "<" => Some((
+            None,
+            Some(SemverBound {
+                key: partial_lower_key(v),
+                inclusive: false,
+            }),
+        )),
+        "<=" => {
+            let upper = match partial_upper_exclusive(v) {
+                Some(key) => SemverBound {
+                    key,
+                    inclusive: false,
+                },
+                None => SemverBound {
+                    key: partial_lower_key(v),
+                    inclusive: true,
+                },
+            };
+            Some((None, Some(upper)))
+        }
+        _ => Some(exact_or_xrange_bounds(v)),
+    }
+}
+
+fn merge_lower(current: Option<SemverBound>, next: SemverBound) -> SemverBound {
+    let Some(cur) = current else {
+        return next;
+    };
+    if next.key > cur.key || (next.key == cur.key && !next.inclusive) {
+        next
+    } else {
+        cur
+    }
+}
+
+fn merge_upper(current: Option<SemverBound>, next: SemverBound) -> SemverBound {
+    let Some(cur) = current else {
+        return next;
+    };
+    if next.key < cur.key || (next.key == cur.key && !next.inclusive) {
+        next
+    } else {
+        cur
+    }
+}
+
+fn interval_is_nonempty(lower: SemverBound, upper: SemverBound) -> bool {
+    lower.key < upper.key || (lower.key == upper.key && lower.inclusive && upper.inclusive)
+}
+
+fn tokenize_comparators(branch: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut iter = branch.split_whitespace().peekable();
+    while let Some(part) = iter.next() {
+        if matches!(part, ">=" | "<=" | ">" | "<" | "^" | "~" | "=") {
+            let next = iter.next()?;
+            out.push(format!("{part}{next}"));
+        } else {
+            out.push(part.to_owned());
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn hyphen_branch_is_nextjs_16_plus(left: &str, right: &str) -> bool {
+    let (Some(lo), Some(hi)) = (parse_partial_version(left), parse_partial_version(right)) else {
+        return false;
+    };
+    let lower = SemverBound {
+        key: partial_lower_key(lo),
+        inclusive: true,
+    };
+    let upper = match partial_upper_exclusive(hi) {
+        Some(key) => SemverBound {
+            key,
+            inclusive: false,
+        },
+        None => SemverBound {
+            key: partial_lower_key(hi),
+            inclusive: true,
+        },
+    };
+    lower.key.major >= NEXTJS_MIN_MAJOR && interval_is_nonempty(lower, upper)
+}
+
+fn branch_is_nextjs_16_plus(branch: &str) -> bool {
+    let trimmed = branch.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some((left, right)) = trimmed.split_once(" - ") {
+        if right.contains(" - ") {
+            return false;
+        }
+        return hyphen_branch_is_nextjs_16_plus(left, right);
+    }
+    let Some(tokens) = tokenize_comparators(trimmed) else {
+        return false;
+    };
+    let mut lower: Option<SemverBound> = None;
+    let mut upper: Option<SemverBound> = None;
+    for token in &tokens {
+        let Some((lo, hi)) = parse_comparator(token) else {
+            return false;
+        };
+        if let Some(bound) = lo {
+            lower = Some(merge_lower(lower, bound));
+        }
+        if let Some(bound) = hi {
+            upper = Some(merge_upper(upper, bound));
+        }
+    }
+    let Some(lower) = lower else {
+        return false;
+    };
+    if lower.key.major < NEXTJS_MIN_MAJOR {
+        return false;
+    }
+    upper.is_none_or(|hi| interval_is_nonempty(lower, hi))
+}
+
+/// Whether an npm semver version range for `next` strictly guarantees Next.js
+/// 16 or newer across every union branch.
+pub fn is_nextjs_16_or_newer(spec: &str) -> bool {
+    let mut count = 0usize;
+    for branch in spec.split("||") {
+        count += 1;
+        if !branch_is_nextjs_16_plus(branch) {
+            return false;
+        }
+    }
+    count > 0
+}
+
+fn read_package_json_next_specs(raw: &str) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let root = value.as_object()?;
+    let mut specs = Vec::new();
+    for section in ["dependencies", "devDependencies"] {
+        let Some(entry) = root.get(section).and_then(|deps| deps.as_object()) else {
+            continue;
+        };
+        if let Some(next_val) = entry.get("next") {
+            let spec = next_val.as_str()?;
+            specs.push(spec.to_owned());
+        }
+    }
+    (!specs.is_empty()).then_some(specs)
+}
+
+/// Cautiously detect a Next.js 16+ project at `project_dir` by reading
+/// `package.json` (bounded, non-blocking regular file) and verifying that every
+/// `next` dependency specification in `dependencies`/`devDependencies` requires
+/// Next.js 16 or newer.
+pub fn detect_nextjs(project_dir: &Path) -> bool {
+    let pkg_path = project_dir.join("package.json");
+    let Ok(file) = open_regular_nonblocking(&pkg_path) else {
+        return false;
+    };
+    let mut raw = Vec::new();
+    if file
+        .take((PACKAGE_JSON_MAX_BYTES + 1) as u64)
+        .read_to_end(&mut raw)
+        .is_err()
+    {
+        return false;
+    }
+    if raw.len() > PACKAGE_JSON_MAX_BYTES {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(&raw) else {
+        return false;
+    };
+    let Some(specs) = read_package_json_next_specs(text) else {
+        return false;
+    };
+    specs.iter().all(|spec| is_nextjs_16_or_newer(spec))
+}
+
 fn root_frameworks(project_dir: &Path) -> Result<Vec<Framework>, FrameworkError> {
     let mut found = Vec::new();
     match detect_flutter(project_dir) {
@@ -775,6 +1203,9 @@ fn root_frameworks(project_dir: &Path) -> Result<Vec<Framework>, FrameworkError>
     }
     if detect_android(project_dir) {
         found.push(Framework::Android);
+    }
+    if detect_nextjs(project_dir) {
+        found.push(Framework::Nextjs);
     }
     Ok(found)
 }
@@ -811,6 +1242,9 @@ fn monorepo_child_frameworks(project_dir: &Path) -> Vec<Framework> {
         }
         if detect_android(&child) {
             found.insert(Framework::Android);
+        }
+        if detect_nextjs(&child) {
+            found.insert(Framework::Nextjs);
         }
         if found.len() > 1 {
             break;

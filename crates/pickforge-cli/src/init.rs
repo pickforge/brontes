@@ -91,7 +91,7 @@ pub enum InitError {
     #[error("Flutter project validation failed: {0}")]
     Framework(#[from] project::FrameworkError),
     #[error(
-        "multiple frameworks detected at project root ({0}); pass `--pack <flutter|android|base>`"
+        "multiple frameworks detected at project root ({0}); pass `--pack <flutter|android|nextjs|base>`"
     )]
     AmbiguousFramework(String),
     #[error("multiple frameworks detected in child directories ({0}); point `--project-dir` at one app, or pass `--pack base` at the workspace root")]
@@ -373,6 +373,9 @@ pub fn resolve_init_pack(
         }
         project::ProjectDetection::Single(project::Framework::Android) => {
             Ok(IntegrationPack::android())
+        }
+        project::ProjectDetection::Single(project::Framework::Nextjs) => {
+            Ok(IntegrationPack::nextjs())
         }
         project::ProjectDetection::AmbiguousRoot(found) => {
             let names = found
