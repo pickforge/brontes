@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -63,7 +64,21 @@ it.skipIf(!live)("COLD-DISPATCH probes prepared bindings at genuine xdotool entr
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "uc-"));
   const originalPath = process.env.PATH;
   const real = executable("xdotool");
-  const bun = executable("bun");
+  const bunProbe = spawnSync("bun", ["-e", "process.stdout.write(process.execPath)"], {
+    encoding: "utf8",
+    timeout: 5_000,
+    killSignal: "SIGKILL",
+  });
+  const bun =
+    bunProbe.error === undefined && bunProbe.status === 0 && bunProbe.signal === null
+      ? bunProbe.stdout.trim()
+      : "";
+  if (bun === "") {
+    const detail = bunProbe.error
+      ? String(bunProbe.error)
+      : `status=${String(bunProbe.status)} signal=${String(bunProbe.signal)} stderr=${bunProbe.stderr.trim()}`;
+    throw new Error(`Failed to resolve bun executable: ${detail}`);
+  }
   const env = { ...process.env, PICKFORGE_HOME: path.join(root, "pf") };
   const session = await createDesktopSession({ projectDir: root, registryEnv: env, env, vnc: false });
   try {
