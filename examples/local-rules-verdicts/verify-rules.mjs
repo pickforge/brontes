@@ -460,6 +460,70 @@ function stripClosedInlineComments(paragraphText) {
   return out;
 }
 
+const INLINE_HTML_TAG_RE =
+  /<(?:[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>|\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|\?[\s\S]*?\?>|![A-Za-z][\s\S]*?>|!\[CDATA\[[\s\S]*?\]\]>)/y;
+
+function skipInlineWs(text, from) {
+  let i = from;
+  while (i < text.length && (text[i] === " " || text[i] === "\t" || text[i] === "\n")) i += 1;
+  return i;
+}
+
+function consumeInlineLinkTail(text, openParen) {
+  let pos = skipInlineWs(text, openParen + 1);
+  if (text[pos] === ")") return pos + 1;
+  const destEnd =
+    text[pos] === "<" ? parsePointyLinkDest(text, pos) : parseBareLinkDest(text, pos);
+  if (destEnd < 0) return -1;
+  pos = skipInlineWs(text, destEnd);
+  if (text[pos] === ")") return pos + 1;
+  if (pos === destEnd) return -1;
+  const titleEnd = parseLinkTitle(text, pos);
+  if (titleEnd < 0) return -1;
+  pos = skipInlineWs(text, titleEnd);
+  return text[pos] === ")" ? pos + 1 : -1;
+}
+
+function consumeInlineNonVersionSpan(text, i) {
+  const ch = text[i];
+  if (ch === "`") {
+    const run = countBackticks(text, i);
+    const close = findClosingBackticks(text, i + run, run);
+    return close >= 0 ? { next: close, replacement: " " } : { next: i + run, replacement: text.slice(i, i + run) };
+  }
+  if (ch === "]" && text[i + 1] === "(") {
+    const end = consumeInlineLinkTail(text, i + 1);
+    if (end >= 0) return { next: end, replacement: "] " };
+  }
+  if (ch === "<") {
+    INLINE_HTML_TAG_RE.lastIndex = i;
+    const m = INLINE_HTML_TAG_RE.exec(text);
+    if (m) return { next: INLINE_HTML_TAG_RE.lastIndex, replacement: " " };
+  }
+  return null;
+}
+
+function stripInlineSpansForVersionScan(paragraphText) {
+  let out = "";
+  let i = 0;
+  while (i < paragraphText.length) {
+    if (paragraphText[i] === "\\" && isAsciiPunct(paragraphText[i + 1])) {
+      out += paragraphText.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    const span = consumeInlineNonVersionSpan(paragraphText, i);
+    if (span !== null) {
+      out += span.replacement;
+      i = span.next;
+      continue;
+    }
+    out += paragraphText[i];
+    i += 1;
+  }
+  return out;
+}
+
 function pushBodyLine(state, text) {
   const current = state.sections.at(-1);
   if (current) current.bodyLines.push(text);
@@ -477,7 +541,8 @@ function flushParagraph(state) {
   if (withoutLinkDefs.length === 0) return;
   const visiblePara = stripClosedInlineComments(withoutLinkDefs);
   if (state.sections.length === 0) {
-    for (const paraLine of visiblePara.split("\n")) {
+    const scannable = stripInlineSpansForVersionScan(visiblePara);
+    for (const paraLine of scannable.split("\n")) {
       const versionMatch = /^[ ]{0,3}Version:[ \t]*(.+?)[ \t]*$/.exec(paraLine);
       if (versionMatch) state.versions.push(versionMatch[1].trim());
     }
