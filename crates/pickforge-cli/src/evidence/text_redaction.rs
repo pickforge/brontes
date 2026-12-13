@@ -1605,7 +1605,14 @@ fn push_string(
             } else {
                 kind
             };
-            stored.push_str(&redact_json_string(token, broken && inherited));
+            // Inside a secret value, a credential-shaped key can be the credential itself,
+            // such as a token that maps to a user name.
+            let opaque = inherited
+                && token
+                    .strip_prefix('"')
+                    .and_then(|t| t.strip_suffix('"'))
+                    .is_some_and(opaque_key);
+            stored.push_str(&redact_json_string(token, (broken && inherited) || opaque));
         }
         None => {
             mark_value_started(frames);
@@ -1635,6 +1642,16 @@ fn key_slot(
         _ if inherited => None,
         _ => Some(Some((key, audit_map))),
     }
+}
+
+/// 16 or more token characters with a digit, as in `{"api_tokens":{"125f…":"alice"}}`.
+/// packages/core uses the same rule (#389).
+fn opaque_key(name: &str) -> bool {
+    name.len() >= 16
+        && name.bytes().any(|b| b.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._~+/=-".contains(&b))
 }
 
 fn colon_follows(json: &str, end: usize, frames: &[Frame], broken: bool, inherited: bool) -> bool {
@@ -1855,8 +1872,9 @@ pub(super) fn secret_key(key: &str) -> bool {
     KEY.get_or_init(|| {
         // After token, a separator, capital, digit or the end must follow, so max_tokens,
         // tokenizer, and metrics like "Token count" stay readable across all redaction paths.
+        // Qualified plurals such as api_tokens are secret, unlike prompt_tokens.
         Regex::new(
-            r"(?i)api[_-]?key|secret|password|passwd|authorization|cookie|token(?:[_.-]|(?-i:[A-Z])|[0-9]|$)",
+            r"(?i)api[_-]?key|secret|password|passwd|authorization|cookie|(?:api|access|auth|refresh|bearer|session)[_.-]?tokens|token(?:[_.-]|(?-i:[A-Z])|[0-9]|$)",
         )
         .unwrap()
     })
@@ -2024,6 +2042,26 @@ mod tests {
 
     fn parse_json(text: &str) -> Value {
         serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
+    }
+
+    /// `packages/core` checks the same file against `redactSecrets` (#389).
+    #[test]
+    fn shared_redaction_corpus_matches() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test/fixtures/redaction-corpus.json"
+        );
+        let corpus = parse_json(&std::fs::read_to_string(path).unwrap());
+        let mut failures = Vec::new();
+        for case in corpus["cases"].as_array().unwrap() {
+            let input = case["input"].as_str().unwrap();
+            let expected = case["expected"].as_str().unwrap();
+            let actual = redact_text_artifact(input, ArtifactOrigin::DevtoolsConsole);
+            if actual != expected {
+                failures.push(format!("{}: {actual:?}", case["name"]));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

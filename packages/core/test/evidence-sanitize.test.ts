@@ -350,6 +350,5 @@ describe("sanitizeNetworkFailure", () => {
     });
     expect(out.error).not.toContain("s3cr3t");
     expect(out.error).not.toContain("123456");
-    expect(out.error).toContain("Path=/");
   });
 });

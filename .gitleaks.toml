@@ -34,4 +34,6 @@ regexes = [
   '''^dGhlIHNhbXBsZSBub25jZQ==$''',
   # key name marker that key dispatch errors must not echo (desktop-linux pointer tests)
   '''^pf409-private-key-marker$''',
+  # placeholder env token in the shared redaction corpus (test/fixtures/redaction-corpus.json)
+  '''^abc123def456$''',
 ]
