@@ -1100,11 +1100,22 @@ process.exit(0);
     const tapSessionId = writeAndroidSessionRecord(tapDirs.home, tapDirs.projectDir);
     const pngPortrait = path.join(tapDirs.root, "portrait.png");
     const pngLandscape = path.join(tapDirs.root, "landscape.png");
+    const pngLarge = path.join(tapDirs.root, "large.png");
     fs.writeFileSync(pngPortrait, encodePng({ width: 100, height: 200, pixels: Buffer.alloc(100 * 200 * 4, 255) }));
     fs.writeFileSync(pngLandscape, encodePng({ width: 200, height: 100, pixels: Buffer.alloc(200 * 100 * 4, 255) }));
+    const noisyPixels = Buffer.alloc(200 * 100 * 4);
+    let seed = 0x12345678;
+    for (let i = 0; i < noisyPixels.length; i += 1) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      noisyPixels[i] = (seed >>> 24) & 0xff;
+    }
+    const pngLargeBytes = encodePng({ width: 200, height: 100, pixels: noisyPixels });
+    expect(pngLargeBytes.length).toBeGreaterThan(10 * 1024);
+    fs.writeFileSync(pngLarge, pngLargeBytes);
 
     const modeFile = path.join(tapDirs.root, "display-mode");
     const countFile = path.join(tapDirs.root, "probe-count");
+    const capturedMarker = path.join(tapDirs.root, "slow-captured");
     fs.writeFileSync(modeFile, "landscape-override");
     fs.writeFileSync(countFile, "0");
 
@@ -1118,7 +1129,10 @@ process.exit(0);
         '  *"dumpsys window displays"*)',
         `    N="$(cat '${countFile}')"`,
         `    N=$((N + 1)); printf '%s' "$N" > '${countFile}'`,
-        '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then',
+        '    if [ "$MODE" = "slow-capture" ]; then',
+        `      if [ -f '${capturedMarker}' ]; then sleep 2; fi`,
+        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=200x100' '  DisplayRotation' '    mRotation=1' '    mCurrentRotation=ROTATION_90'",
+        '    elif [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then',
         "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=200x100' '  DisplayRotation' '    mRotation=1' '    mCurrentRotation=ROTATION_90'",
         '    elif [ "$MODE" = "flip-180" ]; then',
         '      if [ "$N" -le 2 ]; then ROT=ROTATION_0; else ROT=ROTATION_180; fi',
@@ -1130,7 +1144,7 @@ process.exit(0);
         '    fi ;;',
         '  *"dumpsys display"*)',
         `    N="$(cat '${countFile}')"`,
-        '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then',
+        '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ] || [ "$MODE" = "slow-capture" ]; then',
         "      printf '%s\\n' '  Display Devices: size=1' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:0\", 1080 x 2400, type INTERNAL}' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' '    mBaseDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId \"local:0\"}' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 200 x 100, rotation 1, type INTERNAL, uniqueId \"local:0\"}'",
         '    elif [ "$MODE" = "flip-180" ]; then',
         '      if [ "$N" -le 2 ]; then ROTI=0; else ROTI=2; fi',
@@ -1141,7 +1155,7 @@ process.exit(0);
         '      exit 1',
         '    fi ;;',
         '  *"wm size"*)',
-        '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then',
+        '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ] || [ "$MODE" = "slow-capture" ]; then',
         "      printf '%s\\n' 'Physical size: 1080x2400' 'Override size: 100x200'",
         '    else',
         "      echo 'Physical size: 100x200'",
@@ -1150,7 +1164,7 @@ process.exit(0);
         '    if [ "$MODE" = "tap-fail" ]; then echo "tap rejected" >&2; exit 1; fi ;;',
         '  *"screencap -p"*)',
         '    if [ "$MODE" = "capture-fail" ]; then exit 1; fi',
-        '    if [ "$MODE" = "slow-capture" ]; then sleep 0.6; exit 1; fi',
+        `    if [ "$MODE" = "slow-capture" ]; then touch '${capturedMarker}'; cat '${pngLarge}'; exit 0; fi`,
         `    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then cat '${pngLandscape}'; else cat '${pngPortrait}'; fi ;;`,
         'esac',
         "exit 0",
@@ -1359,16 +1373,24 @@ process.exit(0);
       fs.ftruncateSync(cancelFd, EVIDENCE_MAX_BYTES - 8 * 1024);
       fs.closeSync(cancelFd);
       const tapsBeforeCancel = adbLogLines(tapAdbLog).filter((l) => l.includes("input tap")).length;
+      fs.rmSync(capturedMarker, { force: true });
       fs.writeFileSync(modeFile, "slow-capture");
+      const cancelController = new AbortController();
       const cancelTapPromise = tapLab.client.callTool(
         {
           name: "android_tap",
           arguments: { session: cancelSessionId, x: 73, y: 83 },
         },
-        { timeout: 250 },
+        { signal: cancelController.signal },
       );
-      await new Promise((resolve) => setTimeout(resolve, 120));
-      // Overlapping action appends to the same run while the slow capture is in flight.
+      cancelTapPromise.catch(() => {});
+      // Wait until screencap has emitted the >10 KiB PNG and post-capture probe is paused.
+      for (let i = 0; i < 200 && !fs.existsSync(capturedMarker); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(fs.existsSync(capturedMarker)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      // Overlapping action appends to the same run while the captured PNG is held before tap.
       const backWhileCapturing = parseToolJson(
         await tapLab.client.callTool({
           name: "android_back",
@@ -1376,9 +1398,10 @@ process.exit(0);
         }),
       );
       expect(backWhileCapturing.ok).toBe(true);
+      cancelController.abort();
       await expect(cancelTapPromise).rejects.toThrow();
-      // Wait past the 600ms fake screencap duration to verify no late tap fires or orphan PNG appears.
-      await new Promise((resolve) => setTimeout(resolve, 800));
+      // Wait briefly to verify no late tap fires or orphan PNG appears.
+      await new Promise((resolve) => setTimeout(resolve, 400));
       const tapsAfterCancel = adbLogLines(tapAdbLog).filter((l) => l.includes("input tap")).length;
       expect(tapsAfterCancel).toBe(tapsBeforeCancel);
       const cancelShotsDir = path.join(cancelRun.dir, "screenshots");
