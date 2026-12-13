@@ -167,12 +167,49 @@ function columnAfterPrefix(prefix) {
   return col;
 }
 
+function stripIndentColumnsFrom(text, startCol, colsToConsume) {
+  let col = startCol;
+  let consumed = 0;
+  let i = 0;
+  while (i < text.length && consumed < colsToConsume) {
+    if (text[i] === " ") {
+      col += 1;
+      consumed += 1;
+      i += 1;
+    } else if (text[i] === "\t") {
+      const tabWidth = 4 - (col % 4);
+      if (consumed + tabWidth > colsToConsume) {
+        return " ".repeat(consumed + tabWidth - colsToConsume) + text.slice(i + 1);
+      }
+      col += tabWidth;
+      consumed += tabWidth;
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  return text.slice(i);
+}
+
+function consumeBlockquoteMarker(line) {
+  const m = /^([ ]{0,3})>/.exec(line);
+  if (!m) return null;
+  const afterGt = m[0].length;
+  if (line[afterGt] === " ") return line.slice(afterGt + 1);
+  if (line[afterGt] === "\t") {
+    const colAfterGt = m[1].length + 1;
+    const tabWidth = 4 - (colAfterGt % 4);
+    return " ".repeat(tabWidth - 1) + line.slice(afterGt + 1);
+  }
+  return line.slice(afterGt);
+}
+
 function listItemFirstLineInner(line, listIndent) {
   const m = LIST_MARKER_RE.exec(line);
   if (!m) return "";
   const markerEnd = m[1].length + m[2].length;
   const markerEndCol = columnAfterPrefix(line.slice(0, markerEnd));
-  return stripIndentColumns(line.slice(markerEnd), Math.max(0, listIndent - markerEndCol));
+  return stripIndentColumnsFrom(line.slice(markerEnd), markerEndCol, Math.max(0, listIndent - markerEndCol));
 }
 
 function listMarkerIndent(line) {
@@ -201,20 +238,7 @@ function matchHtmlBlockOpener(line, inParagraph) {
 }
 
 function stripIndentColumns(line, columns) {
-  let col = 0;
-  let i = 0;
-  while (i < line.length && col < columns) {
-    if (line[i] === " ") {
-      col += 1;
-      i += 1;
-    } else if (line[i] === "\t") {
-      col += 4 - (col % 4);
-      i += 1;
-    } else {
-      break;
-    }
-  }
-  return line.slice(i);
+  return stripIndentColumnsFrom(line, 0, columns);
 }
 
 function canListMarkerInterruptParagraph(line) {
@@ -235,12 +259,118 @@ function canInterruptParagraph(line) {
   return matchHtmlBlockOpener(line, true) !== null;
 }
 
-function isInnerParagraphLine(inner, wasInPara, allowSetext) {
-  if (/^[ \t]*$/.test(inner)) return false;
-  if (wasInPara) {
-    if (allowSetext && SETEXT_UNDERLINE_RE.test(inner)) return false;
-    return !canInterruptParagraph(inner);
+const LINK_LABEL_RE = /^[ ]{0,3}\[((?:\\[\s\S]|[^[\]\\]){1,999})\]:/my;
+
+function parseLinkLabel(text, start) {
+  LINK_LABEL_RE.lastIndex = start;
+  const m = LINK_LABEL_RE.exec(text);
+  if (!m || !/\S/.test(m[1])) return -1;
+  return LINK_LABEL_RE.lastIndex;
+}
+
+function skipLinkWs(text, from) {
+  let i = from;
+  let newlines = 0;
+  while (i < text.length) {
+    if (text[i] === " " || text[i] === "\t") {
+      i += 1;
+    } else if (text[i] === "\n" && newlines === 0) {
+      newlines += 1;
+      i += 1;
+    } else {
+      break;
+    }
   }
+  return { pos: i, sawNewline: newlines > 0 };
+}
+
+function parsePointyLinkDest(text, from) {
+  let i = from + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 2;
+    } else if (ch === ">") {
+      return i + 1;
+    } else if (ch === "<" || ch === "\n") {
+      return -1;
+    } else {
+      i += 1;
+    }
+  }
+  return -1;
+}
+
+function parseBareLinkDest(text, from) {
+  let i = from;
+  let parens = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (ch <= " " || ch === "\x7f") break;
+    if (ch === "(") parens += 1;
+    else if (ch === ")") {
+      parens -= 1;
+      if (parens < 0) return -1;
+    }
+    i += 1;
+  }
+  return i > from && parens === 0 ? i : -1;
+}
+
+const LINK_TITLE_RE =
+  /(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\))/y;
+
+function parseLinkTitle(text, from) {
+  LINK_TITLE_RE.lastIndex = from;
+  const m = LINK_TITLE_RE.exec(text);
+  if (!m || /\n[ \t]*\n/.test(m[0])) return -1;
+  return LINK_TITLE_RE.lastIndex;
+}
+
+function consumeEolOnly(text, from) {
+  let i = from;
+  while (i < text.length && (text[i] === " " || text[i] === "\t")) i += 1;
+  if (i === text.length) return i;
+  return text[i] === "\n" ? i + 1 : -1;
+}
+
+function parseOneLinkRefDef(text, start) {
+  const afterColon = parseLinkLabel(text, start);
+  if (afterColon < 0) return -1;
+  const destWs = skipLinkWs(text, afterColon);
+  const destEnd =
+    text[destWs.pos] === "<"
+      ? parsePointyLinkDest(text, destWs.pos)
+      : parseBareLinkDest(text, destWs.pos);
+  if (destEnd < 0) return -1;
+  const afterDestEol = consumeEolOnly(text, destEnd);
+  const titleWs = skipLinkWs(text, destEnd);
+  if (titleWs.pos > destEnd) {
+    const titleEnd = parseLinkTitle(text, titleWs.pos);
+    if (titleEnd >= 0) {
+      const afterTitleEol = consumeEolOnly(text, titleEnd);
+      if (afterTitleEol >= 0) return afterTitleEol;
+    }
+  }
+  return afterDestEol;
+}
+
+function stripLeadingLinkRefDefs(paragraphText) {
+  let pos = 0;
+  while (pos < paragraphText.length) {
+    const next = parseOneLinkRefDef(paragraphText, pos);
+    if (next <= pos) break;
+    pos = next;
+  }
+  return paragraphText.slice(pos);
+}
+
+function isInnerParagraphStart(inner) {
+  if (/^[ \t]*$/.test(inner)) return false;
   if (parseOpeningFence(inner) !== null) return false;
   if (parseAtxHeading(inner) !== null) return false;
   if (THEMATIC_BREAK_RE.test(inner)) return false;
@@ -330,8 +460,9 @@ function matchExistingContainers(line, containers) {
   let matched = 0;
   for (const frame of containers) {
     if (frame.kind === "bq") {
-      if (!/^[ ]{0,3}>/.test(rest)) break;
-      rest = rest.replace(/^[ ]{0,3}>[ ]?/, "");
+      const next = consumeBlockquoteMarker(rest);
+      if (next === null) break;
+      rest = next;
       matched += 1;
     } else if (/^[ \t]*$/.test(rest)) {
       frame.sawBlank = true;
@@ -352,8 +483,9 @@ function openNestedContainers(rest, containers, inPara) {
   let opened = false;
   let para = inPara;
   while (true) {
-    if (/^[ ]{0,3}>/.test(inner)) {
-      inner = inner.replace(/^[ ]{0,3}>[ ]?/, "");
+    const afterBq = consumeBlockquoteMarker(inner);
+    if (afterBq !== null) {
+      inner = afterBq;
       containers.push({ kind: "bq" });
       opened = true;
       para = false;
@@ -373,11 +505,68 @@ function openNestedContainers(rest, containers, inPara) {
 }
 
 function canLazyContinue(state, matched, rest) {
-  if (!state.containerInPara || canInterruptParagraph(rest)) return false;
+  if (state.containerParaLines.length === 0 || canInterruptParagraph(rest)) return false;
   for (let i = matched; i < state.containers.length; i += 1) {
     if (state.containers[i].kind === "list" && state.containers[i].sawBlank) return false;
   }
   return true;
+}
+
+function stepContainerLiteral(rest, matched, state) {
+  if (state.containerFence !== null) {
+    if (matched < state.containerFence.depth) {
+      state.containerFence = null;
+      return false;
+    }
+    if (matched === state.containerFence.depth && isClosingFence(rest, state.containerFence)) {
+      state.containerFence = null;
+    }
+    state.containerParaLines = [];
+    return true;
+  }
+  if (state.containerHtmlBlock !== null) {
+    if (matched < state.containerHtmlBlock.depth) {
+      state.containerHtmlBlock = null;
+      return false;
+    }
+    if (matched === state.containerHtmlBlock.depth && state.containerHtmlBlock.close(rest)) {
+      state.containerHtmlBlock = null;
+    }
+    state.containerParaLines = [];
+    return true;
+  }
+  return false;
+}
+
+function updateContainerLeaf(inner, wasInPara, allowSetext, state) {
+  if (wasInPara) {
+    if (allowSetext && SETEXT_UNDERLINE_RE.test(inner)) {
+      const remaining = stripLeadingLinkRefDefs(state.containerParaLines.join("\n"));
+      if (remaining.trim().length > 0) {
+        state.containerParaLines = [];
+        return;
+      }
+      state.containerParaLines = [];
+    } else if (!canInterruptParagraph(inner)) {
+      state.containerParaLines.push(inner);
+      return;
+    } else {
+      state.containerParaLines = [];
+    }
+  }
+  const fence = parseOpeningFence(inner);
+  if (fence !== null) {
+    state.containerFence = { ...fence, depth: state.containers.length };
+    state.containerParaLines = [];
+    return;
+  }
+  const html = matchHtmlBlockOpener(inner, false);
+  if (html !== null) {
+    state.containerHtmlBlock = html.closesOnSameLine ? null : { ...html, depth: state.containers.length };
+    state.containerParaLines = [];
+    return;
+  }
+  state.containerParaLines = isInnerParagraphStart(inner) ? [inner] : [];
 }
 
 function stepContainerLine(line, state) {
@@ -385,17 +574,25 @@ function stepContainerLine(line, state) {
   const { matched, rest } = matchExistingContainers(line, state.containers);
   const allMatched = matched === state.containers.length;
   if (!allMatched && canLazyContinue(state, matched, rest)) {
+    state.containerParaLines.push(rest);
     pushBodyLine(state, line);
     return true;
   }
   state.containers.length = matched;
   if (matched === 0) {
-    state.containerInPara = false;
+    state.containerParaLines = [];
+    state.containerFence = null;
+    state.containerHtmlBlock = null;
     return false;
   }
-  const { inner, opened } = openNestedContainers(rest, state.containers, allMatched && state.containerInPara);
-  const wasInPara = allMatched && !opened && state.containerInPara;
-  state.containerInPara = isInnerParagraphLine(inner, wasInPara, allMatched && !opened);
+  if (stepContainerLiteral(rest, matched, state)) {
+    pushBodyLine(state, line);
+    return true;
+  }
+  const wasInPara = allMatched && state.containerParaLines.length > 0;
+  const { inner, opened } = openNestedContainers(rest, state.containers, wasInPara);
+  if (opened) state.containerParaLines = [];
+  updateContainerLeaf(inner, wasInPara && !opened, allMatched && !opened, state);
   pushBodyLine(state, line);
   return true;
 }
@@ -447,18 +644,21 @@ function stepLiteralBlock(line, state) {
 
 function tryConsumeSetext(line, state) {
   if (state.paraLines.length === 0) return false;
+  if (!SETEXT_UNDERLINE_RE.test(line)) return false;
+  const remaining = stripLeadingLinkRefDefs(state.paraLines.join("\n"));
+  if (remaining.trim().length === 0) {
+    state.paraLines = [];
+    return false;
+  }
   if (/^[ ]{0,3}-+[ \t]*$/.test(line)) {
-    const text = normalizeClause(stripClosedInlineComments(state.paraLines.join("\n")));
+    const text = normalizeClause(stripClosedInlineComments(remaining));
     state.paraLines = [];
     if (text.length > 0) state.sections.push({ headingText: text, bodyLines: [] });
     return true;
   }
-  if (/^[ ]{0,3}=+[ \t]*$/.test(line)) {
-    flushParagraph(state);
-    pushBodyLine(state, line);
-    return true;
-  }
-  return false;
+  flushParagraph(state);
+  pushBodyLine(state, line);
+  return true;
 }
 
 function startContainerOrInterrupt(line, state) {
@@ -471,7 +671,7 @@ function startContainerOrInterrupt(line, state) {
   const { inner, opened } = openNestedContainers(line, state.containers, inPara);
   if (opened) {
     flushParagraph(state);
-    state.containerInPara = isInnerParagraphLine(inner, false, false);
+    updateContainerLeaf(inner, false, false, state);
     pushBodyLine(state, line);
     return true;
   }
@@ -508,7 +708,9 @@ function scanMarkdownDocument(normalizedContent) {
     fence: null,
     htmlBlock: null,
     containers: [],
-    containerInPara: false,
+    containerParaLines: [],
+    containerFence: null,
+    containerHtmlBlock: null,
     paraLines: [],
   };
   for (const line of normalizedContent.split("\n")) {
