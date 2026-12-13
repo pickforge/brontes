@@ -5,15 +5,28 @@ const REPLACEMENT = "[REDACTED]";
 const OTP_KEYWORD = "(?<![a-z])[th]?otp(?![a-z])";
 
 const KEY_PATTERN = new RegExp(
-  `(token|secret|password|passwd|api[_-]?key|authorization|bearer|credential|cookie|csrf|xsrf|${OTP_KEYWORD})`,
+  `(secret|password|passwd|api[_-]?key|authorization|bearer|credential|cookie|csrf|xsrf|${OTP_KEYWORD})`,
   "i",
 );
+
+// After `token`, only a separator, a capital, a digit or the end may follow,
+// so `tokenizer`, `max_tokens` and "Token count" stay readable. The Rust
+// `secret_key` uses the same rule (#389). No `i` flag: `[A-Z]` must stay
+// case-sensitive.
+const TOKEN_KEY_RE = /[Tt][Oo][Kk][Ee][Nn](?:[-_.0-9A-Z]|$)/;
 
 // Bare `session`/`sessionId`-style keys are credentials, but session-adjacent
 // metadata (`sessionCount`, `sessionStatus`, `SESSION_MANAGER`) is not: the
 // key must end right after `session`, or continue only into an `id` suffix
 // (`sessionId`, `session_id`, `jsessionid`, `PHPSESSID`).
 const SESSION_KEYWORD = "sess(?:ion)?[-_]?id(?![a-z0-9])|session(?![a-z0-9_-])";
+const SESSION_KEY_RE = new RegExp(SESSION_KEYWORD, "i");
+
+// JSON_FIELD_RE and ASSIGNMENT_RE match any key that contains `token`; this
+// check drops the ones that only contain it as part of a longer word.
+function isSecretName(name: string): boolean {
+  return isSecretKey(name) || SESSION_KEY_RE.test(name);
+}
 
 const JSON_FIELD_RE = new RegExp(
   `("[^"\\r\\n]*(?:token|secret|password|passwd|api[_-]?key|authorization|bearer|credential|cookie|csrf|xsrf|${OTP_KEYWORD}|${SESSION_KEYWORD})[^"\\r\\n]*"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`,
@@ -31,21 +44,18 @@ const ASSIGNMENT_RE = new RegExp(
   "gi",
 );
 
-const BEARER_VALUE_RE = /(\bBearer\s+)(?:<[^<>\r\n]*>|[^\s\r\n"'<>]+)/gi;
+// A bearer value must look like a credential: it has a digit, a `=`, or a
+// symbol between word characters, or it is 20 letters or longer. So "the
+// bearer of this card" keeps its words. The Rust redactor uses the same rule.
+const BEARER_VALUE_RE =
+  /(\bBearer\s+)(?:<[^<>\r\n]*>|[A-Za-z]*(?:[0-9=]|[-._~+/][A-Za-z0-9])[^\s"'<>]*|[A-Za-z]{20,})/gi;
 
-// `Cookie:` / `Set-Cookie:` header lines. The prefix is matched here; the
-// remainder is walked by redactCookiePairs, which understands balanced
-// quoted values, apostrophes inside unquoted values, and XML/JSON embedding
-// boundaries — cases a single value regex cannot separate.
-const COOKIE_PREFIX_RE = /\b(?:set-)?cookie[ \t]*:[ \t]*/gi;
-const COOKIE_ATTRIBUTES = new Set([
-  "path",
-  "domain",
-  "expires",
-  "max-age",
-  "samesite",
-  "priority",
-]);
+// `Cookie:` / `Set-Cookie:` lines lose their whole value, up to a quote or
+// angle bracket that ends an embedding JSON string or XML attribute. A quoted
+// pair value (`sid="abc"`) is part of the cookie, and an unterminated one runs
+// to the end of the line. Same rule as Rust (#389).
+const COOKIE_RE =
+  /(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:="[^"\r\n]*"?|='[^'\r\n]*'?|[^\r\n"'<>\\])+)/gi;
 
 // `Authorization:` header lines redact the full remainder so every scheme
 // (Bearer, Basic, Digest, ...) fails closed. Balanced quoted parameters
@@ -77,251 +87,17 @@ const QUERY_VALUE_RE = new RegExp(
 const CDP_WEBSOCKET_RE =
   /((?:\bwss?:\/\/[^\s"'<>]*)?\/devtools\/(?:browser|page)\/)[A-Za-z0-9-]+/gi;
 
-const LITERAL_RES: RegExp[] = [
-  /ghp_[A-Za-z0-9]{36}/g,
-  /\bsk-[A-Za-z0-9_-]{20,}\b/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-];
-
-/**
- * Find the closing `token` for a quoted cookie value on the current line.
- * Legal cookie values cannot contain quotes, so the first occurrence
- * decides: it is the close only when a plausible boundary follows — `;`,
- * whitespace, comma, end of line/text, or a quote (the embedding XML/JSON
- * document's own closing delimiter). A first quote followed by other text
- * belongs to the embedding document, and the "quoted" opener was really that
- * document's closing delimiter. Newlines end the search.
- */
-function findQuotedValueClose(
-  text: string,
-  token: string,
-  from: number,
-): number {
-  for (let j = from; j < text.length; j++) {
-    const ch = text[j];
-    if (ch === "\n" || ch === "\r") return -1;
-    if (text.startsWith(token, j)) {
-      const after = text[j + token.length];
-      return after === undefined ||
-        after === ";" ||
-        after === "," ||
-        after === " " ||
-        after === "\t" ||
-        after === "\r" ||
-        after === "\n" ||
-        after === '"' ||
-        after === "'"
-        ? j
-        : -1;
-    }
-  }
-  return -1;
-}
-
-/**
- * Whether `token` occurs anywhere later on the current line, regardless of
- * what follows it. Used only after `findQuotedValueClose` has failed: a
- * later occurrence — even one that itself fails the boundary check — means
- * the opening quote is plausibly the embedding document's own delimiter, so
- * shape is preserved. No later occurrence at all means the value is a truly
- * unterminated quote with no candidate close anywhere on the line: it can
- * only be opaque credential material, so it must be redacted outright rather
- * than left as an unmatched raw tail.
- */
-function hasLaterQuoteToken(text: string, token: string, from: number): boolean {
-  for (let j = from; j < text.length; j++) {
-    const ch = text[j];
-    if (ch === "\n" || ch === "\r") return false;
-    if (text.startsWith(token, j)) return true;
-  }
-  return false;
-}
-
-function isEmbeddingBoundary(text: string, index: number): boolean {
-  const ch = text[index];
-  return ch === undefined || /[\s,}\]>/]/.test(ch);
-}
-
-function cookieQuoteTokenAt(text: string, i: number): string | undefined {
-  if (text[i] === '"' || text[i] === "'") {
-    return text[i];
-  }
-  if (text[i] === "\\" && (text[i + 1] === '"' || text[i + 1] === "'")) {
-    return text.slice(i, i + 2);
-  }
-  return undefined;
-}
-
-function redactUnterminatedQuotedCookie(
-  text: string,
-  name: string,
-  valueStart: number,
-  quoteToken: string,
-  isAttribute: boolean,
-): { replacement: string; end: number } {
-  const afterQuote = valueStart + quoteToken.length;
-  if (
-    isEmbeddingBoundary(text, afterQuote) &&
-    hasLaterQuoteToken(text, quoteToken, afterQuote)
-  ) {
-    // Unbalanced empty value followed by an embedding boundary: the
-    // opening quote plausibly belongs to the embedding document.
-    // Redact the value and stop before the quote.
-    return {
-      replacement: `${name}=${isAttribute ? "" : REPLACEMENT}`,
-      end: valueStart,
-    };
-  }
-  // No candidate close exists anywhere on the line: this is a truly
-  // unterminated quoted value, not an embedding boundary. Fail closed
-  // and redact through the end of the line/text so no opaque
-  // credential tail can survive.
-  let end = afterQuote;
-  while (end < text.length && text[end] !== "\r" && text[end] !== "\n") end++;
-  return {
-    replacement: `${name}=${isAttribute ? text.slice(valueStart, end) : REPLACEMENT}`,
-    end,
-  };
-}
-
-function redactQuotedCookieValue(
-  text: string,
-  name: string,
-  valueStart: number,
-  quoteToken: string,
-  isAttribute: boolean,
-): { piece: string; next: number } | { replacement: string; end: number } {
-  const close = findQuotedValueClose(text, quoteToken, valueStart + quoteToken.length);
-  if (close === -1) {
-    return redactUnterminatedQuotedCookie(
-      text,
-      name,
-      valueStart,
-      quoteToken,
-      isAttribute,
-    );
-  }
-  const closeEnd = close + quoteToken.length;
-  const value = text.slice(valueStart, closeEnd);
-  return {
-    piece: isAttribute
-      ? `${name}=${value}`
-      : `${name}=${quoteToken}${REPLACEMENT}${quoteToken}`,
-    next: closeEnd,
-  };
-}
-
-function readUnquotedCookieValue(
-  text: string,
-  valueStart: number,
-): { value: string; next: number } {
-  let i = valueStart;
-  while (i < text.length) {
-    const ch = text[i]!;
-    if (ch === ";" || ch === '"' || ch === "\r" || ch === "\n") break;
-    // An apostrophe stays in the value only when more value text follows
-    // (o'brien); otherwise it closes the embedding document.
-    if (ch === "'" && !/[A-Za-z0-9]/.test(text[i + 1] ?? "")) break;
-    i++;
-  }
-  return { value: text.slice(valueStart, i), next: i };
-}
-
-function consumeCookiePairSeparator(
-  text: string,
-  i: number,
-): { piece: string; next: number } | undefined {
-  let ws = i;
-  while (ws < text.length && (text[ws] === " " || text[ws] === "\t")) ws++;
-  if (text[ws] === ";") {
-    return { piece: text.slice(i, ws) + ";", next: ws + 1 };
-  }
-  return undefined;
-}
-
-function readCookiePairName(
-  text: string,
-  start: number,
-): { name: string; next: number } {
-  let i = start;
-  while (i < text.length && !'=;"\'\r\n'.includes(text[i]!)) i++;
-  return { name: text.slice(start, i), next: i };
-}
-
-/**
- * Walk the remainder of a Cookie/Set-Cookie header from `start`, redacting
- * each pair's value while preserving structure. Handles balanced quoted
- * values (`sid="abc; def"`, including `\"`-escaped quotes inside JSON
- * strings), apostrophes inside legal unquoted values (`name=o'brien`), and
- * XML/JSON embedding: a quote that does not open a value ends the header so
- * the surrounding document's delimiters survive.
- */
-function redactCookiePairs(
-  text: string,
-  start: number,
-): { replacement: string; end: number } {
-  let out = "";
-  let i = start;
-  while (i < text.length) {
-    const named = readCookiePairName(text, i);
-    const name = named.name;
-    i = named.next;
-    if (i >= text.length || text[i] !== "=") {
-      if (text[i] === ";") {
-        // Valueless flag such as HttpOnly / Secure.
-        out += `${name};`;
-        i++;
-        continue;
-      }
-      // Newline, or a quote closing the embedding document. No `=`, so
-      // nothing secret; keep the flag text and stop before the terminator.
-      out += name;
-      return { replacement: out, end: i };
-    }
-    i++; // consume '='
-    const isAttribute = COOKIE_ATTRIBUTES.has(name.trim().toLowerCase());
-    const quoteToken = cookieQuoteTokenAt(text, i);
-    if (quoteToken !== undefined) {
-      const quoted = redactQuotedCookieValue(text, name, i, quoteToken, isAttribute);
-      if ("end" in quoted) {
-        out += quoted.replacement;
-        return { replacement: out, end: quoted.end };
-      }
-      out += quoted.piece;
-      i = quoted.next;
-    } else {
-      const unquoted = readUnquotedCookieValue(text, i);
-      out += isAttribute
-        ? `${name}=${unquoted.value}`
-        : `${name}=${REPLACEMENT}`;
-      i = unquoted.next;
-    }
-    const separator = consumeCookiePairSeparator(text, i);
-    if (separator === undefined) {
-      return { replacement: out, end: i };
-    }
-    out += separator.piece;
-    i = separator.next;
-  }
-  return { replacement: out, end: i };
-}
+// Same list as the Rust redactor (#389). GitHub tokens match even when glued
+// to earlier text, as a cut UI label can be.
+const LITERAL_RE =
+  /gh[pousr]_[A-Za-z0-9]{8,}|\b(?:sk-[A-Za-z0-9_-]{8,}|AKIA[A-Z0-9]{16}|xox[abposr]-[A-Za-z0-9-]{10,})\b/g;
 
 function redactCookieHeaders(text: string): string {
-  COOKIE_PREFIX_RE.lastIndex = 0;
-  let out = "";
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  while ((match = COOKIE_PREFIX_RE.exec(text)) !== null) {
-    out += text.slice(cursor, match.index) + match[0];
-    const { replacement, end } = redactCookiePairs(
-      text,
-      match.index + match[0].length,
-    );
-    out += replacement;
-    cursor = end;
-    COOKIE_PREFIX_RE.lastIndex = end;
-  }
-  return out + text.slice(cursor);
+  // A value that starts with a quote is a whole quoted value: keep its quotes.
+  return text.replace(COOKIE_RE, (_match, prefix: string, value: string) => {
+    const quote = value.startsWith('\\"') ? '\\"' : /^["']/.test(value) ? value[0]! : "";
+    return `${prefix}${quote}${REPLACEMENT}${quote}`;
+  });
 }
 
 export interface RedactSecretsOptions {
@@ -425,7 +201,11 @@ export function redactSecrets(
   let result = redactCookieHeaders(text);
   // JSON fields first so `"authorization": "..."` keeps its quoting; the
   // header rule then only sees unquoted `Authorization:` lines.
-  result = result.replace(JSON_FIELD_RE, `$1"${REPLACEMENT}"`);
+  result = result.replace(JSON_FIELD_RE, (match, prefix: string) =>
+    isSecretName(prefix.slice(1, prefix.lastIndexOf('"')))
+      ? `${prefix}"${REPLACEMENT}"`
+      : match,
+  );
   result = result.replace(AUTHORIZATION_HEADER_RE, `$1${REPLACEMENT}`);
   const preservedOffsets =
     options.preserveXmlPasswordFlags === true
@@ -434,6 +214,7 @@ export function redactSecrets(
   result = result.replace(
     ASSIGNMENT_RE,
     (match, prefix: string, value: string, offset: number) => {
+      if (!isSecretName(prefix.replace(/\s*[=:]\s*$/, ""))) return match;
       const quote = value[0];
       if (quote === '"' || quote === "'") {
         if (preservedOffsets?.has(offset) === true) {
@@ -448,14 +229,11 @@ export function redactSecrets(
   result = result.replace(JWT_RE, REPLACEMENT);
   result = result.replace(QUERY_VALUE_RE, `$1${REPLACEMENT}`);
   result = result.replace(CDP_WEBSOCKET_RE, `$1${REPLACEMENT}`);
-  for (const re of LITERAL_RES) {
-    result = result.replace(re, REPLACEMENT);
-  }
-  return result;
+  return result.replace(LITERAL_RE, REPLACEMENT);
 }
 
 export function isSecretKey(key: string): boolean {
-  return KEY_PATTERN.test(key);
+  return KEY_PATTERN.test(key) || TOKEN_KEY_RE.test(key);
 }
 
 export function redactEnv(

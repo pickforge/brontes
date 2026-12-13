@@ -2026,6 +2026,26 @@ mod tests {
         serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
     }
 
+    /// `packages/core` checks the same file against `redactSecrets` (#389).
+    #[test]
+    fn shared_redaction_corpus_matches() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test/fixtures/redaction-corpus.json"
+        );
+        let corpus = parse_json(&std::fs::read_to_string(path).unwrap());
+        let mut failures = Vec::new();
+        for case in corpus["cases"].as_array().unwrap() {
+            let input = case["input"].as_str().unwrap();
+            let expected = case["expected"].as_str().unwrap();
+            let actual = redact_text_artifact(input, ArtifactOrigin::DevtoolsConsole);
+            if actual != expected {
+                failures.push(format!("{}: {actual:?}", case["name"]));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
     #[test]
     fn structured_text_stays_parseable_and_unchanged_text_stays_byte_for_byte() {
         let json = "{\"log\":\"token=\",\"n\":1}";

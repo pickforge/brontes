@@ -974,15 +974,22 @@ pub(super) fn redact_secrets(value: &str) -> String {
         // Digest's `name="value"` parameters.
         Regex::new(r#"(?i)(\bauthorization\b[ \t]*[:=][ \t]*)(?:\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:[a-z][a-z0-9-]*[ \t]+)?(?:[\w-]+[ \t]*=[ \t]*(?:"(?:[^"\\\r\n]|\\.)*"|(?:[^\s,;"'<>\\]|\\[^"\s])*)(?:[ \t]*,[ \t]*[\w-]+[ \t]*=[ \t]*(?:"(?:[^"\\\r\n]|\\.)*"|(?:[^\s,;"'<>\\]|\\[^"\s])*))*|(?:[^\s,;"'<>\\]|\\[^"\s])+))"#).unwrap(),
         // An unquoted cookie stops at quotes and angle brackets, so the rest of a
-        // one-line XML tree or a JSON string survives.
-        Regex::new(r#"(?i)(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)(?:\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\r\n"'<>\\]+)"#).unwrap(),
+        // one-line XML tree or a JSON string survives. A quoted pair value such as
+        // sid="abc" belongs to the cookie, and an unterminated one runs to the line end.
+        Regex::new(r#"(?i)(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)(?:\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:="[^"\r\n]*"?|='[^'\r\n]*'?|[^\r\n"'<>\\])+)"#).unwrap(),
         // Prefixed keys such as access_token and suffixed keys such as SECRET_KEY or
         // passwordhash count too. After token, a suffix starts with a separator, a capital
-        // or a digit, so max_tokens and tokenizer stay readable.
-        Regex::new(r#"(?i)(\b[\w.-]*(?:api[_-]?key|(?:secret|password|passwd)[\w.-]*|token(?:[_.-][\w.-]*|(?-i:[A-Z])[\w.-]*|[0-9][\w.-]*)?)[ \t]*[=:][ \t]*)(?:\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:[^\s,;"'<>\\]|\\[^"\s])+)"#).unwrap(),
-        Regex::new(r#"(?i)(\bbearer[ \t]+)(?:[^\s,;"'<>\\]|\\[^"\s])+"#).unwrap(),
+        // or a digit, so max_tokens and tokenizer stay readable. An unquoted value stops
+        // at `&`, so the next URL query parameter survives.
+        Regex::new(r#"(?i)(\b[\w.-]*(?:api[_-]?key|(?:secret|password|passwd)[\w.-]*|token(?:[_.-][\w.-]*|(?-i:[A-Z])[\w.-]*|[0-9][\w.-]*)?)[ \t]*[=:][ \t]*)(?:\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:[^\s,;&"'<>\\]|\\[^"\s])+)"#).unwrap(),
+        // A bearer value must look like a credential: it has a digit, a `=`, or a symbol
+        // between word characters, or it is 20 letters or longer. So "the bearer of this
+        // card" keeps its words. packages/core uses the same rule (#389).
+        Regex::new(r#"(?i)(\bbearer[ \t]+)(?:[a-z]*(?:[0-9=]|[-._~+/][a-z0-9])(?:[^\s,;"'<>\\]|\\[^"\s])*|[a-z]{20,})"#).unwrap(),
         Regex::new(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b").unwrap(),
-        Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{8,}|AKIA[A-Z0-9]{16})\b").unwrap(),
+        Regex::new(r"gh[pousr]_[A-Za-z0-9]{8,}|\b(?:sk-[A-Za-z0-9_-]{8,}|AKIA[A-Z0-9]{16}|xox[abposr]-[A-Za-z0-9-]{10,})\b").unwrap(),
+        // URL query values, same names as packages/core QUERY_VALUE_RE (#389).
+        Regex::new(r#"(?i)([?&](?:[\w.-]*(?:token|secret|password|passwd|api[_-]?key|bearer|credential|sess|csrf|xsrf|jwt)[\w.-]*|auth|oauth|authorization|code|sid|key)=)[^&#\s"'<>\\]*"#).unwrap(),
     ]);
     let mut output = value.to_owned();
     for (index, pattern) in patterns.iter().enumerate() {
@@ -996,7 +1003,7 @@ pub(super) fn redact_secrets(value: &str) -> String {
                 })
                 .into_owned()
         } else {
-            pattern.replace_all(&output, "[REDACTED]").into_owned()
+            pattern.replace_all(&output, "${1}[REDACTED]").into_owned()
         };
     }
     output

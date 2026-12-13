@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import { redactEnv, redactSecrets } from "../src/redact.js";
 
@@ -105,119 +106,18 @@ describe("redactSecrets", () => {
     ).toBe('export password="[REDACTED]"');
   });
 
-  it("redacts every pair in Cookie headers", () => {
-    expect(redactSecrets("Cookie: sid=abc123; theme=dark; ga=GA1.2.3")).toBe(
-      "Cookie: sid=[REDACTED]; theme=[REDACTED]; ga=[REDACTED]",
-    );
-  });
-
-  it("redacts Set-Cookie values but keeps cookie attributes", () => {
-    expect(
-      redactSecrets(
-        "Set-Cookie: session=s3cr3t; Path=/; SameSite=Lax; HttpOnly; Secure",
-      ),
-    ).toBe(
-      "Set-Cookie: session=[REDACTED]; Path=/; SameSite=Lax; HttpOnly; Secure",
-    );
-    expect(
-      redactSecrets(
-        "Set-Cookie: id=x; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Max-Age=3600",
-      ),
-    ).toBe(
-      "Set-Cookie: id=[REDACTED]; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Max-Age=3600",
-    );
-  });
-
-  it("redacts single-quoted cookie values and apostrophes in unquoted values", () => {
+  it("redacts the whole Cookie value, including quoted and unterminated pair values", () => {
+    const opaque = "ZmFrZWhpZ2hlbnRyb3B5c2VjcmV0dG9rZW4xMjM0NTY3ODkw";
     expect(redactSecrets("Cookie: sid='abc; def'; theme=dark")).toBe(
-      "Cookie: sid='[REDACTED]'; theme=[REDACTED]",
+      "Cookie: [REDACTED]",
     );
-    expect(redactSecrets("Cookie: name=o'brien; sid=secret")).toBe(
-      "Cookie: name=[REDACTED]; sid=[REDACTED]",
+    expect(redactSecrets(`Cookie: sid="${opaque}`)).toBe("Cookie: [REDACTED]");
+    expect(redactSecrets(`Cookie: sid='${opaque}\nAccept: text/html`)).toBe(
+      "Cookie: [REDACTED]\nAccept: text/html",
     );
-  });
-
-  it("preserves XML and JSON embedding boundaries around cookie headers", () => {
-    expect(
-      redactSecrets('<node text="Cookie: sid=abc123; theme=dark" x="1" />'),
-    ).toBe('<node text="Cookie: sid=[REDACTED]; theme=[REDACTED]" x="1" />');
     expect(
       redactSecrets("<node text='Cookie: sid=abc123' next='keep' />"),
-    ).toBe("<node text='Cookie: sid=[REDACTED]' next='keep' />");
-    expect(
-      redactSecrets('{"h":"Set-Cookie: session=s3cr3t; Path=/","next":"keep"}'),
-    ).toBe('{"h":"Set-Cookie: session=[REDACTED]; Path=/","next":"keep"}');
-    // Escaped quotes inside a JSON string value stay balanced, and the
-    // string's own closing quote survives.
-    expect(
-      redactSecrets(String.raw`{"h":"Cookie: sid=\"a;b\"; theme=dark"}`),
-    ).toBe(String.raw`{"h":"Cookie: sid=\"[REDACTED]\"; theme=[REDACTED]"}`);
-    // An unbalanced quote is the embedding document's closing delimiter.
-    expect(redactSecrets('<n a="Cookie: sid=" b="x" />')).toBe(
-      '<n a="Cookie: sid=[REDACTED]" b="x" />',
-    );
-  });
-
-  it("fails closed on truly unterminated quoted cookie values (no opaque tail survives)", () => {
-    const opaque = "ZmFrZWhpZ2hlbnRyb3B5c2VjcmV0dG9rZW4xMjM0NTY3ODkw";
-
-    // Unmatched double quote with no other quote anywhere on the line: the
-    // opening quote cannot be an embedding document's delimiter, so the
-    // opaque tail must be redacted rather than left raw.
-    expect(redactSecrets(`Cookie: sid="${opaque}`)).not.toContain(opaque);
-    expect(redactSecrets(`Cookie: sid="${opaque}`)).toBe(
-      "Cookie: sid=[REDACTED]",
-    );
-    expect(redactSecrets(`Set-Cookie: session="${opaque}`)).toBe(
-      "Set-Cookie: session=[REDACTED]",
-    );
-
-    // Unmatched single quote, same shape.
-    expect(redactSecrets(`Cookie: sid='${opaque}`)).not.toContain(opaque);
-    expect(redactSecrets(`Cookie: sid='${opaque}`)).toBe(
-      "Cookie: sid=[REDACTED]",
-    );
-
-    // Unmatched escaped quote inside a JSON string: the backslash-quote
-    // opens a value with no matching escaped close anywhere on the line.
-    const escapedDouble = String.raw`{"h":"Cookie: sid=\"${opaque}"}`;
-    expect(redactSecrets(escapedDouble)).not.toContain(opaque);
-    expect(redactSecrets(escapedDouble)).toBe(
-      '{"h":"Cookie: sid=[REDACTED]',
-    );
-
-    // A trailing newline after the opaque tail still fails closed for the
-    // header line, and does not touch content on the next line.
-    expect(redactSecrets(`Cookie: sid="${opaque}\nAccept: text/html`)).toBe(
-      "Cookie: sid=[REDACTED]\nAccept: text/html",
-    );
-
-    // A quote followed by trailing junk is malformed, not an embedding
-    // delimiter. Fail closed even when another quote appears later.
-    expect(redactSecrets(`Cookie: sid="${opaque}"EXTRA`)).toBe(
-      "Cookie: sid=[REDACTED]",
-    );
-    expect(redactSecrets(`Cookie: sid='${opaque}'EXTRA`)).toBe(
-      "Cookie: sid=[REDACTED]",
-    );
-    expect(
-      redactSecrets(String.raw`{"h":"Cookie: sid=\"${opaque}\"x"}`),
-    ).toBe('{"h":"Cookie: sid=[REDACTED]');
-
-    // Nearby balanced quoted values remain untouched by this change.
-    expect(redactSecrets('Cookie: sid="abc; def"; theme=dark')).toBe(
-      'Cookie: sid="[REDACTED]"; theme=[REDACTED]',
-    );
-
-    // XML/JSON embedding controls: a genuine embedding closing quote (with
-    // further document content after it) still preserves shape rather than
-    // consuming the rest of the line.
-    expect(redactSecrets('<n a="Cookie: sid=" b="x" />')).toBe(
-      '<n a="Cookie: sid=[REDACTED]" b="x" />',
-    );
-    expect(
-      redactSecrets(String.raw`{"h":"Cookie: sid=\"a;b\"; theme=dark"}`),
-    ).toBe(String.raw`{"h":"Cookie: sid=\"[REDACTED]\"; theme=[REDACTED]"}`);
+    ).toBe("<node text='Cookie: [REDACTED]' next='keep' />");
   });
 
   it("redacts Authorization headers of any scheme", () => {
@@ -347,6 +247,22 @@ describe("redactSecrets", () => {
   it("leaves non-secrets untouched", () => {
     const text = "PATH=/usr/bin\nname=alice\nport: 8080";
     expect(redactSecrets(text)).toBe(text);
+  });
+});
+
+// The Rust evidence redactor checks the same file (#389).
+const corpus = JSON.parse(
+  fs.readFileSync(
+    new URL("../../../test/fixtures/redaction-corpus.json", import.meta.url),
+    "utf8",
+  ),
+) as { cases: { name: string; input: string; expected: string }[] };
+
+describe("shared redaction corpus", () => {
+  it.each(corpus.cases)("$name", ({ input, expected }) => {
+    expect(redactSecrets(input, { preserveXmlPasswordFlags: true })).toBe(
+      expected,
+    );
   });
 });
 
