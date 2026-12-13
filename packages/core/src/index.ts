@@ -410,5 +410,7 @@ export {
   listRustEvidenceRuns,
   listArtifactRuns,
   renderRustEvidenceReport,
+  type RustEvidenceRuleLink,
+  type RustEvidenceRuleResult,
   type RustEvidenceRun,
 } from "./rust-evidence.js";

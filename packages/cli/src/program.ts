@@ -595,6 +595,18 @@ function registerAndroidDiagnosticCommands(android: Command): void {
   ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidUiTree)));
 
   withJson(
+    android
+      .command("a11y-check <xmlPath>")
+      .description("Run Android accessibility heuristics on a saved raw uiautomator XML file")
+      .option("--density <dpi>", "observed screen density in dpi (from wm density)")
+      .option(
+        "--strict-labels",
+        "require each clickable node to have its own visible label (no child inheritance or blank characters)",
+      )
+      .option("--package <name>", "scope checks to nodes matching this Android package attribute"),
+  ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidA11yCheck)));
+
+  withJson(
     withAndroidTarget(
       android
         .command("logcat")

@@ -195,3 +195,258 @@ it("shows a deleted screenshot as missing in the run object and the report (#390
   const listed = (await listArtifactRuns(await openRunCatalog(project, env))).find(item => item.runId === run!.runId);
   expect(listed?.artifacts).toBe(4);
 });
+
+it("reads and renders schema v4 ruleResults with missing-artifact checks and log-search qualifiers (#353)", async () => {
+  const { rustDir } = await mixedRuns(project);
+  const dir = copyRustFixture(path.dirname(rustDir), "v4");
+  const doc = JSON.parse(fs.readFileSync(path.join(dir, "evidence.json"), "utf8"));
+  const treeArt = doc.before.artifacts[0] as { label: string; path: string };
+  const logArt = doc.before.artifacts[1] as { label: string; path: string };
+  // Add a declared text artifact whose backing file is absent (testing "missing" status)
+  // and a Rust-shaped screenshot artifact (`mediaType`, no `format`) to verify screenshot-review round-trip.
+  doc.before.artifacts.push(
+    { kind: "log", origin: "android-logcat", label: "Deleted log", path: "artifacts/gone.txt", status: "captured", format: "text" },
+    { kind: "screenshot", label: "Before screen", path: "artifacts/before-screen.png", mediaType: "image/png", sha256: "abc", bytes: 4 },
+  );
+  fs.mkdirSync(path.join(dir, "artifacts"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "artifacts/before-screen.png"), "png!");
+  doc.ruleResults = [
+    {
+      id: "R-A11Y-LABEL",
+      title: "Every tappable control has a label",
+      source: "examples/local-rules-verdicts/rules.md",
+      version: "1.0",
+      method: "tree-check",
+      status: "failed",
+      scope: "PatientIntakeActivity intake form",
+      phase: "before",
+      deviceState: "density=420, fontScale=1.0",
+      evidence: [
+        { label: treeArt.label, path: treeArt.path, status: "captured" },
+        { label: "Deleted log", path: "artifacts/gone.txt", status: "captured" },
+      ],
+      summary: `btn_quick_note lacks label (${plantedSecret})`,
+      findingNote: "Missing content-desc on btn_quick_note",
+    },
+    {
+      id: "R-PRIV-LOGCAT-CANARY",
+      title: "Synthetic patient identifiers never reach logcat",
+      source: "examples/local-rules-verdicts/rules.md",
+      version: "1.0",
+      method: "log-search",
+      status: "passed",
+      scope: "PatientIntakeActivity save flow",
+      phase: "before",
+      deviceState: "density=420",
+      evidence: [
+        { label: logArt.label, path: logArt.path, status: "captured" },
+      ],
+      summary: "Synthetic canary SYNTH-MRN-9001 was not found in this run.",
+    },
+    {
+      id: "R-A11Y-CONTRAST",
+      title: "Body text contrast ratio is at least 4.5:1",
+      source: "examples/local-rules-verdicts/rules.md",
+      version: "1.0",
+      method: "uncheckable",
+      status: "unverified",
+      scope: "PatientIntakeActivity intake form",
+      deviceState: "density=420",
+      evidence: [],
+      summary: "Cannot measure contrast ratio from UI tree alone.",
+    },
+    {
+      id: "R-VISUAL-LAYOUT",
+      title: "No clipped header text on intake screen",
+      source: "examples/local-rules-verdicts/rules.md",
+      version: "1.0",
+      method: "screenshot-review",
+      status: "passed",
+      scope: "PatientIntakeActivity intake form",
+      phase: "before",
+      deviceState: "density=420",
+      evidence: [
+        { label: "Before screen", path: "artifacts/before-screen.png", status: "captured" },
+      ],
+      summary: "Header renders cleanly in screenshot.",
+    },
+  ];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(doc));
+  const run = await readRustEvidenceRun(dir);
+  expect(run?.state).toBe("valid");
+  expect(run!.ruleResults).toHaveLength(4);
+  expect(run!.ruleResults[0]!.evidence[0]!.status).toBe("captured");
+  expect(run!.ruleResults[0]!.evidence[1]!.status).toBe("missing");
+  expect(run!.ruleResults[3]!.evidence[0]!.status).toBe("captured");
+  expect(JSON.stringify(run)).not.toContain(plantedSecret);
+  const report = renderRustEvidenceReport(run!).join("\n");
+  expect(report).toContain("Rules:");
+  expect(report).toContain("- R-A11Y-LABEL: failed [tree-check; phase: before]");
+  expect(report).toContain("  title: Every tappable control has a label");
+  expect(report).toContain("Deleted log (missing)");
+  expect(report).toContain("passed (not found in this run; log search is not proof of absence) [log-search; phase: before]");
+  expect(report).toContain("- R-A11Y-CONTRAST: unverified [uncheckable]");
+  expect(report).toContain("  title: Body text contrast ratio is at least 4.5:1");
+
+  const assertCorrupt = async (mutate: (copy: typeof doc) => void) => {
+    const copy = structuredClone(doc);
+    mutate(copy);
+    fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(copy));
+    expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+  };
+
+  // Tampered ruleResults violating epistemic invariants, phase/label matching, or referencing undeclared files must be corrupt.
+  await assertCorrupt((c) => { c.ruleResults[2].status = "passed"; });
+  await assertCorrupt((c) => { c.ruleResults[1].evidence = [{ label: "Report", path: "report.md", status: "captured" }]; });
+  await assertCorrupt((c) => { c.ruleResults[1].evidence = [{ label: "Mismatched label", path: logArt.path, status: "captured" }]; });
+  await assertCorrupt((c) => { c.ruleResults[1].phase = "after"; });
+  await assertCorrupt((c) => {
+    c.before.artifacts.push({
+      kind: "log", origin: "android-logcat", label: "Fake log", path: "report.md", status: "unavailable", reason: "missing",
+    });
+    c.ruleResults[1].evidence = [{ label: "Fake log", path: "report.md", status: "captured" }];
+  });
+  await assertCorrupt((c) => { c.ruleResults[1].phase = "   "; });
+  await assertCorrupt((c) => { c.ruleResults[2].evidence = [{ label: "Never declared", status: "unavailable" }]; });
+  await assertCorrupt((c) => {
+    c.before.artifacts[1].label = "Log token=synthetic-stored-alpha";
+    c.ruleResults[1].evidence = [{ label: "Log token=synthetic-linked-beta", path: logArt.path, status: "captured" }];
+  });
+  await assertCorrupt((c) => { c.ruleResults[3].evidence = [{ label: treeArt.label, path: treeArt.path, status: "captured" }]; });
+  await assertCorrupt((c) => { c.ruleResults.push({ ...c.ruleResults[0], status: "passed" }); });
+  await assertCorrupt((c) => {
+    c.steps = [{ summary: "Unlabeled step", artifacts: [doc.before.artifacts[1]] }];
+    c.ruleResults[1].phase = "step:";
+  });
+  await assertCorrupt((c) => {
+    c.steps = [
+      { label: "save", summary: "First save", artifacts: [doc.before.artifacts[1]] },
+      { label: "save", summary: "Second save", artifacts: [doc.before.artifacts[0]] },
+    ];
+    c.ruleResults[1].phase = "step:save";
+  });
+
+  // Distinct raw step labels whose TS display redaction collides (including a step already
+  // shaped like a generated suffix) must get globally unique labels across rules, captures,
+  // and artifacts, and passing log-search summaries redacted by TS must stay valid.
+  const collidingDisplay = structuredClone(doc);
+  const stepCapture = { capturedAt: "2026-04-14T10:00:00Z", appBuild: "1.0", emulatorVersion: "35", systemImage: "api35", requested: {}, observed: {} };
+  collidingDisplay.steps = [
+    { label: "csrf=enabled", summary: "Step 1", capture: stepCapture, artifacts: [doc.before.artifacts[0]] },
+    { label: "csrf=disabled", summary: "Step 2", capture: stepCapture, artifacts: [doc.before.artifacts[0]] },
+    { label: "csrf=[REDACTED] (#1)", summary: "Step 3", capture: stepCapture, artifacts: [doc.before.artifacts[0]] },
+  ];
+  collidingDisplay.ruleResults = [
+    { ...doc.ruleResults[0], phase: "step:csrf=enabled", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
+    { ...doc.ruleResults[0], phase: "step:csrf=disabled", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
+    { ...doc.ruleResults[0], phase: "step:csrf=[REDACTED] (#1)", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
+    { ...doc.ruleResults[1], summary: "CSRF: not found in this run." },
+    { ...doc.ruleResults[0], id: "csrf=enabled", status: "passed", phase: "before", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
+    { ...doc.ruleResults[0], id: "csrf=disabled", status: "failed", phase: "before", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
+    { ...doc.ruleResults[0], id: "csrf=[REDACTED] (#1)", status: "unverified", phase: "before", evidence: [] },
+  ];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(collidingDisplay));
+  const disambiguatedRun = await readRustEvidenceRun(dir);
+  expect(disambiguatedRun?.state).toBe("valid");
+  const rulePhases = disambiguatedRun!.ruleResults.slice(0, 3).map((r) => r.phase);
+  expect(new Set(rulePhases).size).toBe(3);
+  expect(rulePhases).toEqual(["step:csrf=[REDACTED] (#2)", "step:csrf=[REDACTED] (#3)", "step:csrf=[REDACTED] (#1)"]);
+  const stepCaptureLabels = disambiguatedRun!.captures.filter((c) => c.phase === "step").map((c) => `step:${c.step}`);
+  const stepArtifactLabels = disambiguatedRun!.artifacts.filter((a) => a.phase === "step").map((a) => `step:${a.step}`);
+  expect(stepCaptureLabels).toEqual(rulePhases);
+  expect(stepArtifactLabels).toEqual(rulePhases);
+  expect(disambiguatedRun!.ruleResults[3]!.summary).toContain("[REDACTED]");
+  const collidingIds = disambiguatedRun!.ruleResults.slice(4, 7).map((r) => r.id);
+  expect(new Set(collidingIds).size).toBe(3);
+  expect(collidingIds).toEqual(["csrf=[REDACTED] (#2)", "csrf=[REDACTED] (#3)", "csrf=[REDACTED] (#1)"]);
+  expect(renderRustEvidenceReport(disambiguatedRun!).join("\n")).toContain(
+    "passed (not found in this run; log search is not proof of absence)",
+  );
+
+  // Indexed links (phase + artifactIndex) preserve exact artifact identity even with an
+  // earlier screenshot shifting text-artifact positions; omitting slot fields on ambiguous
+  // same-label captures or tampering slot fields marks the run corrupt.
+  const indexedDoc = structuredClone(doc);
+  indexedDoc.before.artifacts = [
+    doc.before.artifacts.at(-1),
+    { kind: "tree", origin: "android-ui-tree", label: "Tree token=[REDACTED]", status: "unavailable", reason: "first", capturedAt: "2026-04-14T10:00:00Z" },
+    { kind: "tree", origin: "android-ui-tree", label: "Tree token=[REDACTED]", status: "unavailable", reason: "second", capturedAt: "2026-04-14T10:00:01Z" },
+  ];
+  indexedDoc.ruleResults = [
+    {
+      ...doc.ruleResults[2],
+      phase: "before",
+      evidence: [{ phase: "before", artifactIndex: 2, label: "Tree token=[REDACTED]", status: "unavailable" }],
+    },
+  ];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(indexedDoc));
+  const indexedRun = await readRustEvidenceRun(dir);
+  expect(indexedRun?.state).toBe("valid");
+  expect(indexedRun!.artifacts.filter((a) => a.phase === "before").map((a) => a.artifactIndex)).toEqual([1, 2]);
+  expect(indexedRun!.ruleResults[0]!.evidence[0]).toEqual({
+    phase: "before",
+    artifactIndex: 2,
+    label: "Tree token=[REDACTED]",
+    status: "unavailable",
+  });
+  const indexedReport = renderRustEvidenceReport(indexedRun!).join("\n");
+  expect(indexedReport).toContain("- before #2: Tree token=[REDACTED]");
+  expect(indexedReport).toContain("before #2: Tree token=[REDACTED] (unavailable)");
+  // Omitting both phase and artifactIndex when two captures share the same label is corrupt.
+  const ambiguousUnindexed = structuredClone(indexedDoc);
+  ambiguousUnindexed.ruleResults[0].evidence = [{ label: "Tree token=[REDACTED]", status: "unavailable" }];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(ambiguousUnindexed));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  // Whitespace-colliding step labels (`save intake` vs `save  intake`) stay visibly distinct.
+  const wsDoc = structuredClone(doc);
+  wsDoc.steps = [
+    { label: "save intake", summary: "first", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "Intake tree", status: "unavailable", reason: "r1", capturedAt: "2026-04-14T10:00:00Z" }] },
+    { label: "save  intake", summary: "second", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "Intake tree", status: "unavailable", reason: "r2", capturedAt: "2026-04-14T10:00:01Z" }] },
+  ];
+  wsDoc.ruleResults = [
+    { ...doc.ruleResults[2], phase: "step:save  intake", evidence: [{ phase: "step:save  intake", artifactIndex: 0, label: "Intake tree", status: "unavailable" }] },
+  ];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(wsDoc));
+  const wsRun = await readRustEvidenceRun(dir);
+  expect(wsRun?.state).toBe("valid");
+  const wsReport = renderRustEvidenceReport(wsRun!).join("\n");
+  expect(wsReport).toContain("- step save intake (#1) #0: Intake tree");
+  expect(wsReport).toContain("- step save intake (#2) #0: Intake tree");
+  expect(wsReport).toContain("step:save intake (#2) #0: Intake tree (unavailable)");
+  // Variation selectors, invisible-only labels, and ID/title pairs with embedded parens stay distinct.
+  const vsDoc = structuredClone(doc);
+  vsDoc.steps = [
+    { label: "save", summary: "s1", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r1", capturedAt: "2026-04-14T10:00:00Z" }] },
+    { label: "save\uFE0F", summary: "s2", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r2", capturedAt: "2026-04-14T10:00:01Z" }] },
+    { label: "\u200B", summary: "s3", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r3", capturedAt: "2026-04-14T10:00:02Z" }] },
+    { label: "\u180F", summary: "s4", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r4", capturedAt: "2026-04-14T10:00:03Z" }] },
+  ];
+  vsDoc.ruleResults = [
+    { ...doc.ruleResults[2], id: "A (B", title: "C", phase: "before", evidence: [] },
+    { ...doc.ruleResults[2], id: "A", title: "B (C", phase: "before", evidence: [] },
+    { ...doc.ruleResults[2], id: "T", title: "plain", phase: "step:save", evidence: [] },
+    { ...doc.ruleResults[2], id: "T\uFE0F", title: "vs16", phase: "step:save", evidence: [] },
+  ];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(vsDoc));
+  const vsRun = await readRustEvidenceRun(dir);
+  expect(vsRun?.state).toBe("valid");
+  const vsReport = renderRustEvidenceReport(vsRun!).join("\n");
+  expect(vsReport).toContain("- step save (#1) #0: T");
+  expect(vsReport).toContain("- step save (#2) #0: T");
+  expect(vsReport).toContain("- step (label) (#3) #0: T");
+  expect(vsReport).toContain("- step (label) (#4) #0: T");
+  expect(vsReport).toContain("- A (B: unverified [uncheckable; phase: before]\n  title: C");
+  expect(vsReport).toContain("- A: unverified [uncheckable; phase: before]\n  title: B (C");
+  expect(vsReport).toContain("- T (#1): unverified [uncheckable; phase: step:save (#1)]");
+  expect(vsReport).toContain("- T (#2): unverified [uncheckable; phase: step:save (#1)]");
+  await assertCorrupt((c) => {
+    c.ruleResults[0].evidence = [{ phase: "after", artifactIndex: 0, label: treeArt.label, path: treeArt.path, status: "captured" }];
+  });
+  await assertCorrupt((c) => {
+    c.ruleResults[0].evidence = [{ phase: "before", label: treeArt.label, path: treeArt.path, status: "captured" }];
+  });
+  await assertCorrupt((c) => {
+    c.ruleResults[0].evidence = [{ phase: "before", artifactIndex: 99, label: treeArt.label, path: treeArt.path, status: "captured" }];
+  });
+});

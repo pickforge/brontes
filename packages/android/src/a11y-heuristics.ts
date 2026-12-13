@@ -96,6 +96,19 @@ export interface AnalyzeAccessibilityOptions {
   redact?: (value: string) => string;
   /** Maximum individual findings kept in `findings` (counts and checks always reflect all). */
   maxFindings?: number;
+  /**
+   * When true, require each clickable node to carry its own visible, non-control
+   * label in `text`, `content-desc`, or `hint` rather than inheriting text from
+   * non-clickable descendants or accepting invisible/default-ignorable characters.
+   */
+  requireOwnUsableLabel?: boolean;
+}
+
+const USABLE_LABEL_STRIP_RE = /[\s\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]/gu;
+
+/** Return true when `value` contains at least one visible, non-control, non-blank character. */
+export function hasUsableLabel(value: string | undefined): boolean {
+  return typeof value === "string" && value.replace(USABLE_LABEL_STRIP_RE, "") !== "";
 }
 
 const CONTROL_OR_BIDI_PATTERN =
@@ -146,6 +159,13 @@ function hasInheritedLabel(root: UiNode): boolean {
     for (const grandchild of child.children) {
       stack.push(grandchild);
     }
+  }
+  return false;
+}
+
+function hasUsableOwnLabel(node: UiNode): boolean {
+  for (const attr of ["text", "content-desc", "hint"] as const) {
+    if (hasUsableLabel(node.attrs[attr])) return true;
   }
   return false;
 }
@@ -339,8 +359,10 @@ function maybeUnlabeledFinding(
   node: UiNode,
   redact: (value: string) => string,
   counts: AndroidAccessibilityCounts,
+  requireOwnUsableLabel: boolean,
 ): AndroidAccessibilityFinding | undefined {
-  if (hasAccessibleLabel(node)) return undefined;
+  const labeled = requireOwnUsableLabel ? hasUsableOwnLabel(node) : hasAccessibleLabel(node);
+  if (labeled) return undefined;
   counts.unlabeledClickable += 1;
   const descriptor = describeNode(node, redact);
   const parsedBounds = parseUiBounds(node.attrs.bounds);
@@ -350,9 +372,10 @@ function maybeUnlabeledFinding(
     kind: "unlabeled-clickable",
     node: descriptor,
     ...(parsedBounds === null ? {} : { bounds: formatUiBounds(parsedBounds) }),
-    message:
-      `Heuristic: clickable ${descriptor} has no text, content-desc, or hint ` +
-      "on itself or its non-clickable descendants.",
+    message: requireOwnUsableLabel
+      ? `Heuristic: clickable ${descriptor} has no usable text, content-desc, or hint on itself.`
+      : `Heuristic: clickable ${descriptor} has no text, content-desc, or hint ` +
+        "on itself or its non-clickable descendants.",
   };
 }
 
@@ -384,11 +407,12 @@ export function analyzeUiHierarchyAccessibility(
     }
   };
 
+  const requireOwnUsableLabel = opts.requireOwnUsableLabel === true;
   for (const node of clickables) {
     if (density !== null) {
       pushFinding(maybeSmallTargetFinding(node, density, redact, counts));
     }
-    pushFinding(maybeUnlabeledFinding(node, redact, counts));
+    pushFinding(maybeUnlabeledFinding(node, redact, counts, requireOwnUsableLabel));
   }
 
   const checks: AndroidAccessibilityEvidenceCheck[] = [

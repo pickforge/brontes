@@ -75,6 +75,16 @@ enum EvidenceCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Internal pre-flight check for a text artifact using the recorder's exact safety and redaction rules.
+    #[command(hide = true)]
+    CheckArtifact {
+        #[arg(long, value_name = "ORIGIN")]
+        origin: String,
+        #[arg(long, value_name = "PATH")]
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -184,6 +194,53 @@ fn run_evidence_record_command(project_dir: Option<PathBuf>, input: &str, json: 
     }
 }
 
+fn run_evidence_check_artifact_command(
+    origin: &str,
+    path: &std::path::Path,
+    json: bool,
+) -> ExitCode {
+    match pickforge_cli::evidence::check_text_artifact(path, origin) {
+        Ok(report) => {
+            if json {
+                print!("{}", json_line(&report));
+            } else if report.ok {
+                println!(
+                    "ok redactedBytes={}",
+                    report.redacted_bytes.unwrap_or_default()
+                );
+            } else {
+                eprintln!(
+                    "artifact rejected: {}",
+                    render::terminal_safe(report.reason.as_deref().unwrap_or("unavailable"))
+                );
+            }
+            if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            let message = error.to_string();
+            if json {
+                print!(
+                    "{}",
+                    json_line(&ErrorOutput {
+                        schema_version: EVIDENCE_SCHEMA_VERSION,
+                        error: &message
+                    })
+                );
+            } else {
+                eprintln!(
+                    "pickforge evidence check-artifact failed: {}",
+                    render::terminal_safe(&message)
+                );
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn print_init_error(message: &str, json: bool) -> ExitCode {
     if json {
         print!(
@@ -277,14 +334,16 @@ fn main() -> ExitCode {
             pack,
             json,
         } => run_doctor_command(project_dir, pack, json),
-        Command::Evidence {
-            command:
-                EvidenceCommand::Record {
-                    project_dir,
-                    input,
-                    json,
-                },
-        } => run_evidence_record_command(project_dir, &input, json),
+        Command::Evidence { command } => match command {
+            EvidenceCommand::Record {
+                project_dir,
+                input,
+                json,
+            } => run_evidence_record_command(project_dir, &input, json),
+            EvidenceCommand::CheckArtifact { origin, path, json } => {
+                run_evidence_check_artifact_command(&origin, &path, json)
+            }
+        },
         Command::Init {
             project_dir,
             pack,

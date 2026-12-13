@@ -16,8 +16,13 @@ use time::{format_description, OffsetDateTime};
 use crate::{adapters::Harness, init::INIT_SCHEMA_VERSION, project, state, Environment};
 
 mod capture;
+mod rules;
 mod text_redaction;
 use capture::{capture_from, captured_at, redact_capture, render_capture, Capture, CaptureInput};
+use rules::{
+    render_rule_results, resolve_rule_refs, resolve_rule_results, sanitize_rule_inputs,
+    validate_redacted_rule_references, validate_rule_inputs, RuleResult, RuleResultInput,
+};
 
 // Version 3 adds ordered intermediate steps and optional check-to-step references. Version 4
 // adds a capture record on every state and UI tree, log and report artifacts. Versions 1 to 3
@@ -67,6 +72,8 @@ pub struct EvidenceInput {
     source_changes: Vec<String>,
     #[serde(default)]
     checks: Vec<CheckInput>,
+    #[serde(default)]
+    rule_results: Vec<RuleResultInput>,
     #[serde(default)]
     limitations: Vec<String>,
 }
@@ -118,6 +125,10 @@ struct ArtifactInput {
     /// Why the source could not be captured. Excludes `source`.
     #[serde(default)]
     unavailable: Option<String>,
+    /// Optional expected SHA-256 hex digest of the raw source file bytes.
+    /// When set, recording refuses the artifact if the file changed before copy.
+    #[serde(default)]
+    source_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -199,6 +210,8 @@ struct EvidenceDocument<'a> {
     after: &'a Phase,
     source_changes: &'a [String],
     checks: &'a [CheckInput],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rule_results: &'a Vec<RuleResult>,
     limitations: &'a [String],
 }
 
@@ -304,6 +317,8 @@ pub enum EvidenceError {
     Receipt(String),
     #[error("evidence input exceeds the 1 MiB limit")]
     InputTooLarge,
+    #[error("stored evidence document exceeds the 1 MiB limit")]
+    DocumentTooLarge,
     #[error("evidence input is not valid UTF-8")]
     InputUtf8,
     #[error("invalid evidence input: {0}")]
@@ -369,6 +384,7 @@ pub fn record_at(
     let mut parsed: EvidenceInput =
         serde_json::from_slice(input).map_err(|e| EvidenceError::Input(e.to_string()))?;
     validate_input(&parsed)?;
+    resolve_input_rule_refs(&mut parsed)?;
     sanitize_input(&mut parsed);
 
     let instant = OffsetDateTime::from(now)
@@ -627,8 +643,9 @@ fn validate_input(input: &EvidenceInput) -> Result<(), EvidenceError> {
     if input.steps.len() > MAX_EVIDENCE_STEPS {
         return bad(&format!("steps exceeds {MAX_EVIDENCE_STEPS} entries"));
     }
+    let has_rules = !input.rule_results.is_empty();
     for (index, step) in input.steps.iter().enumerate() {
-        validate_step(step, index)?;
+        validate_step(step, index, has_rules)?;
     }
     validate_phase(&input.after, "after")?;
     let artifact_count = input.before.artifacts.len()
@@ -676,8 +693,11 @@ fn validate_phase(phase: &PhaseInput, name: &str) -> Result<(), EvidenceError> {
         name,
     )
 }
-fn validate_step(step: &StepInput, index: usize) -> Result<(), EvidenceError> {
+fn validate_step(step: &StepInput, index: usize, has_rules: bool) -> Result<(), EvidenceError> {
     bounded_line(&step.label, 120, "step label")?;
+    if has_rules && rules::is_blank_field(&step.label) {
+        return bad("step label must not be blank");
+    }
     validate_phase_parts(
         &step.summary,
         step.capture.as_ref(),
@@ -707,8 +727,25 @@ fn validate_phase_parts(
     }
     Ok(())
 }
+fn validate_optional_source_sha256(
+    sha: Option<&str>,
+    has_source: bool,
+) -> Result<(), EvidenceError> {
+    let Some(expected) = sha else {
+        return Ok(());
+    };
+    if !has_source {
+        return bad("artifact sourceSha256 requires a source path");
+    }
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return bad("artifact sourceSha256 must be a 64-character hex SHA-256 digest");
+    }
+    Ok(())
+}
+
 fn validate_artifact(artifact: &ArtifactInput) -> Result<(), EvidenceError> {
     bounded_line(&artifact.label, 120, "artifact label")?;
+    validate_optional_source_sha256(artifact.source_sha256.as_deref(), artifact.source.is_some())?;
     if artifact.kind == ArtifactKind::Screenshot {
         if artifact.origin.is_some()
             || artifact.captured_at.is_some()
@@ -757,6 +794,34 @@ fn validate_artifact(artifact: &ArtifactInput) -> Result<(), EvidenceError> {
     }
     Ok(())
 }
+fn resolve_input_rule_refs(input: &mut EvidenceInput) -> Result<(), EvidenceError> {
+    let step_labels: Vec<&str> = input.steps.iter().map(|s| s.label.as_str()).collect();
+    let before: Vec<&str> = input
+        .before
+        .artifacts
+        .iter()
+        .map(|a| a.label.as_str())
+        .collect();
+    let steps: Vec<Vec<&str>> = input
+        .steps
+        .iter()
+        .map(|s| s.artifacts.iter().map(|a| a.label.as_str()).collect())
+        .collect();
+    let after: Vec<&str> = input
+        .after
+        .artifacts
+        .iter()
+        .map(|a| a.label.as_str())
+        .collect();
+    resolve_rule_refs(
+        &mut input.rule_results,
+        &step_labels,
+        &before,
+        &steps,
+        &after,
+    )
+}
+
 fn validate_step_references(input: &EvidenceInput) -> Result<(), EvidenceError> {
     let mut labels = BTreeSet::new();
     for step in &input.steps {
@@ -771,6 +836,7 @@ fn validate_step_references(input: &EvidenceInput) -> Result<(), EvidenceError> 
             }
         }
     }
+    validate_rule_inputs(&input.rule_results, &labels)?;
     Ok(())
 }
 fn validate_redacted_step_references(input: &EvidenceInput) -> Result<(), EvidenceError> {
@@ -787,6 +853,7 @@ fn validate_redacted_step_references(input: &EvidenceInput) -> Result<(), Eviden
             }
         }
     }
+    validate_redacted_rule_references(&input.rule_results, &labels)?;
     Ok(())
 }
 fn is_bidi_control(character: char) -> bool {
@@ -871,6 +938,7 @@ fn sanitize_input(input: &mut EvidenceInput) {
             *step = redact_secrets(step);
         }
     }
+    sanitize_rule_inputs(&mut input.rule_results);
     for value in &mut input.limitations {
         *value = redact_secrets(value);
     }
@@ -1465,6 +1533,7 @@ fn build_run(
         steps.push(store.step(step, index)?);
     }
     let after = store.phase(input.after, "after")?;
+    let rule_results = resolve_rule_results(input.rule_results, &before, &steps, &after)?;
     let doc = EvidenceDocument {
         schema_version: EVIDENCE_SCHEMA_VERSION,
         run_id,
@@ -1478,10 +1547,18 @@ fn build_run(
         after: &after,
         source_changes: &input.source_changes,
         checks: &input.checks,
+        rule_results: &rule_results,
         limitations: &input.limitations,
     };
     let mut json = serde_json::to_vec_pretty(&doc).expect("typed evidence serializes");
     json.push(b'\n');
+    if !doc.rule_results.is_empty() && json.len() as u64 > MAX_INPUT_BYTES {
+        json = serde_json::to_vec(&doc).expect("typed evidence serializes");
+        json.push(b'\n');
+        if json.len() as u64 > MAX_INPUT_BYTES {
+            return Err(EvidenceError::DocumentTooLarge);
+        }
+    }
     write_private(&temp.join("evidence.json"), &json)?;
     write_private(
         &temp.join("report.md"),
@@ -1533,7 +1610,8 @@ impl ArtifactStore<'_> {
         for source in input.artifacts {
             let artifact = match (source.kind, &source.source, source.origin) {
                 (ArtifactKind::Screenshot, Some(path), _) => {
-                    let mut artifact = self.image(path, &source.label, phase)?;
+                    let mut artifact =
+                        self.image(path, &source.label, phase, source.source_sha256.as_deref())?;
                     artifact.label = source.label;
                     Artifact::Image(artifact)
                 }
@@ -1546,8 +1624,13 @@ impl ArtifactStore<'_> {
                     reason: source.unavailable.unwrap_or_default(),
                 }),
                 (kind, Some(path), Some(origin)) => {
-                    let (path, format, sha256, bytes) =
-                        self.text(path, &source.label, phase, origin)?;
+                    let (path, format, sha256, bytes) = self.text(
+                        path,
+                        &source.label,
+                        phase,
+                        origin,
+                        source.source_sha256.as_deref(),
+                    )?;
                     Artifact::Text(TextArtifact {
                         kind,
                         origin,
@@ -1597,8 +1680,19 @@ impl ArtifactStore<'_> {
         source: &Path,
         label: &str,
         phase: &str,
+        expected_sha256: Option<&str>,
     ) -> Result<ImageArtifact, EvidenceError> {
         let (bytes, media, ext, hash, image) = read_image(source)?;
+        if let Some(expected) = expected_sha256 {
+            if !hash.eq_ignore_ascii_case(expected) {
+                return Err(EvidenceError::Artifact {
+                    path: source.into(),
+                    reason:
+                        "artifact source bytes changed after evaluation (sourceSha256 mismatch)"
+                            .into(),
+                });
+            }
+        }
         if let Some(existing) = self.images.get(&hash) {
             return Ok(existing.clone());
         }
@@ -1647,24 +1741,9 @@ impl ArtifactStore<'_> {
         label: &str,
         phase: &str,
         origin: ArtifactOrigin,
+        expected_sha256: Option<&str>,
     ) -> Result<(String, &'static str, String, u64), EvidenceError> {
-        let raw = read_source(
-            source,
-            MAX_TEXT_ARTIFACT_BYTES,
-            "text artifact exceeds 4 MiB",
-        )?;
-        let text = String::from_utf8(raw).map_err(|_| EvidenceError::Artifact {
-            path: source.into(),
-            reason: "text artifact is not valid UTF-8".into(),
-        })?;
-        let stored = text_redaction::redact_text_artifact(&text, origin);
-        // Redaction can lengthen the text, so the limit also holds for the stored bytes.
-        if stored.len() as u64 > MAX_TEXT_ARTIFACT_BYTES {
-            return Err(EvidenceError::Artifact {
-                path: source.into(),
-                reason: "text artifact exceeds 4 MiB after redaction".into(),
-            });
-        }
+        let (_, stored) = prepare_text_artifact(source, origin, expected_sha256)?;
         let format = text_format(&stored, origin);
         let bytes = stored.into_bytes();
         let hash = project::sha256_hex(&bytes);
@@ -1677,6 +1756,118 @@ impl ArtifactStore<'_> {
         write_content_addressed(&self.run_dir.join(&relative), &bytes)?;
         self.texts.insert(hash.clone(), relative.clone());
         Ok((relative, format, hash, size))
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextArtifactCheckReport {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redacted_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+fn prepare_text_artifact(
+    source: &Path,
+    origin: ArtifactOrigin,
+    expected_sha256: Option<&str>,
+) -> Result<(String, String), EvidenceError> {
+    let raw = read_source(
+        source,
+        MAX_TEXT_ARTIFACT_BYTES,
+        "text artifact exceeds 4 MiB",
+    )?;
+    let raw_sha256 = project::sha256_hex(&raw);
+    if let Some(expected) = expected_sha256 {
+        if !raw_sha256.eq_ignore_ascii_case(expected) {
+            return Err(EvidenceError::Artifact {
+                path: source.into(),
+                reason: "artifact source bytes changed after evaluation (sourceSha256 mismatch)"
+                    .into(),
+            });
+        }
+    }
+    let text = String::from_utf8(raw).map_err(|_| EvidenceError::Artifact {
+        path: source.into(),
+        reason: "text artifact is not valid UTF-8".into(),
+    })?;
+    let stored = text_redaction::redact_text_artifact(&text, origin);
+    // Redaction can lengthen the text, so the limit also holds for the stored bytes.
+    if stored.len() as u64 > MAX_TEXT_ARTIFACT_BYTES {
+        return Err(EvidenceError::Artifact {
+            path: source.into(),
+            reason: "text artifact exceeds 4 MiB after redaction".into(),
+        });
+    }
+    Ok((raw_sha256, stored))
+}
+
+fn sanitize_check_reason(raw: &str) -> String {
+    let redacted = redact_secrets(raw);
+    let cleaned: String = redacted
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || is_bidi_control(ch) {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "text artifact could not be read".to_owned()
+    } else {
+        trimmed.chars().take(300).collect()
+    }
+}
+
+/// Pre-flight check matching `ArtifactStore::text` (source safety, UTF-8, redaction, 4 MiB cap).
+pub fn check_text_artifact(
+    source: &Path,
+    origin_name: &str,
+) -> Result<TextArtifactCheckReport, EvidenceError> {
+    let origin: ArtifactOrigin =
+        serde_json::from_value(serde_json::Value::String(origin_name.to_owned()))
+            .map_err(|_| EvidenceError::Input(format!("unknown artifact origin: {origin_name}")))?;
+    if !source.is_absolute() {
+        return Ok(TextArtifactCheckReport {
+            ok: false,
+            source_sha256: None,
+            redacted_bytes: None,
+            reason: Some("artifact source must be absolute".to_owned()),
+        });
+    }
+    if source
+        .to_string_lossy()
+        .chars()
+        .any(|ch| ch.is_control() || is_bidi_control(ch))
+    {
+        return Ok(TextArtifactCheckReport {
+            ok: false,
+            source_sha256: None,
+            redacted_bytes: None,
+            reason: Some("artifact source contains a control or bidi-control character".to_owned()),
+        });
+    }
+    match prepare_text_artifact(source, origin, None) {
+        Ok((source_sha256, stored)) => Ok(TextArtifactCheckReport {
+            ok: true,
+            source_sha256: Some(source_sha256),
+            redacted_bytes: Some(stored.len() as u64),
+            reason: None,
+        }),
+        Err(EvidenceError::Artifact { reason, .. }) => Ok(TextArtifactCheckReport {
+            ok: false,
+            source_sha256: None,
+            redacted_bytes: None,
+            reason: Some(sanitize_check_reason(&reason)),
+        }),
+        Err(other) => Err(other),
     }
 }
 
@@ -1700,6 +1891,17 @@ fn text_format(text: &str, origin: ArtifactOrigin) -> &'static str {
 
 /// Read one regular, unlinked source file while pinning its identity before, during and after
 /// the read.
+fn open_source_nonblocking(path: &Path) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    opts.open(path)
+}
+
 fn read_source(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>, EvidenceError> {
     let fail = |reason: &str| EvidenceError::Artifact {
         path: path.into(),
@@ -1712,9 +1914,9 @@ fn read_source(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>, Eviden
     if before.len() > max {
         return Err(fail(too_large));
     }
-    let mut file = File::open(path).map_err(|e| fail(&e.to_string()))?;
+    let mut file = open_source_nonblocking(path).map_err(|e| fail(&e.to_string()))?;
     let opened = file.metadata().map_err(|e| fail(&e.to_string()))?;
-    if !same_file(&before, &opened) {
+    if !opened.is_file() || !same_file(&before, &opened) {
         return Err(fail("source changed while opening"));
     }
     let opened_identity = file_identity(&file).map_err(|e| fail(&e.to_string()))?;
@@ -1740,7 +1942,7 @@ fn read_source(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>, Eviden
     {
         return Err(fail("source path was replaced while copying"));
     }
-    let reopened = File::open(path).map_err(|e| fail(&e.to_string()))?;
+    let reopened = open_source_nonblocking(path).map_err(|e| fail(&e.to_string()))?;
     let reopened_identity = file_identity(&reopened).map_err(|e| fail(&e.to_string()))?;
     if opened_identity != reopened_identity {
         return Err(fail("source path was replaced while copying"));
@@ -1928,7 +2130,7 @@ fn slug(value: &str) -> String {
         out.chars().take(40).collect()
     }
 }
-fn normalize_markdown(value: &str) -> String {
+fn normalize_markdown_with_amp(value: &str, escape_amp: bool) -> String {
     let flat = value
         .replace("\r\n", " ")
         .replace(['\r', '\n', '\t'], " ")
@@ -1940,13 +2142,133 @@ fn normalize_markdown(value: &str) -> String {
         if matches!(
             character,
             '\\' | '#' | '*' | '_' | '`' | '[' | ']' | '<' | '>'
-        ) {
+        ) || (escape_amp && character == '&')
+        {
             escaped.push('\\');
         }
         escaped.push(character);
     }
     escaped
 }
+
+fn normalize_markdown(value: &str) -> String {
+    normalize_markdown_with_amp(value, false)
+}
+
+pub(super) fn normalize_markdown_entity_safe(value: &str) -> String {
+    normalize_markdown_with_amp(value, true)
+}
+fn is_invisible_display_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+fn display_collision_key(label: &str) -> String {
+    let stripped: String = label
+        .chars()
+        .filter(|&ch| !is_invisible_display_char(ch))
+        .collect();
+    stripped.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(super) fn disambiguate_markdown_labels(bases: &[String]) -> Vec<String> {
+    let keys: Vec<String> = bases.iter().map(|b| display_collision_key(b)).collect();
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (base, key) in bases.iter().zip(keys.iter()) {
+        if !base.is_empty() && !key.is_empty() {
+            *counts.entry(key.as_str()).or_insert(0) += 1;
+        }
+    }
+    let mut used: std::collections::HashSet<String> = counts
+        .iter()
+        .filter(|&(_, &count)| count == 1)
+        .map(|(&key, _)| key.to_owned())
+        .collect();
+    bases
+        .iter()
+        .zip(keys.iter())
+        .enumerate()
+        .map(|(index, (base, key))| {
+            if base.is_empty() {
+                return String::new();
+            }
+            if !key.is_empty() && counts.get(key.as_str()).copied().unwrap_or(0) == 1 {
+                return base.clone();
+            }
+            let prefix = if key.is_empty() {
+                "(label)"
+            } else {
+                base.as_str()
+            };
+            let mut n = index + 1;
+            loop {
+                let candidate = format!("{prefix} ({n})");
+                if used.insert(display_collision_key(&candidate)) {
+                    return candidate;
+                }
+                n += 1;
+            }
+        })
+        .collect()
+}
+
+struct DisplayStepPhases {
+    steps: Vec<String>,
+    by_step: std::collections::HashMap<String, String>,
+    by_phase: std::collections::HashMap<String, String>,
+}
+
+fn build_display_step_phases(steps: &[Step], disambiguate: bool) -> DisplayStepPhases {
+    let normalized: Vec<String> = steps
+        .iter()
+        .map(|s| {
+            if disambiguate {
+                normalize_markdown_entity_safe(&s.label)
+            } else {
+                normalize_markdown(&s.label)
+            }
+        })
+        .collect();
+    let display_steps = if disambiguate {
+        disambiguate_markdown_labels(&normalized)
+    } else {
+        normalized
+    };
+    let by_step = steps
+        .iter()
+        .zip(display_steps.iter())
+        .map(|(step, display)| (step.label.clone(), display.clone()))
+        .collect();
+    let by_phase = steps
+        .iter()
+        .zip(display_steps.iter())
+        .map(|(step, display)| (format!("step:{}", step.label), format!("step:{display}")))
+        .collect();
+    DisplayStepPhases {
+        steps: display_steps,
+        by_step,
+        by_phase,
+    }
+}
+
 fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
     let outcome = match doc.outcome {
         Outcome::Passed => "passed",
@@ -1961,16 +2283,30 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
     );
     render_observations(&mut out, &doc.before.observations);
     render_capture(&mut out, &doc.before.capture);
-    for step in doc.steps {
+    let show_slots = !doc.rule_results.is_empty();
+    let display = build_display_step_phases(doc.steps, show_slots);
+    for (step, display_step) in doc.steps.iter().zip(display.steps.iter()) {
         out.push_str("\n## Step: ");
-        out.push_str(&normalize_markdown(&step.label));
+        out.push_str(display_step);
         out.push_str("\n\n");
         out.push_str(&normalize_markdown(&step.summary));
         out.push('\n');
         render_observations(&mut out, &step.observations);
         render_capture(&mut out, &step.capture);
         out.push_str("\n### Artifacts\n\n");
-        render_artifacts(&mut out, step.artifacts.iter());
+        let step_phase = format!("step:{}", step.label);
+        let display_phase = display
+            .by_phase
+            .get(&step_phase)
+            .map(String::as_str)
+            .unwrap_or(&step_phase);
+        render_artifacts(
+            &mut out,
+            step.artifacts
+                .iter()
+                .enumerate()
+                .map(|(idx, art)| (show_slots.then_some((display_phase, idx)), art)),
+        );
     }
     out.push_str("\n## After\n\n");
     out.push_str(&normalize_markdown(&doc.after.summary));
@@ -1990,7 +2326,14 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
             let step = check
                 .step
                 .as_ref()
-                .map(|label| format!("; step: {}", normalize_markdown(label)))
+                .map(|label| {
+                    let rendered = display
+                        .by_step
+                        .get(label)
+                        .cloned()
+                        .unwrap_or_else(|| normalize_markdown(label));
+                    format!("; step: {rendered}")
+                })
                 .unwrap_or_default();
             out.push_str(&format!(
                 "- **{}** ({:?}{step}): {}\n",
@@ -2000,10 +2343,22 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
             ));
         }
     }
+    render_rule_results(&mut out, doc.rule_results, &display.by_phase);
     out.push_str("\n## Artifacts\n\n");
     render_artifacts(
         &mut out,
-        doc.before.artifacts.iter().chain(&doc.after.artifacts),
+        doc.before
+            .artifacts
+            .iter()
+            .enumerate()
+            .map(|(idx, art)| (show_slots.then_some(("before", idx)), art))
+            .chain(
+                doc.after
+                    .artifacts
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, art)| (show_slots.then_some(("after", idx)), art)),
+            ),
     );
     out.push_str("\n## Limitations\n\n");
     render_list(
@@ -2012,18 +2367,24 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
     );
     out
 }
-fn render_artifacts<'a>(out: &mut String, artifacts: impl Iterator<Item = &'a Artifact>) {
+fn render_artifacts<'a>(
+    out: &mut String,
+    artifacts: impl Iterator<Item = (Option<(&'a str, usize)>, &'a Artifact)>,
+) {
     let artifacts = artifacts.collect::<Vec<_>>();
     if artifacts.is_empty() {
         out.push_str("- None\n");
         return;
     }
-    for artifact in artifacts {
+    for (slot, artifact) in artifacts {
+        let prefix = slot
+            .map(|(phase, idx)| format!("[{phase} #{idx}] "))
+            .unwrap_or_default();
         match artifact {
-            Artifact::Image(image) => render_image(out, image),
+            Artifact::Image(image) => render_image(out, &prefix, image),
             // Text artifacts are linked, never inlined: imported HTML or XML stays inert.
             Artifact::Text(text) => out.push_str(&format!(
-                "- [{}]({}) ({} from {}, {}, captured at {}, {} bytes, `{}`)\n",
+                "- {prefix}[{}]({}) ({} from {}, {}, captured at {}, {} bytes, `{}`)\n",
                 normalize_markdown(&text.label),
                 normalize_markdown(&text.path),
                 text.kind.name(),
@@ -2034,7 +2395,7 @@ fn render_artifacts<'a>(out: &mut String, artifacts: impl Iterator<Item = &'a Ar
                 text.sha256,
             )),
             Artifact::Unavailable(missing) => out.push_str(&format!(
-                "- {} ({} from {}): unavailable at {}, {}\n",
+                "- {prefix}{} ({} from {}): unavailable at {}, {}\n",
                 normalize_markdown(&missing.label),
                 missing.kind.name(),
                 missing.origin.name(),
@@ -2044,11 +2405,11 @@ fn render_artifacts<'a>(out: &mut String, artifacts: impl Iterator<Item = &'a Ar
         }
     }
 }
-fn render_image(out: &mut String, artifact: &ImageArtifact) {
+fn render_image(out: &mut String, prefix: &str, artifact: &ImageArtifact) {
     // The full capture is the evidence and is always what the entry links and hashes.
     // A preview is a derivative offered alongside it, never in place of it.
     out.push_str(&format!(
-        "- [{}]({}) ({}x{}, {} bytes, `{}`)\n",
+        "- {prefix}[{}]({}) ({}x{}, {} bytes, `{}`)\n",
         normalize_markdown(&artifact.label),
         normalize_markdown(&artifact.path),
         artifact.width,

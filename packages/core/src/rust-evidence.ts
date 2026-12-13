@@ -27,6 +27,8 @@ export interface RustEvidenceCapture {
 export interface RustEvidenceArtifact {
   phase: "before" | "step" | "after";
   step?: string;
+  /** Zero-based slot index in the phase's full `artifacts` array (including screenshots). */
+  artifactIndex: number;
   kind: string;
   origin: string;
   label: string;
@@ -37,6 +39,27 @@ export interface RustEvidenceArtifact {
   format?: string;
   bytes?: number;
   reason?: string;
+}
+export interface RustEvidenceRuleLink {
+  phase?: string;
+  artifactIndex?: number;
+  label: string;
+  path?: string;
+  status: "captured" | "unavailable" | "missing";
+}
+export interface RustEvidenceRuleResult {
+  id: string;
+  title: string;
+  source: string;
+  version: string;
+  method: "tree-check" | "log-search" | "screenshot-review" | "uncheckable";
+  status: "passed" | "failed" | "unverified";
+  scope: string;
+  phase?: string;
+  deviceState: string;
+  evidence: RustEvidenceRuleLink[];
+  summary: string;
+  findingNote?: string;
 }
 export interface RustEvidenceRun {
   source: "rust";
@@ -54,6 +77,7 @@ export interface RustEvidenceRun {
   missingScreenshots: string[];
   captures: RustEvidenceCapture[];
   artifacts: RustEvidenceArtifact[];
+  ruleResults: RustEvidenceRuleResult[];
   dir: string;
   reportPath: string;
 }
@@ -152,11 +176,76 @@ async function readScreenshots(
   return { screenshots: present, missingScreenshots: missing };
 }
 
+const INVISIBLE_DISPLAY_SINGLES = new Set([0x00ad, 0x034f, 0x061c, 0x3164, 0xfeff, 0xffa0]);
+const INVISIBLE_DISPLAY_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x115f, 0x1160],
+  [0x17b4, 0x17b5],
+  [0x180b, 0x180f],
+  [0x200b, 0x200f],
+  [0x202a, 0x202e],
+  [0x2060, 0x206f],
+  [0xfe00, 0xfe0f],
+  [0xfff0, 0xfff8],
+  [0x1bca0, 0x1bca3],
+  [0x1d173, 0x1d17a],
+  [0xe0000, 0xe0fff],
+];
+
+function isInvisibleDisplayCode(code: number): boolean {
+  if (INVISIBLE_DISPLAY_SINGLES.has(code)) return true;
+  return INVISIBLE_DISPLAY_RANGES.some(([lo, hi]) => code >= lo && code <= hi);
+}
+
+function stripInvisibleDisplayChars(value: string): string {
+  let out = "";
+  for (const ch of value) {
+    if (!isInvisibleDisplayCode(ch.codePointAt(0)!)) out += ch;
+  }
+  return out;
+}
+
 interface PhaseRef { phase: "before" | "step" | "after"; step?: string; value: JsonObject }
-function phases(doc: JsonObject): PhaseRef[] {
+function normalizeDisplayKey(value: string): string {
+  return stripInvisibleDisplayChars(value).trim().replace(/\s+/g, " ");
+}
+
+function disambiguateDisplayStrings(bases: readonly string[]): string[] {
+  const keys = bases.map(normalizeDisplayKey);
+  const counts = new Map<string, number>();
+  for (const key of keys) {
+    if (key === "") continue;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const used = new Set<string>();
+  for (const [key, count] of counts) {
+    if (count === 1) used.add(key);
+  }
+  return bases.map((base, index) => {
+    if (base === "") return "";
+    const key = keys[index]!;
+    if (key !== "" && (counts.get(key) ?? 0) === 1) return base;
+    const prefix = key === "" ? "(label)" : key;
+    let n = index + 1;
+    while (used.has(`${prefix} (#${n})`)) n += 1;
+    const unique = `${prefix} (#${n})`;
+    used.add(unique);
+    return unique;
+  });
+}
+
+function buildUniqueStepLabels(doc: JsonObject): string[] {
+  const rawLabels = array(doc.steps).map(item => text(object(item).label));
+  return array(doc.ruleResults).length > 0 ? disambiguateDisplayStrings(rawLabels) : rawLabels;
+}
+
+function phases(doc: JsonObject, stepLabels: readonly string[]): PhaseRef[] {
   return [
     { phase: "before" as const, value: object(doc.before) },
-    ...array(doc.steps).map(item => ({ phase: "step" as const, step: text(object(item).label), value: object(item) })),
+    ...array(doc.steps).map((item, index) => ({
+      phase: "step" as const,
+      step: stepLabels[index] ?? text(object(item).label),
+      value: object(item),
+    })),
     { phase: "after" as const, value: object(doc.after) },
   ];
 }
@@ -173,8 +262,8 @@ function stateValues(value: unknown): Record<string, StateValue> {
   return values;
 }
 /** Schema v1 to v3 documents have no capture records. */
-function captures(doc: JsonObject): RustEvidenceCapture[] {
-  return phases(doc).flatMap(ref => {
+function captures(doc: JsonObject, stepLabels: readonly string[]): RustEvidenceCapture[] {
+  return phases(doc, stepLabels).flatMap(ref => {
     if (typeof ref.value.capture !== "object" || ref.value.capture === null) return [];
     const capture = object(ref.value.capture);
     const field = (name: string) => typeof capture[name] === "string" ? text(capture[name]) : "unknown";
@@ -185,9 +274,14 @@ function captures(doc: JsonObject): RustEvidenceCapture[] {
     }];
   });
 }
-async function textArtifact(dir: DirHandle, ref: PhaseRef, artifact: JsonObject): Promise<RustEvidenceArtifact> {
+async function textArtifact(
+  dir: DirHandle,
+  ref: PhaseRef,
+  artifactIndex: number,
+  artifact: JsonObject,
+): Promise<RustEvidenceArtifact> {
   const entry: RustEvidenceArtifact = {
-    ...where(ref), kind: text(artifact.kind), origin: text(artifact.origin), label: text(artifact.label),
+    ...where(ref), artifactIndex, kind: text(artifact.kind), origin: text(artifact.origin), label: text(artifact.label),
     capturedAt: typeof artifact.capturedAt === "string" ? text(artifact.capturedAt) : "unknown",
     status: "missing",
   };
@@ -200,16 +294,408 @@ async function textArtifact(dir: DirHandle, ref: PhaseRef, artifact: JsonObject)
   };
 }
 
-async function textArtifacts(dir: DirHandle, doc: JsonObject): Promise<RustEvidenceArtifact[]> {
+async function textArtifacts(
+  dir: DirHandle,
+  doc: JsonObject,
+  stepLabels: readonly string[],
+): Promise<RustEvidenceArtifact[]> {
   const artifacts: RustEvidenceArtifact[] = [];
-  for (const ref of phases(doc)) {
-    for (const item of array(ref.value.artifacts)) {
-      const artifact = object(item);
+  for (const ref of phases(doc, stepLabels)) {
+    const rawList = array(ref.value.artifacts);
+    for (let i = 0; i < rawList.length; i += 1) {
+      const artifact = object(rawList[i]);
       if (artifact.kind === "screenshot" || typeof artifact.kind !== "string") continue;
-      artifacts.push(await textArtifact(dir, ref, artifact));
+      artifacts.push(await textArtifact(dir, ref, i, artifact));
     }
   }
   return artifacts;
+}
+
+const RESERVED_RUN_FILES = new Set(["evidence.json", "report.md", "report.html"]);
+const VALID_SCREENSHOT_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const VALID_SCREENSHOT_FORMATS = new Set(["png", "jpeg", "jpg", "webp"]);
+const METHOD_REQUIRED_KIND: Readonly<Record<string, string>> = {
+  "screenshot-review": "screenshot",
+  "tree-check": "tree",
+  "log-search": "log",
+};
+
+type DeclaredArtifactSlot =
+  | { status: "captured"; label: string; path: string; kind: string }
+  | { status: "unavailable"; label: string };
+
+interface DeclaredRuleArtifacts {
+  byPhaseSlots: Map<string, Array<DeclaredArtifactSlot | undefined>>;
+  displayPhaseByRaw: Map<string, string>;
+}
+
+function isBlankField(value: string): boolean {
+  return value.replace(/\u0085/g, "").trim() === "";
+}
+
+function isValidScreenshotArtifact(artifact: JsonObject): boolean {
+  const okMedia =
+    typeof artifact.mediaType === "string" && VALID_SCREENSHOT_MEDIA_TYPES.has(artifact.mediaType);
+  const okFormat =
+    typeof artifact.format === "string" && VALID_SCREENSHOT_FORMATS.has(artifact.format);
+  const okStatus = artifact.status === undefined || artifact.status === "captured";
+  return (okMedia || okFormat) && okStatus;
+}
+
+function isDeclarableCapturedArtifact(
+  artifact: JsonObject,
+): { label: string; path: string; kind: string } | undefined {
+  if (typeof artifact.label !== "string" || isBlankField(artifact.label)) return undefined;
+  if (typeof artifact.path !== "string" || !isSafeArtifactPath(artifact.path)) return undefined;
+  if (RESERVED_RUN_FILES.has(artifact.path)) return undefined;
+  if (artifact.kind === "screenshot") {
+    return isValidScreenshotArtifact(artifact)
+      ? { label: artifact.label, path: artifact.path, kind: "screenshot" }
+      : undefined;
+  }
+  if (typeof artifact.kind !== "string" || isBlankField(artifact.kind) || artifact.status !== "captured") {
+    return undefined;
+  }
+  return { label: artifact.label, path: artifact.path, kind: artifact.kind };
+}
+
+function isDeclarableUnavailableLabel(artifact: JsonObject): string | undefined {
+  if (artifact.status !== "unavailable" || artifact.path !== undefined) return undefined;
+  if (typeof artifact.label !== "string" || isBlankField(artifact.label)) return undefined;
+  if (typeof artifact.kind !== "string" || isBlankField(artifact.kind)) return undefined;
+  return artifact.label;
+}
+
+function rawPhaseEntries(
+  doc: JsonObject,
+  stepLabels: readonly string[],
+):
+  | {
+      entries: Array<{ key: string | undefined; value: JsonObject }>;
+      displayPhaseByRaw: Map<string, string>;
+    }
+  | undefined {
+  const entries: Array<{ key: string | undefined; value: JsonObject }> = [
+    { key: "before", value: object(doc.before) },
+  ];
+  const seenRawSteps = new Set<string>();
+  const displayPhaseByRaw = new Map<string, string>();
+  const rawSteps = array(doc.steps);
+  for (let i = 0; i < rawSteps.length; i += 1) {
+    const step = object(rawSteps[i]);
+    if (typeof step.label === "string" && !isBlankField(step.label)) {
+      if (seenRawSteps.has(step.label)) return undefined;
+      seenRawSteps.add(step.label);
+      const key = `step:${step.label}`;
+      entries.push({ key, value: step });
+      displayPhaseByRaw.set(key, `step:${stepLabels[i] ?? text(step.label)}`);
+    } else {
+      entries.push({ key: undefined, value: step });
+    }
+  }
+  entries.push({ key: "after", value: object(doc.after) });
+  return { entries, displayPhaseByRaw };
+}
+
+function indexDeclaredArtifact(artifact: JsonObject): DeclaredArtifactSlot | undefined {
+  const unavailableLabel = isDeclarableUnavailableLabel(artifact);
+  if (unavailableLabel !== undefined) {
+    return { status: "unavailable", label: unavailableLabel };
+  }
+  const captured = isDeclarableCapturedArtifact(artifact);
+  if (captured === undefined) return undefined;
+  return { status: "captured", label: captured.label, path: captured.path, kind: captured.kind };
+}
+
+function declaredRuleArtifacts(
+  doc: JsonObject,
+  stepLabels: readonly string[],
+): DeclaredRuleArtifacts | undefined {
+  const parsed = rawPhaseEntries(doc, stepLabels);
+  if (parsed === undefined) return undefined;
+  const byPhaseSlots = new Map<string, Array<DeclaredArtifactSlot | undefined>>();
+  for (const entry of parsed.entries) {
+    const slots: Array<DeclaredArtifactSlot | undefined> = [];
+    if (entry.key !== undefined) {
+      byPhaseSlots.set(entry.key, slots);
+    }
+    for (const item of array(entry.value.artifacts)) {
+      slots.push(indexDeclaredArtifact(object(item)));
+    }
+  }
+  return { byPhaseSlots, displayPhaseByRaw: parsed.displayPhaseByRaw };
+}
+
+function canonicalRulePhaseKey(rawPhase: string | undefined): string | undefined {
+  if (rawPhase === undefined) return "";
+  if (rawPhase === "before" || rawPhase === "after") return rawPhase;
+  if (rawPhase.startsWith("step:")) {
+    return isBlankField(rawPhase.slice(5)) ? undefined : rawPhase;
+  }
+  return `step:${rawPhase}`;
+}
+
+const RULE_METHODS = new Set(["tree-check", "log-search", "screenshot-review", "uncheckable"]);
+const RULE_STATUSES = new Set(["passed", "failed", "unverified"]);
+
+function lookupIndexedRuleSlot(
+  item: JsonObject,
+  declared: DeclaredRuleArtifacts,
+  rawRulePhase: string | undefined,
+): { slot: DeclaredArtifactSlot; displayPhase: string; artifactIndex: number } | undefined {
+  if (typeof item.phase !== "string" || isBlankField(item.phase)) return undefined;
+  const idx = item.artifactIndex;
+  if (typeof idx !== "number" || !Number.isInteger(idx) || idx < 0) return undefined;
+  const linkPhaseKey = canonicalRulePhaseKey(item.phase);
+  if (linkPhaseKey === undefined) return undefined;
+  if (rawRulePhase !== undefined && linkPhaseKey !== canonicalRulePhaseKey(rawRulePhase)) {
+    return undefined;
+  }
+  const slot = declared.byPhaseSlots.get(linkPhaseKey)?.[idx];
+  const displayPhase = formatDisplayRulePhase(item.phase, declared);
+  if (slot === undefined || displayPhase === undefined) return undefined;
+  return { slot, displayPhase, artifactIndex: idx };
+}
+
+function matchesLegacySlot(item: JsonObject, slot: DeclaredArtifactSlot | undefined): boolean {
+  if (slot === undefined) return false;
+  if (item.status === "unavailable") {
+    return item.path === undefined && slot.status === "unavailable" && slot.label === item.label;
+  }
+  return (
+    item.status === "captured" &&
+    slot.status === "captured" &&
+    slot.label === item.label &&
+    slot.path === item.path
+  );
+}
+
+function resolveUniqueLegacySlot(
+  item: JsonObject,
+  declared: DeclaredRuleArtifacts,
+  rawRulePhase: string | undefined,
+): { slot: DeclaredArtifactSlot; displayPhase: string; artifactIndex: number } | undefined {
+  const phaseKeys =
+    rawRulePhase !== undefined
+      ? [canonicalRulePhaseKey(rawRulePhase)].filter((k): k is string => k !== undefined)
+      : [...declared.byPhaseSlots.keys()];
+  let found: { slot: DeclaredArtifactSlot; displayPhase: string; artifactIndex: number } | undefined;
+  for (const phaseKey of phaseKeys) {
+    const slots = declared.byPhaseSlots.get(phaseKey);
+    const displayPhase = formatDisplayRulePhase(phaseKey, declared);
+    if (slots === undefined || displayPhase === undefined) continue;
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i];
+      if (!matchesLegacySlot(item, slot)) continue;
+      if (found !== undefined) return undefined;
+      found = { slot: slot!, displayPhase, artifactIndex: i };
+    }
+  }
+  return found;
+}
+
+async function buildResolvedRuleLink(
+  dir: DirHandle,
+  item: JsonObject,
+  resolved: { slot: DeclaredArtifactSlot; displayPhase: string; artifactIndex: number },
+): Promise<{ link: RustEvidenceRuleLink; kinds: Set<string> | undefined } | undefined> {
+  const { slot, displayPhase, artifactIndex } = resolved;
+  const base = { phase: displayPhase, artifactIndex, label: text(item.label) };
+  if (item.status === "unavailable") {
+    if (item.path !== undefined || slot.status !== "unavailable" || slot.label !== item.label) {
+      return undefined;
+    }
+    return { link: { ...base, status: "unavailable" }, kinds: undefined };
+  }
+  if (item.status !== "captured" || slot.status !== "captured") return undefined;
+  if (slot.label !== item.label || slot.path !== item.path) return undefined;
+  const found = await artifactExists(dir, slot.path);
+  return {
+    link: { ...base, path: text(slot.path), status: found ? "captured" : "missing" },
+    kinds: new Set([slot.kind]),
+  };
+}
+
+async function parseRuleLink(
+  dir: DirHandle,
+  raw: unknown,
+  declared: DeclaredRuleArtifacts,
+  rawRulePhase: string | undefined,
+): Promise<{ link: RustEvidenceRuleLink; kinds: Set<string> | undefined } | undefined> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const item = raw as JsonObject;
+  if (typeof item.label !== "string" || isBlankField(item.label)) return undefined;
+  const hasPhase = item.phase !== undefined;
+  const hasIndex = item.artifactIndex !== undefined;
+  if (hasPhase !== hasIndex) return undefined;
+  const resolved = hasPhase
+    ? lookupIndexedRuleSlot(item, declared, rawRulePhase)
+    : resolveUniqueLegacySlot(item, declared, rawRulePhase);
+  return resolved === undefined ? undefined : buildResolvedRuleLink(dir, item, resolved);
+}
+
+function hasValidRuleSemantics(
+  item: JsonObject,
+  method: string,
+  status: string,
+  hasMethodArtifact: boolean,
+): boolean {
+  if (method === "uncheckable" && status !== "unverified") return false;
+  if (method === "log-search" && status === "passed") {
+    const rawSummary = typeof item.summary === "string" ? item.summary.toLowerCase() : "";
+    if (!rawSummary.includes("not found in this run")) {
+      return false;
+    }
+  }
+  return status === "unverified" || hasMethodArtifact;
+}
+
+function hasRequiredRuleStrings(item: JsonObject): boolean {
+  for (const field of ["id", "title", "source", "version", "scope", "summary"]) {
+    const val = item[field];
+    if (typeof val !== "string" || isBlankField(val)) return false;
+  }
+  return true;
+}
+
+async function parseRuleLinks(
+  dir: DirHandle,
+  evidence: unknown[],
+  declared: DeclaredRuleArtifacts,
+  rawRulePhase: string | undefined,
+  method: string,
+): Promise<{ links: RustEvidenceRuleLink[]; hasMethodArtifact: boolean } | undefined> {
+  const requiredKind = METHOD_REQUIRED_KIND[method];
+  const links: RustEvidenceRuleLink[] = [];
+  let hasMethodArtifact = false;
+  for (const ev of evidence) {
+    const parsed = await parseRuleLink(dir, ev, declared, rawRulePhase);
+    if (parsed === undefined) return undefined;
+    if (requiredKind !== undefined && parsed.kinds?.has(requiredKind) === true) {
+      hasMethodArtifact = true;
+    }
+    links.push(parsed.link);
+  }
+  return { links, hasMethodArtifact };
+}
+
+function parseOptionalRuleString(value: unknown): { ok: boolean; raw?: string } {
+  if (value === undefined) return { ok: true };
+  if (typeof value !== "string" || isBlankField(value)) return { ok: false };
+  return { ok: true, raw: value };
+}
+
+function asValidRuleObject(raw: unknown): {
+  item: JsonObject;
+  method: RustEvidenceRuleResult["method"];
+  status: RustEvidenceRuleResult["status"];
+  evidence: unknown[];
+} | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const item = raw as JsonObject;
+  const method = item.method;
+  const status = item.status;
+  if (typeof method !== "string" || !RULE_METHODS.has(method)) return undefined;
+  if (typeof status !== "string" || !RULE_STATUSES.has(status)) return undefined;
+  if (!hasRequiredRuleStrings(item) || !Array.isArray(item.evidence)) return undefined;
+  return {
+    item,
+    method: method as RustEvidenceRuleResult["method"],
+    status: status as RustEvidenceRuleResult["status"],
+    evidence: item.evidence,
+  };
+}
+
+function formatDisplayRulePhase(
+  rawPhase: string | undefined,
+  declared: DeclaredRuleArtifacts,
+): string | undefined {
+  if (rawPhase === undefined) return undefined;
+  const canonical = canonicalRulePhaseKey(rawPhase);
+  if (canonical !== undefined && declared.displayPhaseByRaw.has(canonical)) {
+    return declared.displayPhaseByRaw.get(canonical);
+  }
+  return text(rawPhase);
+}
+
+async function parseOneRuleResult(
+  dir: DirHandle,
+  raw: unknown,
+  declared: DeclaredRuleArtifacts,
+): Promise<{ result: RustEvidenceRuleResult; rawIdentity: string; rawPhaseKey: string } | undefined> {
+  const valid = asValidRuleObject(raw);
+  if (valid === undefined) return undefined;
+  const { item, method, status, evidence } = valid;
+  const rawPhase = parseOptionalRuleString(item.phase);
+  const rawDeviceState = parseOptionalRuleString(item.deviceState);
+  const rawFindingNote = parseOptionalRuleString(item.findingNote);
+  if (!rawPhase.ok || !rawDeviceState.ok || !rawFindingNote.ok) return undefined;
+  const rawPhaseKey = canonicalRulePhaseKey(rawPhase.raw);
+  if (rawPhaseKey === undefined || (rawPhase.raw !== undefined && !declared.byPhaseSlots.has(rawPhaseKey))) {
+    return undefined;
+  }
+  const parsedLinks = await parseRuleLinks(dir, evidence, declared, rawPhase.raw, method);
+  if (parsedLinks === undefined) return undefined;
+  if (!hasValidRuleSemantics(item, method, status, parsedLinks.hasMethodArtifact)) return undefined;
+  const displayPhase = formatDisplayRulePhase(rawPhase.raw, declared);
+  const result: RustEvidenceRuleResult = {
+    id: text(item.id), title: text(item.title), source: text(item.source),
+    version: text(item.version), method, status, scope: text(item.scope),
+    ...(displayPhase !== undefined ? { phase: displayPhase } : {}),
+    deviceState: rawDeviceState.raw !== undefined ? text(rawDeviceState.raw) : "unknown",
+    evidence: parsedLinks.links, summary: text(item.summary),
+    ...(rawFindingNote.raw !== undefined ? { findingNote: text(rawFindingNote.raw) } : {}),
+  };
+  return {
+    result,
+    rawIdentity: `${item.id as string}\0${rawPhaseKey}`,
+    rawPhaseKey,
+  };
+}
+
+function disambiguateRuleIdsByPhase(
+  entries: ReadonlyArray<{ result: RustEvidenceRuleResult; rawPhaseKey: string }>,
+): RustEvidenceRuleResult[] {
+  const indicesByPhase = new Map<string, number[]>();
+  for (let i = 0; i < entries.length; i += 1) {
+    const key = entries[i]!.rawPhaseKey;
+    const list = indicesByPhase.get(key) ?? [];
+    list.push(i);
+    indicesByPhase.set(key, list);
+  }
+  const results = entries.map((e) => e.result);
+  for (const indices of indicesByPhase.values()) {
+    const uniqueIds = disambiguateDisplayStrings(indices.map((i) => results[i]!.id));
+    for (let j = 0; j < indices.length; j += 1) {
+      const idx = indices[j]!;
+      const uniqueId = uniqueIds[j]!;
+      if (results[idx]!.id !== uniqueId) {
+        results[idx] = { ...results[idx]!, id: uniqueId };
+      }
+    }
+  }
+  return results;
+}
+
+async function ruleResults(
+  dir: DirHandle,
+  doc: JsonObject,
+  stepLabels: readonly string[],
+): Promise<RustEvidenceRuleResult[] | undefined> {
+  if (doc.ruleResults === undefined) return [];
+  if (!Array.isArray(doc.ruleResults)) return undefined;
+  const declared = declaredRuleArtifacts(doc, stepLabels);
+  if (declared === undefined) return undefined;
+  const parsedEntries: Array<{ result: RustEvidenceRuleResult; rawPhaseKey: string }> = [];
+  const seenRaw = new Set<string>();
+  for (const raw of doc.ruleResults) {
+    const parsed = await parseOneRuleResult(dir, raw, declared);
+    if (parsed === undefined) return undefined;
+    if (seenRaw.has(parsed.rawIdentity)) return undefined;
+    seenRaw.add(parsed.rawIdentity);
+    parsedEntries.push({ result: parsed.result, rawPhaseKey: parsed.rawPhaseKey });
+  }
+  return disambiguateRuleIdsByPhase(parsedEntries);
 }
 
 function validIdentity(doc: JsonObject, runId: string): boolean {
@@ -232,12 +718,15 @@ async function readEvidenceIn(dir: DirHandle): Promise<RustEvidenceRun | undefin
   const result: RustEvidenceRun = {
     source: "rust", state: "corrupt", runId: text(runId), projectId: "", createdAt: "",
     scenario: "", outcome: "corrupt", stepCount: 0, checks: [], limitations: [],
-    screenshots: [], missingScreenshots: [], captures: [], artifacts: [], dir: text(dir.dir),
+    screenshots: [], missingScreenshots: [], captures: [], artifacts: [], ruleResults: [], dir: text(dir.dir),
     reportPath: report?.isFile() === true && !report.isSymbolicLink() ? text(path.join(dir.dir, "report.md")) : "",
   };
   try {
     const doc = object(await readDocument(dir));
     if (!validIdentity(doc, runId)) return result;
+    const stepLabels = buildUniqueStepLabels(doc);
+    const parsedRules = await ruleResults(dir, doc, stepLabels);
+    if (parsedRules === undefined) return result;
     return {
       ...result, state: "valid", projectId: text(doc.projectId), createdAt: text(doc.createdAt),
       scenario: text(doc.scenario), outcome: doc.outcome as RustEvidenceRun["outcome"],
@@ -248,8 +737,9 @@ async function readEvidenceIn(dir: DirHandle): Promise<RustEvidenceRun | undefin
       }),
       limitations: array(doc.limitations).filter(item => typeof item === "string").map(text),
       ...(await readScreenshots(dir, doc)),
-      captures: captures(doc),
-      artifacts: await textArtifacts(dir, doc),
+      captures: captures(doc, stepLabels),
+      artifacts: await textArtifacts(dir, doc, stepLabels),
+      ruleResults: parsedRules,
     };
   } catch {
     return result;
@@ -327,6 +817,7 @@ export async function listArtifactRuns(catalog: RunCatalog) {
 }
 
 export function renderRustEvidenceReport(run: RustEvidenceRun): string[] {
+  const showSlots = run.ruleResults.length > 0;
   return [
     `# Rust evidence: ${run.runId}`, `Scenario: ${run.scenario}`, `Outcome: ${run.outcome}`,
     `Steps: ${run.stepCount}`, "Checks:",
@@ -337,7 +828,34 @@ export function renderRustEvidenceReport(run: RustEvidenceRun): string[] {
     ...run.screenshots.map(name => `- ${name}`),
     ...run.missingScreenshots.map(name => `- missing ${name}`.trimEnd()),
     ...(run.captures.length === 0 ? [] : ["Captures:", ...run.captures.flatMap(captureLines)]),
-    ...(run.artifacts.length === 0 ? [] : ["Artifacts:", ...run.artifacts.map(artifactLine)]),
+    ...(run.artifacts.length === 0 ? [] : ["Artifacts:", ...run.artifacts.map(item => artifactLine(item, showSlots))]),
+    ...(run.ruleResults.length === 0 ? [] : ["Rules:", ...run.ruleResults.flatMap(ruleLines)]),
+  ];
+}
+
+function formatRuleEvidenceLink(ev: RustEvidenceRuleLink): string {
+  const slot =
+    ev.phase !== undefined && ev.artifactIndex !== undefined
+      ? `${ev.phase} #${ev.artifactIndex}: `
+      : "";
+  return ev.status === "captured" && ev.path !== undefined
+    ? `${slot}${ev.label} (${ev.path})`
+    : `${slot}${ev.label} (${ev.status})`;
+}
+
+function ruleLines(rule: RustEvidenceRuleResult): string[] {
+  const verdict = rule.method === "log-search" && rule.status === "passed"
+    ? `${rule.status} (not found in this run; log search is not proof of absence)`
+    : rule.status;
+  const phaseNote = rule.phase === undefined ? "" : `; phase: ${rule.phase}`;
+  const links = rule.evidence.map(formatRuleEvidenceLink).join(", ");
+  return [
+    `- ${rule.id}: ${verdict} [${rule.method}${phaseNote}]`,
+    `  title: ${rule.title}`,
+    `  rule: ${rule.source} v${rule.version}; scope: ${rule.scope}; device state: ${rule.deviceState}`,
+    `  evidence: ${links === "" ? "none" : links}`,
+    `  summary: ${rule.summary}`,
+    ...(rule.findingNote === undefined ? [] : [`  finding: ${rule.findingNote}`]),
   ];
 }
 
@@ -356,8 +874,9 @@ function captureLines(capture: RustEvidenceCapture): string[] {
     `  observed: ${stateLine(capture.observed)}`,
   ];
 }
-function artifactLine(artifact: RustEvidenceArtifact): string {
-  const head = `- ${phaseName(artifact)}: ${artifact.label} (${artifact.kind} from ${artifact.origin})`;
+function artifactLine(artifact: RustEvidenceArtifact, showSlot = false): string {
+  const slot = showSlot ? ` #${artifact.artifactIndex}` : "";
+  const head = `- ${phaseName(artifact)}${slot}: ${artifact.label} (${artifact.kind} from ${artifact.origin})`;
   if (artifact.status === "unavailable") return `${head}: unavailable at ${artifact.capturedAt}, ${artifact.reason ?? ""}`;
   if (artifact.status === "missing") return `${head}: missing ${artifact.path ?? ""}`.trimEnd();
   const size = artifact.bytes === undefined ? "" : `, ${artifact.bytes} bytes`;

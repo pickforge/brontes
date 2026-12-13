@@ -156,6 +156,7 @@ export {
   analyzeUiTreeAccessibility,
   ANDROID_A11Y_HEURISTIC_CHECKS,
   DEFAULT_MAX_A11Y_FINDINGS,
+  hasUsableLabel,
   MIN_TOUCH_TARGET_DP,
   parseUiBounds,
   pxToDp,
@@ -170,6 +171,8 @@ export {
   type AndroidAccessibilityUnknownCategory,
   type UiBounds,
 } from "./a11y-heuristics.js";
+
+export { parseStrictUiHierarchy } from "./strict-ui-tree.js";
 
 export {
   DEFAULT_LMK_QUIET_S,

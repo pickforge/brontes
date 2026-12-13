@@ -594,4 +594,126 @@ describe("pickforge-lab android (fake adb)", () => {
     const report = parseJson(result);
     expect(report.errors.join("\n")).toContain("No running android session");
   });
+
+  it("runs android a11y-check on a saved raw XML with --strict-labels and rejects blank or inherited labels (#353)", async () => {
+    const { env } = fakeAdbEnv();
+    const xmlFile = path.join(tmpDir, "strict-check.xml");
+    fs.writeFileSync(
+      xmlFile,
+      '<?xml version="1.0"?><hierarchy rotation="0">' +
+        '<node class="android.widget.Button" clickable="true" text="&#x200B;" bounds="[0,0][200,200]" />' +
+        '<node class="android.widget.Button" clickable="true" content-desc="&#x2800;" bounds="[0,200][200,400]" />' +
+        '<node class="android.widget.FrameLayout" clickable="true" bounds="[0,400][200,600]">' +
+        '<node class="android.widget.TextView" clickable="false" text="Child only" bounds="[0,400][200,600]" />' +
+        "</node>" +
+        '<node class="android.widget.Button" clickable="true" text="Save" bounds="[0,600][200,800]" />' +
+        "</hierarchy>",
+    );
+    const strict = await runCli(
+      ["android", "a11y-check", xmlFile, "--density", "320", "--strict-labels", "--json"],
+      env,
+    );
+    expect(strict.code).toBe(0);
+    const report = parseJson(strict);
+    expect(report.ok).toBe(true);
+    expect(report.strictLabels).toBe(true);
+    expect(report.sourceSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(report.counts).toEqual({
+      smallTouchTarget: 0,
+      unlabeledClickable: 3,
+      unmeasuredBounds: 0,
+    });
+
+    const unclosedFile = path.join(tmpDir, "unclosed-node.xml");
+    fs.writeFileSync(
+      unclosedFile,
+      '<?xml version="1.0"?><hierarchy rotation="0"><node class="android.widget.Button" clickable="true" text="Save" bounds="[0,0][200,200]"></hierarchy>',
+    );
+    const unclosed = await runCli(["android", "a11y-check", unclosedFile, "--strict-labels", "--json"], env);
+    expect(unclosed.code).toBe(1);
+    expect(parseJson(unclosed).errors.join("\n")).toMatch(/malformed or truncated/i);
+
+    const commentFile = path.join(tmpDir, "commented-only.xml");
+    fs.writeFileSync(
+      commentFile,
+      '<?xml version="1.0"?><hierarchy rotation="0"><!-- <node class="android.widget.Button" clickable="true" text="Save" bounds="[0,0][200,200]" /> --></hierarchy>',
+    );
+    const commented = await runCli(["android", "a11y-check", commentFile, "--density", "320", "--strict-labels", "--json"], env);
+    expect(commented.code).toBe(0);
+    const commentedReport = parseJson(commented);
+    expect(commentedReport.clickableNodes).toBe(0);
+    expect((commentedReport.checks as Array<{ status: string }>).every((c) => c.status === "unknown")).toBe(true);
+
+    const badUtf8File = path.join(tmpDir, "bad-utf8.xml");
+    fs.writeFileSync(
+      badUtf8File,
+      Buffer.concat([
+        Buffer.from('<?xml version="1.0"?><hierarchy rotation="0"><node class="android.widget.Button" clickable="true" text="'),
+        Buffer.from([0xff, 0xfe]),
+        Buffer.from('" bounds="[0,0][200,200]" /></hierarchy>'),
+      ]),
+    );
+    const badUtf8 = await runCli(["android", "a11y-check", badUtf8File, "--strict-labels", "--json"], env);
+    expect(badUtf8.code).toBe(1);
+    expect(parseJson(badUtf8).errors.join("\n")).toMatch(/valid UTF-8/i);
+
+    const dupProtoFile = path.join(tmpDir, "dup-proto.xml");
+    fs.writeFileSync(
+      dupProtoFile,
+      '<?xml version="1.0"?><hierarchy rotation="0"><node __proto__="a" __proto__="b" clickable="true" text="Save" bounds="[0,0][200,200]" /></hierarchy>',
+    );
+    const dupProto = await runCli(["android", "a11y-check", dupProtoFile, "--strict-labels", "--json"], env);
+    expect(dupProto.code).toBe(1);
+    expect(parseJson(dupProto).errors.join("\n")).toMatch(/malformed or truncated/i);
+
+    const doubleBomFile = path.join(tmpDir, "double-bom.xml");
+    fs.writeFileSync(
+      doubleBomFile,
+      Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf]),
+        Buffer.from('<?xml version="1.0"?><hierarchy rotation="0"><node clickable="true" text="Save" bounds="[0,0][200,200]" /></hierarchy>'),
+      ]),
+    );
+    const doubleBom = await runCli(["android", "a11y-check", doubleBomFile, "--strict-labels", "--json"], env);
+    expect(doubleBom.code).toBe(1);
+    expect(parseJson(doubleBom).errors.join("\n")).toMatch(/malformed or truncated/i);
+
+    const scopedFile = path.join(tmpDir, "scoped-package.xml");
+    fs.writeFileSync(
+      scopedFile,
+      '<?xml version="1.0"?><hierarchy rotation="0">' +
+        '<node package="com.android.systemui" class="android.widget.ImageButton" clickable="true" text="" bounds="[0,0][20,20]" />' +
+        '<node package="com.example.app" class="android.widget.Button" clickable="true" text="Save" bounds="[0,100][200,300]" />' +
+        "</hierarchy>",
+    );
+    const scopedPass = await runCli(
+      [
+        "android",
+        "a11y-check",
+        scopedFile,
+        "--density",
+        "320",
+        "--strict-labels",
+        "--package",
+        "com.example.app",
+        "--json",
+      ],
+      env,
+    );
+    expect(scopedPass.code).toBe(0);
+    const scopedReport = parseJson(scopedPass);
+    expect(scopedReport.package).toBe("com.example.app");
+    expect(scopedReport.clickableNodes).toBe(1);
+    expect(scopedReport.counts).toEqual({
+      smallTouchTarget: 0,
+      unlabeledClickable: 0,
+      unmeasuredBounds: 0,
+    });
+    const scopedMissing = await runCli(
+      ["android", "a11y-check", scopedFile, "--package", "com.missing.app", "--json"],
+      env,
+    );
+    expect(scopedMissing.code).toBe(1);
+    expect(parseJson(scopedMissing).errors.join("\n")).toMatch(/no nodes for package/i);
+  }, cliSpawnTimeout(8));
 });

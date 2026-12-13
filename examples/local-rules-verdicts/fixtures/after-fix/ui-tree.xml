@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.LinearLayout" package="dev.pickforge.examples.intake" content-desc="" clickable="false" enabled="true" bounds="[0,0][1080,2400]">
+    <node index="0" text="Synthetic Patient Intake" resource-id="dev.pickforge.examples.intake:id/intake_title" class="android.widget.TextView" package="dev.pickforge.examples.intake" content-desc="" clickable="false" enabled="true" bounds="[42,180][890,274]" />
+    <node index="1" text="" resource-id="dev.pickforge.examples.intake:id/btn_quick_note" class="android.widget.ImageButton" package="dev.pickforge.examples.intake" content-desc="Add clinical note" clickable="true" enabled="true" bounds="[910,180][1036,306]" />
+    <node index="2" text="" resource-id="dev.pickforge.examples.intake:id/edit_patient_name" class="android.widget.EditText" package="dev.pickforge.examples.intake" content-desc="Synthetic patient name" clickable="true" enabled="true" bounds="[42,330][1038,478]" />
+    <node index="3" text="Save intake" resource-id="dev.pickforge.examples.intake:id/btn_save_intake" class="android.widget.Button" package="dev.pickforge.examples.intake" content-desc="" clickable="true" enabled="true" bounds="[42,520][1038,668]" />
+  </node>
+</hierarchy>

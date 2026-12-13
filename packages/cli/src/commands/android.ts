@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import {
+  analyzeUiHierarchyAccessibility,
   applyDeviceStateChange,
   assertUiTreeMaxChars,
   back,
@@ -20,6 +22,7 @@ import {
   logcat,
   maybeWaitForGuestReady,
   mutateAndroidSessionDeviceState,
+  parseStrictUiHierarchy,
   resetAndroidSessionDeviceState,
   resetDeviceState,
   ROTATION_DEGREES,
@@ -615,6 +618,141 @@ export async function runAndroidDeviceState(
         defaults: applied.defaults,
       },
       lines: [describeDisplayState(target.serial, applied.after)],
+    };
+  });
+}
+
+export interface AndroidA11yCheckOptions extends BaseCliOptions {
+  density?: string;
+  strictLabels?: boolean;
+  package?: string;
+}
+
+const MAX_A11Y_XML_BYTES = 4 * 1024 * 1024;
+
+function readSavedUiTreeBytes(xmlPath: string): { path: string; bytes: Buffer; sourceSha256: string } {
+  const resolved = path.resolve(xmlPath);
+  const flags =
+    fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+  const fd = fs.openSync(resolved, flags);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(`UI tree XML path is not a regular file: ${resolved}`);
+    }
+    if (stat.size > MAX_A11Y_XML_BYTES) {
+      throw new Error(`UI tree XML exceeds ${MAX_A11Y_XML_BYTES} bytes: ${resolved}`);
+    }
+    const chunks: Buffer[] = [];
+    const buf = Buffer.allocUnsafe(65_536);
+    let total = 0;
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_A11Y_XML_BYTES) {
+        throw new Error(`UI tree XML exceeds ${MAX_A11Y_XML_BYTES} bytes: ${resolved}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    const bytes = Buffer.concat(chunks, total);
+    const sourceSha256 = createHash("sha256").update(bytes).digest("hex");
+    return { path: resolved, bytes, sourceSha256 };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function decodeStrictUiTree(bytes: Buffer, resolvedPath: string) {
+  let xml: string;
+  try {
+    xml = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error(`UI tree XML is not valid UTF-8: ${resolvedPath}`);
+  }
+  const hierarchy = parseStrictUiHierarchy(xml);
+  if (hierarchy === null) {
+    throw new Error(
+      `UI tree XML is malformed or truncated (expected complete <hierarchy>...</hierarchy>): ${resolvedPath}`,
+    );
+  }
+  return hierarchy;
+}
+
+function filterHierarchyByPackage(
+  hierarchy: ReturnType<typeof decodeStrictUiTree>,
+  pkg: string,
+): ReturnType<typeof decodeStrictUiTree> {
+  const roots: typeof hierarchy.roots = [];
+  let nodeCount = 0;
+  const stack: Array<{ node: (typeof hierarchy.roots)[number]; parentTarget: typeof hierarchy.roots }> = [];
+  for (let i = hierarchy.roots.length - 1; i >= 0; i -= 1) {
+    stack.push({ node: hierarchy.roots[i]!, parentTarget: roots });
+  }
+  while (stack.length > 0) {
+    const { node, parentTarget } = stack.pop()!;
+    const matches = node.attrs.package === pkg;
+    let childTarget = roots;
+    if (matches) {
+      nodeCount += 1;
+      const copy = { attrs: node.attrs, children: [] as typeof hierarchy.roots };
+      parentTarget.push(copy);
+      childTarget = copy.children;
+    }
+    for (let i = node.children.length - 1; i >= 0; i -= 1) {
+      stack.push({ node: node.children[i]!, parentTarget: childTarget });
+    }
+  }
+  return {
+    ...(hierarchy.rotation === undefined ? {} : { rotation: hierarchy.rotation }),
+    roots,
+    nodeCount,
+  };
+}
+
+export async function runAndroidA11yCheck(
+  xmlPath: string,
+  opts: AndroidA11yCheckOptions,
+): Promise<number> {
+  return runReported(opts, async () => {
+    const density =
+      opts.density === undefined ? undefined : parseIntArg(opts.density, "--density");
+    if (density !== undefined && density <= 0) {
+      throw new Error("--density must be a positive integer");
+    }
+    const targetPackage = opts.package?.trim();
+    if (opts.package !== undefined && (targetPackage === undefined || targetPackage.length === 0)) {
+      throw new Error("--package must be a non-empty Android package name");
+    }
+    const strictLabels = opts.strictLabels === true;
+    const saved = readSavedUiTreeBytes(xmlPath);
+    const fullHierarchy = decodeStrictUiTree(saved.bytes, saved.path);
+    const hierarchy =
+      targetPackage === undefined
+        ? fullHierarchy
+        : filterHierarchyByPackage(fullHierarchy, targetPackage);
+    if (targetPackage !== undefined && hierarchy.nodeCount === 0) {
+      throw new Error(
+        `UI tree XML contains no nodes for package "${targetPackage}": ${saved.path}`,
+      );
+    }
+    const report = analyzeUiHierarchyAccessibility(hierarchy, {
+      ...(density === undefined ? {} : { density }),
+      redact: redactSecrets,
+      requireOwnUsableLabel: strictLabels,
+    });
+    return {
+      data: {
+        path: saved.path,
+        sourceSha256: saved.sourceSha256,
+        strictLabels,
+        ...(targetPackage === undefined ? {} : { package: targetPackage }),
+        ...report,
+      },
+      lines: [
+        `checked ${saved.path} (${report.clickableNodes} clickable, strictLabels=${strictLabels}${targetPackage === undefined ? "" : `, package=${targetPackage}`}, sha256=${saved.sourceSha256})`,
+        ...report.checks.map((c) => `${c.name}: ${c.status} — ${c.summary}`),
+      ],
     };
   });
 }

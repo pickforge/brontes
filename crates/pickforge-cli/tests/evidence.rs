@@ -783,3 +783,755 @@ fn records_unknown_check_status_for_heuristic_accessibility_checks() {
     assert!(report.contains("**heuristic:android-overlap** (Unknown)"));
     assert!(report.contains("**heuristic:android-contrast** (Unknown)"));
 }
+
+#[test]
+fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() {
+    let (_temp, project, env, state) = fixture();
+    let dir = state.parent().unwrap();
+    let tree_fail = dir.join("ui-tree-fail.xml");
+    let tree_pass = dir.join("ui-tree-pass.xml");
+    let log_fail = dir.join("logcat-fail.txt");
+    let log_pass = dir.join("logcat-pass.txt");
+    std::fs::write(
+        &tree_fail,
+        "<hierarchy><node clickable=\"true\"/></hierarchy>",
+    )
+    .unwrap();
+    std::fs::write(
+        &tree_pass,
+        "<hierarchy><node clickable=\"true\" content-desc=\"Add note\"/></hierarchy>",
+    )
+    .unwrap();
+    std::fs::write(&log_fail, "I/Intake: Saved SYNTH-MRN-9001\n").unwrap();
+    std::fs::write(&log_pass, "I/Intake: Saved status=ok\n").unwrap();
+
+    let build_envelope = |tree: &Path, log: &Path, log_passed: bool, label_passed: bool| {
+        serde_json::json!({
+            "schemaVersion": 4,
+            "scenario": "Patient intake rules check",
+            "outcome": if log_passed && label_passed { "passed" } else { "failed" },
+            "before": {
+                "summary": "Captured intake screen and logcat",
+                "capture": {
+                    "capturedAt": "2026-10-28T16:00:00Z",
+                    "appBuild": "0.1.0-debug",
+                    "observed": { "density": 420, "fontScale": 1.0, "darkMode": false, "locale": "en-US" }
+                },
+                "observations": [],
+                "artifacts": [
+                    { "kind": "tree", "origin": "android-ui-tree", "label": "Intake UI tree", "source": tree, "capturedAt": "2026-10-28T16:00:00Z" },
+                    { "kind": "log", "origin": "android-logcat", "label": "Intake logcat", "source": log, "capturedAt": "2026-10-28T16:00:01Z" }
+                ]
+            },
+            "after": { "summary": "Completed rules pass", "observations": [], "artifacts": [] },
+            "sourceChanges": [],
+            "checks": [],
+            "ruleResults": [
+                {
+                    "id": "R-A11Y-LABEL",
+                    "title": "Every tappable control has a label",
+                    "source": "examples/local-rules-verdicts/rules.md",
+                    "version": "1.0",
+                    "method": "tree-check",
+                    "status": if label_passed { "passed" } else { "failed" },
+                    "scope": "PatientIntakeActivity intake form",
+                    "phase": "before",
+                    "evidence": ["Intake UI tree"],
+                    "summary": if label_passed { "All tappable controls expose labels." } else { "btn_quick_note lacks label; token=ghp_123456789012345678901234567890123456" }
+                },
+                {
+                    "id": "R-PRIV-LOGCAT-CANARY",
+                    "title": "Synthetic patient identifiers never reach logcat",
+                    "source": "examples/local-rules-verdicts/rules.md",
+                    "version": "1.0",
+                    "method": "log-search",
+                    "status": if log_passed { "passed" } else { "failed" },
+                    "scope": "PatientIntakeActivity save flow",
+                    "phase": "before",
+                    "evidence": ["Intake logcat"],
+                    "summary": if log_passed { "Synthetic canary SYNTH-MRN-9001 was not found in this run." } else { "Found SYNTH-MRN-9001 in logcat." }
+                },
+                {
+                    "id": "R-A11Y-CONTRAST",
+                    "title": "Body text contrast ratio is at least 4.5:1",
+                    "source": "examples/local-rules-verdicts/rules.md",
+                    "version": "1.0",
+                    "method": "uncheckable",
+                    "status": "unverified",
+                    "scope": "PatientIntakeActivity intake form",
+                    "phase": "before",
+                    "evidence": ["Intake UI tree"],
+                    "summary": "Pickforge cannot compute contrast ratio from UI tree alone."
+                }
+            ]
+        })
+    };
+
+    // 1. Seeded failures recorded with resolved artifact links, auto deviceState, and secret redaction.
+    let failing = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&build_envelope(&tree_fail, &log_fail, false, false)).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_300),
+    )
+    .unwrap();
+    let fail_doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&failing.evidence_path).unwrap()).unwrap();
+    let fail_rules = fail_doc["ruleResults"].as_array().unwrap();
+    assert_eq!(fail_rules.len(), 3);
+    assert_eq!(fail_rules[0]["status"], "failed");
+    assert_eq!(
+        fail_rules[0]["source"],
+        "examples/local-rules-verdicts/rules.md"
+    );
+    assert_eq!(fail_rules[0]["version"], "1.0");
+    assert!(fail_rules[0]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("density=420"));
+    assert_eq!(fail_rules[0]["evidence"][0]["status"], "captured");
+    assert!(!fail_rules[0]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("ghp_123456"));
+    assert_eq!(fail_rules[1]["status"], "failed");
+    assert_eq!(fail_rules[2]["status"], "unverified");
+
+    // 2. Fix failures and rerun: checkable rules pass, log-search keeps non-proof disclaimer, uncheckable stays unverified.
+    let passing = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&build_envelope(&tree_pass, &log_pass, true, true)).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_400),
+    )
+    .unwrap();
+    let pass_report = std::fs::read_to_string(&passing.report_path).unwrap();
+    assert!(pass_report.contains("## Rule verdicts"));
+    assert!(pass_report.contains("R-A11Y-LABEL"));
+    assert!(pass_report.contains("not found in this run; log search is not proof of absence"));
+    assert!(pass_report.contains(
+        "**R-A11Y-CONTRAST** — Body text contrast ratio is at least 4.5:1 (unverified, uncheckable; phase: before)"
+    ));
+
+    // 3. Reject epistemic violations: uncheckable marked passed, log-search missing disclaimer, ungrounded verdict, unknown evidence label.
+    let mut bad_uncheckable = build_envelope(&tree_pass, &log_pass, true, true);
+    bad_uncheckable["ruleResults"][2]["status"] = serde_json::json!("passed");
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&bad_uncheckable).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    let mut bad_log_claim = build_envelope(&tree_pass, &log_pass, true, true);
+    bad_log_claim["ruleResults"][1]["summary"] = serde_json::json!("Proven absent from app.");
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&bad_log_claim).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    let mut bad_ungrounded = build_envelope(&tree_pass, &log_pass, true, true);
+    bad_ungrounded["ruleResults"][0]["evidence"] = serde_json::json!([]);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&bad_ungrounded).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    let mut bad_label = build_envelope(&tree_pass, &log_pass, true, true);
+    bad_label["ruleResults"][0]["evidence"] = serde_json::json!(["Nonexistent artifact"]);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&bad_label).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    // 4. Pre-redaction label resolution: redaction must never alias an unknown label to a present artifact,
+    //    and error messages must never echo unredacted secrets from rejected labels.
+    let mut alias_attempt = build_envelope(&tree_pass, &log_pass, true, true);
+    alias_attempt["before"]["artifacts"][1]["label"] =
+        serde_json::json!("log token=synthetic-present");
+    alias_attempt["ruleResults"][1]["evidence"] =
+        serde_json::json!(["log token=synthetic-missing"]);
+    let alias_err = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&alias_attempt).unwrap(),
+        UNIX_EPOCH,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(!alias_err.contains("synthetic-missing"));
+    assert!(alias_err.contains("[REDACTED]"));
+
+    // 5. Phase-consistent device state, strict phase scoping, step:<label> support, and multi-phase rejection.
+    let mut phase_case = build_envelope(&tree_pass, &log_pass, true, true);
+    phase_case["before"]["capture"]["observed"]["density"] = serde_json::json!(320);
+    phase_case["after"]["capture"] = serde_json::json!({
+        "capturedAt": "2026-10-28T16:01:00Z",
+        "observed": { "density": 560 }
+    });
+    phase_case["after"]["artifacts"] = serde_json::json!([
+        { "kind": "log", "origin": "android-logcat", "label": "After logcat", "source": &log_pass, "capturedAt": "2026-10-28T16:01:00Z" }
+    ]);
+    phase_case["steps"] = serde_json::json!([
+        {
+            "label": "toggle",
+            "summary": "Toggled view",
+            "capture": { "capturedAt": "2026-10-28T16:00:30Z", "observed": { "density": 480 } },
+            "observations": [],
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "Step tree", "source": &tree_pass, "capturedAt": "2026-10-28T16:00:30Z" }
+            ]
+        }
+    ]);
+    phase_case["ruleResults"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("phase");
+    phase_case["ruleResults"][2]["phase"] = serde_json::json!("step:toggle");
+    phase_case["ruleResults"][2]["evidence"] = serde_json::json!(["Step tree"]);
+    let phased = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&phase_case).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_500),
+    )
+    .unwrap();
+    let phased_doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&phased.evidence_path).unwrap()).unwrap();
+    assert!(phased_doc["ruleResults"][0]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("density=320"));
+    assert!(!phased_doc["ruleResults"][0]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("560"));
+    assert_eq!(phased_doc["ruleResults"][2]["phase"], "step:toggle");
+    assert!(phased_doc["ruleResults"][2]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("density=480"));
+
+    // A step literally named "before" must stay distinct from the run's "before" phase.
+    let mut before_step_case = build_envelope(&tree_pass, &log_pass, true, true);
+    before_step_case["before"]["capture"]["observed"]["density"] = serde_json::json!(320);
+    before_step_case["steps"] = serde_json::json!([
+        {
+            "label": "before",
+            "summary": "Step named before",
+            "capture": { "capturedAt": "2026-10-28T16:00:30Z", "observed": { "density": 560 } },
+            "observations": [],
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "Step before tree", "source": &tree_pass, "capturedAt": "2026-10-28T16:00:30Z" }
+            ]
+        }
+    ]);
+    let mut step_rule = before_step_case["ruleResults"][0].clone();
+    step_rule["phase"] = serde_json::json!("step:before");
+    step_rule["evidence"] = serde_json::json!(["Step before tree"]);
+    before_step_case["ruleResults"]
+        .as_array_mut()
+        .unwrap()
+        .push(step_rule);
+    let before_step_recorded = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&before_step_case).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_600),
+    )
+    .unwrap();
+    let before_step_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&before_step_recorded.evidence_path).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(before_step_doc["ruleResults"][0]["phase"], "before");
+    assert!(before_step_doc["ruleResults"][0]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("density=320"));
+    assert_eq!(before_step_doc["ruleResults"][3]["phase"], "step:before");
+    assert!(before_step_doc["ruleResults"][3]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("density=560"));
+
+    let mut wrong_phase = phase_case.clone();
+    wrong_phase["ruleResults"][0]["phase"] = serde_json::json!("after");
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&wrong_phase).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    let mut multi_phase = phase_case.clone();
+    multi_phase["ruleResults"][0]["evidence"] =
+        serde_json::json!(["Intake UI tree", "After logcat"]);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&multi_phase).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    // 6. Whitespace-only (including Unicode BOM U+FEFF) rule fields must be rejected so writer and reader agree.
+    for blank in ["   ", "\u{FEFF}"] {
+        let mut blank_id = build_envelope(&tree_pass, &log_pass, true, true);
+        blank_id["ruleResults"][0]["id"] = serde_json::json!(blank);
+        assert!(record_at(
+            &project,
+            &env,
+            &serde_json::to_vec(&blank_id).unwrap(),
+            UNIX_EPOCH
+        )
+        .is_err());
+    }
+
+    // 7. A passing/failed rule must link at least one captured artifact matching its method kind.
+    let mut wrong_kind = build_envelope(&tree_pass, &log_pass, true, true);
+    wrong_kind["ruleResults"][0]["method"] = serde_json::json!("screenshot-review");
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&wrong_kind).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    // 8. Passing log-search qualifier must survive redaction, and blank step labels must be rejected.
+    let mut redacted_qualifier = build_envelope(&tree_pass, &log_pass, true, true);
+    redacted_qualifier["ruleResults"][1]["summary"] =
+        serde_json::json!(r#"Example log token="not found in this run""#);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&redacted_qualifier).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    let mut blank_step = build_envelope(&tree_pass, &log_pass, true, true);
+    blank_step["steps"] = serde_json::json!([
+        {
+            "label": "   ",
+            "summary": "Blank step",
+            "observations": [],
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "Blank step tree", "source": &tree_pass, "capturedAt": "2026-10-28T16:00:30Z" }
+            ]
+        }
+    ]);
+    blank_step["ruleResults"][0]["phase"] = serde_json::json!("step:   ");
+    blank_step["ruleResults"][0]["evidence"] = serde_json::json!(["Blank step tree"]);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&blank_step).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    // 9. Rule evidence links preserve exact phase + artifactIndex even when redaction makes labels collide.
+    let mut colliding_unavailable = build_envelope(&tree_pass, &log_pass, true, true);
+    colliding_unavailable["before"]["artifacts"] = serde_json::json!([
+        { "kind": "tree", "origin": "android-ui-tree", "label": "Tree token=alpha", "unavailable": "first timeout", "capturedAt": "2026-10-28T16:00:00Z" },
+        { "kind": "tree", "origin": "android-ui-tree", "label": "Tree token=beta", "unavailable": "second timeout", "capturedAt": "2026-10-28T16:00:01Z" }
+    ]);
+    colliding_unavailable["ruleResults"] = serde_json::json!([
+        {
+            "id": "R-A11Y-LABEL",
+            "title": "Every tappable control has a label",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "PatientIntakeActivity intake form",
+            "phase": "before",
+            "evidence": ["Tree token=beta"],
+            "summary": "Tree capture timed out on second attempt."
+        }
+    ]);
+    let unavail_rec = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&colliding_unavailable).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_500),
+    )
+    .unwrap();
+    let unavail_doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&unavail_rec.evidence_path).unwrap())
+            .unwrap();
+    let link = &unavail_doc["ruleResults"][0]["evidence"][0];
+    assert_eq!(link["phase"], "before");
+    assert_eq!(link["artifactIndex"], 1);
+    assert_eq!(link["status"], "unavailable");
+    assert_eq!(link["label"], "Tree token=[REDACTED]");
+    let unavail_report = std::fs::read_to_string(&unavail_rec.report_path).unwrap();
+    assert!(unavail_report.contains(r"[before #1] Tree token=\[REDACTED\]"));
+    assert!(unavail_report.contains(r"Tree token=\[REDACTED\] (before #1, unavailable)"));
+
+    // 10. Distinct step names whose whitespace collapses identically in Markdown (`save intake`
+    //     vs `save  intake`) must get distinct visible phase slots in both artifact rows and
+    //     rule verdict evidence links.
+    let mut ws_collision = build_envelope(&tree_pass, &log_pass, true, true);
+    ws_collision["steps"] = serde_json::json!([
+        {
+            "label": "save intake",
+            "summary": "First save attempt.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "Intake tree", "unavailable": "first timeout", "capturedAt": "2026-10-28T16:01:00Z" }
+            ]
+        },
+        {
+            "label": "save  intake",
+            "summary": "Second save attempt.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "Intake tree", "unavailable": "second timeout", "capturedAt": "2026-10-28T16:01:01Z" }
+            ]
+        }
+    ]);
+    ws_collision["checks"] = serde_json::json!([
+        { "name": "intake-check", "status": "passed", "step": "save  intake", "summary": "Checked second step." }
+    ]);
+    ws_collision["ruleResults"] = serde_json::json!([
+        {
+            "id": "R check",
+            "title": "Every tappable control has a label",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "PatientIntakeActivity intake form",
+            "phase": "step:save  intake",
+            "evidence": ["Intake tree"],
+            "summary": "Second capture timed out."
+        },
+        {
+            "id": "R  check",
+            "title": "Every tappable control has a label (duplicate whitespace id)",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "PatientIntakeActivity intake form",
+            "phase": "step:save  intake",
+            "evidence": ["Intake tree"],
+            "summary": "Second capture timed out."
+        }
+    ]);
+    let ws_rec = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&ws_collision).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_600),
+    )
+    .unwrap();
+    let ws_report = std::fs::read_to_string(&ws_rec.report_path).unwrap();
+    assert!(
+        ws_report.contains("[step:save intake (1) #0] Intake tree"),
+        "{ws_report}"
+    );
+    assert!(
+        ws_report.contains("[step:save intake (2) #0] Intake tree"),
+        "{ws_report}"
+    );
+    assert!(
+        ws_report.contains("; step: save intake (2)): Checked second step."),
+        "{ws_report}"
+    );
+    assert!(ws_report.contains("- **R check (1)** —"), "{ws_report}");
+    assert!(ws_report.contains("- **R check (2)** —"), "{ws_report}");
+    assert!(
+        ws_report.contains("phase: step:save intake (2)"),
+        "{ws_report}"
+    );
+    assert!(
+        ws_report.contains("Intake tree (step:save intake (2) #0, unavailable)"),
+        "{ws_report}"
+    );
+    // Without ruleResults, whitespace-colliding step labels are NOT renamed (byte-exact legacy compatibility).
+    let mut legacy_ws = ws_collision.clone();
+    legacy_ws.as_object_mut().unwrap().remove("ruleResults");
+    let legacy_rec = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&legacy_ws).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_660),
+    )
+    .unwrap();
+    let legacy_report = std::fs::read_to_string(&legacy_rec.report_path).unwrap();
+    assert!(
+        !legacy_report.contains("save intake (1)"),
+        "{legacy_report}"
+    );
+    assert!(
+        !legacy_report.contains("save intake (2)"),
+        "{legacy_report}"
+    );
+    assert!(
+        legacy_report.contains("## Step: save intake"),
+        "{legacy_report}"
+    );
+    // Runs without ruleResults continue accepting legacy whitespace-only step labels (base behavior).
+    let mut legacy_space_step = build_envelope(&tree_pass, &log_pass, true, true);
+    legacy_space_step
+        .as_object_mut()
+        .unwrap()
+        .remove("ruleResults");
+    legacy_space_step["steps"] = serde_json::json!([
+        { "label": " ", "summary": "Legacy single-space step.", "artifacts": [] }
+    ]);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&legacy_space_step).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_720),
+    )
+    .is_ok());
+    // Entity-bearing step labels and rule IDs escape `&` in rule-bearing Markdown reports so
+    // `save&copy;` vs `save©` and `R&copy;` vs `R©` never render identically.
+    let mut entity_doc = build_envelope(&tree_pass, &log_pass, true, true);
+    entity_doc["steps"] = serde_json::json!([
+        {
+            "label": "save&copy;",
+            "summary": "Entity step.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "T1", "unavailable": "timeout", "capturedAt": "2026-10-28T16:02:00Z" }
+            ]
+        },
+        {
+            "label": "save©",
+            "summary": "Literal copyright step.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "T1", "unavailable": "timeout", "capturedAt": "2026-10-28T16:02:01Z" }
+            ]
+        }
+    ]);
+    entity_doc["checks"] = serde_json::json!([
+        { "name": "c1", "status": "passed", "step": "save&copy;", "summary": "Entity check." }
+    ]);
+    entity_doc["ruleResults"] = serde_json::json!([
+        {
+            "id": "R&copy;",
+            "title": "Entity rule",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save&copy;",
+            "evidence": ["T1"],
+            "summary": "Unverified."
+        },
+        {
+            "id": "R©",
+            "title": "Literal rule",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save&copy;",
+            "evidence": ["T1"],
+            "summary": "Unverified."
+        }
+    ]);
+    let entity_rec = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&entity_doc).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_780),
+    )
+    .unwrap();
+    let entity_report = std::fs::read_to_string(&entity_rec.report_path).unwrap();
+    assert!(
+        entity_report.contains(r"## Step: save\&copy;"),
+        "{entity_report}"
+    );
+    assert!(entity_report.contains("## Step: save©"), "{entity_report}");
+    assert!(
+        entity_report.contains(r"; step: save\&copy;): Entity check."),
+        "{entity_report}"
+    );
+    assert!(
+        entity_report.contains(r"[step:save\&copy; #0] T1"),
+        "{entity_report}"
+    );
+    assert!(
+        entity_report.contains(r"- **R\&copy;** — Entity rule"),
+        "{entity_report}"
+    );
+    assert!(
+        entity_report.contains("- **R©** — Literal rule"),
+        "{entity_report}"
+    );
+    // Invisible zero-width characters (e.g. U+FEFF) cannot make distinct step labels or rule IDs
+    // look identical, and rule ID / title use separate Markdown spans so embedded `—` stays clear.
+    let mut zw_doc = build_envelope(&tree_pass, &log_pass, true, true);
+    zw_doc["steps"] = serde_json::json!([
+        {
+            "label": "save",
+            "summary": "Plain save.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "T1", "unavailable": "timeout", "capturedAt": "2026-10-28T16:03:00Z" }
+            ]
+        },
+        {
+            "label": "save\u{FEFF}",
+            "summary": "BOM save.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "T1", "unavailable": "timeout", "capturedAt": "2026-10-28T16:03:01Z" }
+            ]
+        }
+    ]);
+    zw_doc["ruleResults"] = serde_json::json!([
+        {
+            "id": "R",
+            "title": "Labels — Check",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save",
+            "evidence": ["T1"],
+            "summary": "First."
+        },
+        {
+            "id": "R\u{FEFF}",
+            "title": "BOM variant",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save",
+            "evidence": ["T1"],
+            "summary": "Second."
+        },
+        {
+            "id": "R — Labels",
+            "title": "Check",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save\u{FEFF}",
+            "evidence": ["T1"],
+            "summary": "Third."
+        },
+        {
+            "id": "save \u{180F} now",
+            "title": "Invisible between spaces",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save",
+            "evidence": ["T1"],
+            "summary": "Fourth."
+        },
+        {
+            "id": "save now",
+            "title": "Plain space",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save",
+            "evidence": ["T1"],
+            "summary": "Fifth."
+        }
+    ]);
+    let zw_rec = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&zw_doc).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_840),
+    )
+    .unwrap();
+    let zw_report = std::fs::read_to_string(&zw_rec.report_path).unwrap();
+    assert!(zw_report.contains("## Step: save (1)"), "{zw_report}");
+    assert!(
+        zw_report.contains("## Step: save\u{FEFF} (2)"),
+        "{zw_report}"
+    );
+    assert!(zw_report.contains("[step:save (1) #0] T1"), "{zw_report}");
+    assert!(
+        zw_report.contains("[step:save\u{FEFF} (2) #0] T1"),
+        "{zw_report}"
+    );
+    assert!(
+        zw_report.contains("- **R (1)** — Labels — Check"),
+        "{zw_report}"
+    );
+    assert!(
+        zw_report.contains("- **R\u{FEFF} (2)** — BOM variant"),
+        "{zw_report}"
+    );
+    assert!(
+        zw_report.contains("- **R — Labels** — Check"),
+        "{zw_report}"
+    );
+    assert!(
+        zw_report.contains("- **save \u{180F} now (3)** — Invisible between spaces"),
+        "{zw_report}"
+    );
+    assert!(
+        zw_report.contains("- **save now (4)** — Plain space"),
+        "{zw_report}"
+    );
+    // Legacy recordings without ruleResults just under the 1 MiB input limit still succeed even
+    // when generated metadata and pretty-printing push stored evidence.json past 1 MiB.
+    let mut legacy_big = build_envelope(&tree_pass, &log_pass, false, false);
+    legacy_big.as_object_mut().unwrap().remove("ruleResults");
+    let big_obs: Vec<serde_json::Value> = (0..16)
+        .map(|j| {
+            serde_json::json!({
+                "label": format!("obs-{j}"),
+                "value": "v".repeat(1980)
+            })
+        })
+        .collect();
+    let big_steps: Vec<serde_json::Value> = (0..32)
+        .map(|i| {
+            serde_json::json!({
+                "label": format!("step-{i}"),
+                "summary": "s".repeat(500),
+                "observations": big_obs,
+                "artifacts": []
+            })
+        })
+        .collect();
+    legacy_big["steps"] = serde_json::Value::Array(big_steps);
+    let legacy_big_bytes = serde_json::to_vec(&legacy_big).unwrap();
+    assert!(legacy_big_bytes.len() < 1024 * 1024);
+    let legacy_big_rec = record_at(
+        &project,
+        &env,
+        &legacy_big_bytes,
+        UNIX_EPOCH + Duration::from_secs(1_704_067_900),
+    )
+    .unwrap();
+    assert!(
+        std::fs::metadata(&legacy_big_rec.evidence_path)
+            .unwrap()
+            .len()
+            > 1024 * 1024
+    );
+}
