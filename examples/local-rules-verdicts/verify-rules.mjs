@@ -284,12 +284,25 @@ function isAsciiPunct(ch) {
 
 const LINK_LABEL_RE =
   /^[ ]{0,3}\[((?:\\[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]|[^[\]\\]|\\(?![!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])){1,999})\]:/my;
+const INLINE_LINK_LABEL_RE =
+  /\[((?:\\[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]|[^[\]\\]|\\(?![!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])){1,999})\]/y;
+
+function normalizeLinkLabel(raw) {
+  return raw.trim().replace(/[ \t\r\n]+/g, " ").toLowerCase();
+}
 
 function parseLinkLabel(text, start) {
   LINK_LABEL_RE.lastIndex = start;
   const m = LINK_LABEL_RE.exec(text);
-  if (!m || !/\S/.test(m[1])) return -1;
-  return LINK_LABEL_RE.lastIndex;
+  if (!m || !/\S/.test(m[1])) return null;
+  return { end: LINK_LABEL_RE.lastIndex, label: normalizeLinkLabel(m[1]) };
+}
+
+function parseInlineLinkLabel(text, start) {
+  INLINE_LINK_LABEL_RE.lastIndex = start;
+  const m = INLINE_LINK_LABEL_RE.exec(text);
+  if (!m || !/\S/.test(m[1])) return null;
+  return { end: INLINE_LINK_LABEL_RE.lastIndex, label: normalizeLinkLabel(m[1]) };
 }
 
 function skipLinkWs(text, from) {
@@ -325,22 +338,24 @@ function parsePointyLinkDest(text, from) {
   return -1;
 }
 
-function parseBareLinkDest(text, from) {
+function stepBareLinkDestChar(text, i, parens) {
+  const ch = text[i];
+  if (ch === "\\" && isAsciiPunct(text[i + 1])) return { next: i + 2, parens };
+  if (ch <= " " || ch === "\x7f") return null;
+  if (ch === "(") return { next: i + 1, parens: parens + 1 };
+  if (ch === ")") return { next: i + 1, parens: parens - 1 };
+  return { next: i + 1, parens };
+}
+
+function parseBareLinkDest(text, from, stopAtCloseParen = false) {
   let i = from;
   let parens = 0;
   while (i < text.length) {
-    const ch = text[i];
-    if (ch === "\\" && isAsciiPunct(text[i + 1])) {
-      i += 2;
-      continue;
-    }
-    if (ch <= " " || ch === "\x7f") break;
-    if (ch === "(") parens += 1;
-    else if (ch === ")") {
-      parens -= 1;
-      if (parens < 0) return -1;
-    }
-    i += 1;
+    const step = stepBareLinkDestChar(text, i, parens);
+    if (!step) break;
+    if (step.parens < 0) return stopAtCloseParen && i > from ? i : -1;
+    i = step.next;
+    parens = step.parens;
   }
   return i > from && parens === 0 ? i : -1;
 }
@@ -363,32 +378,33 @@ function consumeEolOnly(text, from) {
 }
 
 function parseOneLinkRefDef(text, start) {
-  const afterColon = parseLinkLabel(text, start);
-  if (afterColon < 0) return -1;
-  const destWs = skipLinkWs(text, afterColon);
+  const parsedLabel = parseLinkLabel(text, start);
+  if (!parsedLabel) return null;
+  const destWs = skipLinkWs(text, parsedLabel.end);
   const destEnd =
     text[destWs.pos] === "<"
       ? parsePointyLinkDest(text, destWs.pos)
       : parseBareLinkDest(text, destWs.pos);
-  if (destEnd < 0) return -1;
+  if (destEnd < 0) return null;
   const afterDestEol = consumeEolOnly(text, destEnd);
   const titleWs = skipLinkWs(text, destEnd);
   if (titleWs.pos > destEnd) {
     const titleEnd = parseLinkTitle(text, titleWs.pos);
     if (titleEnd >= 0) {
       const afterTitleEol = consumeEolOnly(text, titleEnd);
-      if (afterTitleEol >= 0) return afterTitleEol;
+      if (afterTitleEol >= 0) return { end: afterTitleEol, label: parsedLabel.label };
     }
   }
-  return afterDestEol;
+  return afterDestEol >= 0 ? { end: afterDestEol, label: parsedLabel.label } : null;
 }
 
-function stripLeadingLinkRefDefs(paragraphText) {
+function stripLeadingLinkRefDefs(paragraphText, linkRefDefs) {
   let pos = 0;
   while (pos < paragraphText.length) {
-    const next = parseOneLinkRefDef(paragraphText, pos);
-    if (next <= pos) break;
-    pos = next;
+    const def = parseOneLinkRefDef(paragraphText, pos);
+    if (!def || def.end <= pos) break;
+    if (linkRefDefs) linkRefDefs.add(def.label);
+    pos = def.end;
   }
   return paragraphText.slice(pos);
 }
@@ -469,11 +485,16 @@ function skipInlineWs(text, from) {
   return i;
 }
 
+function sanitizeExcludedSpan(raw) {
+  const cleaned = raw.replace(/[\x00-\x1f\x7f]+/g, " ");
+  return cleaned.trim().length > 0 ? cleaned : "#";
+}
+
 function consumeInlineLinkTail(text, openParen) {
   let pos = skipInlineWs(text, openParen + 1);
   if (text[pos] === ")") return pos + 1;
   const destEnd =
-    text[pos] === "<" ? parsePointyLinkDest(text, pos) : parseBareLinkDest(text, pos);
+    text[pos] === "<" ? parsePointyLinkDest(text, pos) : parseBareLinkDest(text, pos, true);
   if (destEnd < 0) return -1;
   pos = skipInlineWs(text, destEnd);
   if (text[pos] === ")") return pos + 1;
@@ -484,24 +505,53 @@ function consumeInlineLinkTail(text, openParen) {
   return text[pos] === ")" ? pos + 1 : -1;
 }
 
-function consumeBracketSpan(text, i, bracketStack) {
+function deactivateEnclosingLinks(bracketStack) {
+  for (const entry of bracketStack) {
+    if (!entry.isImage) entry.active = false;
+  }
+}
+
+function matchReferenceLinkTail(text, closeBracket, opener, linkRefDefs) {
+  if (text[closeBracket + 1] === "[") {
+    if (text[closeBracket + 2] === "]") {
+      const selfLabel = parseInlineLinkLabel(text, opener.openPos);
+      if (selfLabel && selfLabel.end === closeBracket + 1 && linkRefDefs.has(selfLabel.label)) {
+        return closeBracket + 3;
+      }
+      return -1;
+    }
+    const ref = parseInlineLinkLabel(text, closeBracket + 1);
+    if (ref && linkRefDefs.has(ref.label)) return ref.end;
+    return -1;
+  }
+  const selfLabel = parseInlineLinkLabel(text, opener.openPos);
+  if (selfLabel && selfLabel.end === closeBracket + 1 && linkRefDefs.has(selfLabel.label)) {
+    return closeBracket + 1;
+  }
+  return -1;
+}
+
+function consumeBracketSpan(text, i, bracketStack, linkRefDefs) {
   const ch = text[i];
   if (ch === "!" && text[i + 1] === "[") {
-    bracketStack.push(true);
+    bracketStack.push({ isImage: true, active: true, openPos: i + 1 });
     return { next: i + 2, replacement: "![" };
   }
   if (ch === "[") {
-    bracketStack.push(false);
+    bracketStack.push({ isImage: false, active: true, openPos: i });
     return { next: i + 1, replacement: "[" };
   }
   if (ch !== "]") return null;
-  const hadOpen = bracketStack.length > 0;
-  if (hadOpen) bracketStack.pop();
-  if (hadOpen && text[i + 1] === "(") {
-    const end = consumeInlineLinkTail(text, i + 1);
-    if (end >= 0) return { next: end, replacement: "]\u0000" };
-  }
-  return { next: i + 1, replacement: "]" };
+  const opener = bracketStack.pop();
+  if (!opener || !opener.active) return { next: i + 1, replacement: "]" };
+  const tailEnd =
+    text[i + 1] === "("
+      ? consumeInlineLinkTail(text, i + 1)
+      : matchReferenceLinkTail(text, i, opener, linkRefDefs);
+  if (tailEnd < 0) return { next: i + 1, replacement: "]" };
+  if (!opener.isImage) deactivateEnclosingLinks(bracketStack);
+  const replacement = tailEnd > i + 1 ? `]${sanitizeExcludedSpan(text.slice(i + 1, tailEnd))}` : "]";
+  return { next: tailEnd, replacement };
 }
 
 function consumeHtmlOrCommentSpan(text, i) {
@@ -512,23 +562,23 @@ function consumeHtmlOrCommentSpan(text, i) {
   if (text[i] === "<") {
     INLINE_HTML_TAG_RE.lastIndex = i;
     const m = INLINE_HTML_TAG_RE.exec(text);
-    if (m) return { next: INLINE_HTML_TAG_RE.lastIndex, replacement: "\u0000" };
+    if (m) return { next: INLINE_HTML_TAG_RE.lastIndex, replacement: sanitizeExcludedSpan(m[0]) };
   }
   return null;
 }
 
-function consumeInlineNonVersionSpan(text, i, bracketStack) {
+function consumeInlineNonVersionSpan(text, i, bracketStack, linkRefDefs) {
   if (text[i] === "`") {
     const run = countBackticks(text, i);
     const close = findClosingBackticks(text, i + run, run);
     return close >= 0
-      ? { next: close, replacement: "\u0000" }
+      ? { next: close, replacement: sanitizeExcludedSpan(text.slice(i, close)) }
       : { next: i + run, replacement: text.slice(i, i + run) };
   }
-  return consumeBracketSpan(text, i, bracketStack) ?? consumeHtmlOrCommentSpan(text, i);
+  return consumeBracketSpan(text, i, bracketStack, linkRefDefs) ?? consumeHtmlOrCommentSpan(text, i);
 }
 
-function stripInlineSpansForVersionScan(paragraphText) {
+function stripInlineSpansForVersionScan(paragraphText, linkRefDefs) {
   let out = "";
   let i = 0;
   const bracketStack = [];
@@ -538,7 +588,7 @@ function stripInlineSpansForVersionScan(paragraphText) {
       i += 2;
       continue;
     }
-    const span = consumeInlineNonVersionSpan(paragraphText, i, bracketStack);
+    const span = consumeInlineNonVersionSpan(paragraphText, i, bracketStack, linkRefDefs);
     if (span !== null) {
       out += span.replacement;
       i = span.next;
@@ -560,17 +610,19 @@ function markSectionCodeBlock(state) {
   if (current) current.hasCodeBlock = true;
 }
 
+function flushContainerPara(state) {
+  if (state.containerParaLines.length === 0) return;
+  stripLeadingLinkRefDefs(state.containerParaLines.join("\n"), state.linkRefDefs);
+  state.containerParaLines = [];
+}
+
 function flushParagraph(state) {
   if (state.paraLines.length === 0) return;
-  const withoutLinkDefs = stripLeadingLinkRefDefs(state.paraLines.join("\n"));
+  const withoutLinkDefs = stripLeadingLinkRefDefs(state.paraLines.join("\n"), state.linkRefDefs);
   state.paraLines = [];
   if (withoutLinkDefs.length === 0) return;
   if (state.sections.length === 0) {
-    const scannable = stripInlineSpansForVersionScan(withoutLinkDefs);
-    for (const paraLine of scannable.split("\n")) {
-      const versionMatch = /^[ ]{0,3}Version:[ \t]*(.+?)[ \t]*$/.exec(paraLine);
-      if (versionMatch) state.versions.push(versionMatch[1].trim());
-    }
+    state.preambleParagraphs.push(withoutLinkDefs);
   } else {
     pushBodyLine(state, stripClosedInlineComments(withoutLinkDefs));
   }
@@ -682,7 +734,7 @@ function updateContainerLeaf(inner, wasInPara, allowSetext, state, col = 0) {
   const expanded = expandLeadingIndent(inner, col);
   if (wasInPara) {
     if (allowSetext && SETEXT_UNDERLINE_RE.test(expanded)) {
-      const remaining = stripLeadingLinkRefDefs(state.containerParaLines.join("\n"));
+      const remaining = stripLeadingLinkRefDefs(state.containerParaLines.join("\n"), state.linkRefDefs);
       if (remaining.trim().length > 0) {
         state.containerParaLines = [];
         return;
@@ -692,18 +744,18 @@ function updateContainerLeaf(inner, wasInPara, allowSetext, state, col = 0) {
       state.containerParaLines.push(inner);
       return;
     }
-    state.containerParaLines = [];
+    flushContainerPara(state);
   }
   const fence = parseOpeningFence(expanded);
   if (fence !== null) {
     state.containerFence = { ...fence, depth: state.containers.length };
-    state.containerParaLines = [];
+    flushContainerPara(state);
     return;
   }
   const html = matchHtmlBlockOpener(expanded, false);
   if (html !== null) {
     state.containerHtmlBlock = html.closesOnSameLine ? null : { ...html, depth: state.containers.length };
-    state.containerParaLines = [];
+    flushContainerPara(state);
     return;
   }
   state.containerParaLines = isInnerParagraphStart(expanded, 0) ? [inner] : [];
@@ -720,7 +772,7 @@ function stepContainerLine(line, state) {
   }
   state.containers.length = matched;
   if (matched === 0) {
-    state.containerParaLines = [];
+    flushContainerPara(state);
     state.containerFence = null;
     state.containerHtmlBlock = null;
     return false;
@@ -731,7 +783,7 @@ function stepContainerLine(line, state) {
   }
   const wasInPara = allMatched && state.containerParaLines.length > 0;
   const { inner, col: innerCol, opened } = openNestedContainers(rest, state.containers, wasInPara, col);
-  if (opened) state.containerParaLines = [];
+  if (opened) flushContainerPara(state);
   updateContainerLeaf(inner, wasInPara && !opened, allMatched && !opened, state, innerCol);
   pushBodyLine(state, line);
   return true;
@@ -794,7 +846,7 @@ function stepLiteralBlock(line, state) {
 function tryConsumeSetext(line, state) {
   if (state.paraLines.length === 0) return false;
   if (!SETEXT_UNDERLINE_RE.test(line)) return false;
-  const remaining = stripLeadingLinkRefDefs(state.paraLines.join("\n"));
+  const remaining = stripLeadingLinkRefDefs(state.paraLines.join("\n"), state.linkRefDefs);
   if (remaining.trim().length === 0) return false;
   if (/^[ ]{0,3}-+[ \t]*$/.test(line)) {
     const text = normalizeClause(stripClosedInlineComments(remaining));
@@ -858,10 +910,23 @@ function stepHeadingLine(line, state) {
   state.paraLines.push(line);
 }
 
+function scanPreambleVersions(preambleParagraphs, linkRefDefs) {
+  const versions = [];
+  for (const para of preambleParagraphs) {
+    const scannable = stripInlineSpansForVersionScan(para, linkRefDefs);
+    for (const paraLine of scannable.split("\n")) {
+      const versionMatch = /^[ ]{0,3}Version:[ \t]*(.+?)[ \t]*$/.exec(paraLine);
+      if (versionMatch) versions.push(versionMatch[1].trim());
+    }
+  }
+  return versions;
+}
+
 function scanMarkdownDocument(normalizedContent) {
   const state = {
     sections: [],
-    versions: [],
+    preambleParagraphs: [],
+    linkRefDefs: new Set(),
     fence: null,
     htmlBlock: null,
     containers: [],
@@ -873,8 +938,12 @@ function scanMarkdownDocument(normalizedContent) {
   for (const line of normalizedContent.split("\n")) {
     stepHeadingLine(line, state);
   }
+  flushContainerPara(state);
   flushParagraph(state);
-  return { rawSections: state.sections, versions: state.versions };
+  return {
+    rawSections: state.sections,
+    versions: scanPreambleVersions(state.preambleParagraphs, state.linkRefDefs),
+  };
 }
 
 function parseSections(rawSections, rulesPath) {
