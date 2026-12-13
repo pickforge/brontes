@@ -1736,34 +1736,7 @@ impl ArtifactStore<'_> {
         origin: ArtifactOrigin,
         expected_sha256: Option<&str>,
     ) -> Result<(String, &'static str, String, u64), EvidenceError> {
-        let raw = read_source(
-            source,
-            MAX_TEXT_ARTIFACT_BYTES,
-            "text artifact exceeds 4 MiB",
-        )?;
-        if let Some(expected) = expected_sha256 {
-            let actual = project::sha256_hex(&raw);
-            if !actual.eq_ignore_ascii_case(expected) {
-                return Err(EvidenceError::Artifact {
-                    path: source.into(),
-                    reason:
-                        "artifact source bytes changed after evaluation (sourceSha256 mismatch)"
-                            .into(),
-                });
-            }
-        }
-        let text = String::from_utf8(raw).map_err(|_| EvidenceError::Artifact {
-            path: source.into(),
-            reason: "text artifact is not valid UTF-8".into(),
-        })?;
-        let stored = text_redaction::redact_text_artifact(&text, origin);
-        // Redaction can lengthen the text, so the limit also holds for the stored bytes.
-        if stored.len() as u64 > MAX_TEXT_ARTIFACT_BYTES {
-            return Err(EvidenceError::Artifact {
-                path: source.into(),
-                reason: "text artifact exceeds 4 MiB after redaction".into(),
-            });
-        }
+        let (_, stored) = prepare_text_artifact(source, origin, expected_sha256)?;
         let format = text_format(&stored, origin);
         let bytes = stored.into_bytes();
         let hash = project::sha256_hex(&bytes);
@@ -1776,6 +1749,118 @@ impl ArtifactStore<'_> {
         write_content_addressed(&self.run_dir.join(&relative), &bytes)?;
         self.texts.insert(hash.clone(), relative.clone());
         Ok((relative, format, hash, size))
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextArtifactCheckReport {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redacted_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+fn prepare_text_artifact(
+    source: &Path,
+    origin: ArtifactOrigin,
+    expected_sha256: Option<&str>,
+) -> Result<(String, String), EvidenceError> {
+    let raw = read_source(
+        source,
+        MAX_TEXT_ARTIFACT_BYTES,
+        "text artifact exceeds 4 MiB",
+    )?;
+    let raw_sha256 = project::sha256_hex(&raw);
+    if let Some(expected) = expected_sha256 {
+        if !raw_sha256.eq_ignore_ascii_case(expected) {
+            return Err(EvidenceError::Artifact {
+                path: source.into(),
+                reason: "artifact source bytes changed after evaluation (sourceSha256 mismatch)"
+                    .into(),
+            });
+        }
+    }
+    let text = String::from_utf8(raw).map_err(|_| EvidenceError::Artifact {
+        path: source.into(),
+        reason: "text artifact is not valid UTF-8".into(),
+    })?;
+    let stored = text_redaction::redact_text_artifact(&text, origin);
+    // Redaction can lengthen the text, so the limit also holds for the stored bytes.
+    if stored.len() as u64 > MAX_TEXT_ARTIFACT_BYTES {
+        return Err(EvidenceError::Artifact {
+            path: source.into(),
+            reason: "text artifact exceeds 4 MiB after redaction".into(),
+        });
+    }
+    Ok((raw_sha256, stored))
+}
+
+fn sanitize_check_reason(raw: &str) -> String {
+    let redacted = redact_secrets(raw);
+    let cleaned: String = redacted
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || is_bidi_control(ch) {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "text artifact could not be read".to_owned()
+    } else {
+        trimmed.chars().take(300).collect()
+    }
+}
+
+/// Pre-flight check matching `ArtifactStore::text` (source safety, UTF-8, redaction, 4 MiB cap).
+pub fn check_text_artifact(
+    source: &Path,
+    origin_name: &str,
+) -> Result<TextArtifactCheckReport, EvidenceError> {
+    let origin: ArtifactOrigin =
+        serde_json::from_value(serde_json::Value::String(origin_name.to_owned()))
+            .map_err(|_| EvidenceError::Input(format!("unknown artifact origin: {origin_name}")))?;
+    if !source.is_absolute() {
+        return Ok(TextArtifactCheckReport {
+            ok: false,
+            source_sha256: None,
+            redacted_bytes: None,
+            reason: Some("artifact source must be absolute".to_owned()),
+        });
+    }
+    if source
+        .to_string_lossy()
+        .chars()
+        .any(|ch| ch.is_control() || is_bidi_control(ch))
+    {
+        return Ok(TextArtifactCheckReport {
+            ok: false,
+            source_sha256: None,
+            redacted_bytes: None,
+            reason: Some("artifact source contains a control or bidi-control character".to_owned()),
+        });
+    }
+    match prepare_text_artifact(source, origin, None) {
+        Ok((source_sha256, stored)) => Ok(TextArtifactCheckReport {
+            ok: true,
+            source_sha256: Some(source_sha256),
+            redacted_bytes: Some(stored.len() as u64),
+            reason: None,
+        }),
+        Err(EvidenceError::Artifact { reason, .. }) => Ok(TextArtifactCheckReport {
+            ok: false,
+            source_sha256: None,
+            redacted_bytes: None,
+            reason: Some(sanitize_check_reason(&reason)),
+        }),
+        Err(other) => Err(other),
     }
 }
 

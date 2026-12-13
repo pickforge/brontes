@@ -6,6 +6,7 @@
  *
  * Uses only synthetic patient canaries (`PAT-SYNTH-0042`, `SYNTH-MRN-9001`).
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -103,32 +104,93 @@ function normalizeClause(text) {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function collectLevelTwoHeadings(content) {
-  const headings = [];
-  const lines = content.split(/\r?\n/);
-  let offset = 0;
-  let fence = null;
-  for (const line of lines) {
-    const lineEnd = offset + line.length;
-    const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1];
-      if (fence === null) fence = { ch: marker[0], len: marker.length };
-      else if (marker[0] === fence.ch && marker.length >= fence.len && /^\s*$/.test(line.slice(fenceMatch[0].length))) {
-        fence = null;
-      }
-    } else if (fence === null) {
-      const heading = /^[ ]{0,3}##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
-      if (heading) headings.push({ text: heading[1].trim(), start: offset, bodyStart: lineEnd });
-    }
-    offset = lineEnd + 1;
-  }
-  return headings;
+function parseOpeningFence(line) {
+  const match = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return null;
+  const marker = match[1];
+  const info = match[2];
+  if (marker[0] === "`" && info.includes("`")) return null;
+  return { ch: marker[0], len: marker.length };
 }
 
-function parseSections(content, rulesPath) {
+function isClosingFence(line, fence) {
+  const match = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  return match !== null && match[1][0] === fence.ch && match[1].length >= fence.len;
+}
+
+function parseAtxHeading(line) {
+  const match = /^[ ]{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/.exec(line);
+  if (!match) return null;
+  const level = match[1].length;
+  const text = (match[2] ?? "").replace(/[ \t]+#+[ \t]*$/, "").replace(/^#+$/, "").trim();
+  return { level, text };
+}
+
+function isBlockInterrupt(line, hasParagraph) {
+  if (/^[ \t]*$/.test(line)) return true;
+  if (/^[ ]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line)) return true;
+  if (/^[ ]{0,3}>/.test(line)) return true;
+  if (/^[ ]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.test(line)) return true;
+  return !hasParagraph && /^(?: {4}|\t)/.test(line);
+}
+
+function tryConsumeSetext(line, lineEnd, state) {
+  if (state.paraLines.length === 0) return false;
+  if (/^[ ]{0,3}-+[ \t]*$/.test(line)) {
+    const text = normalizeClause(state.paraLines.join(" "));
+    if (text.length > 0) state.headings.push({ text, start: state.paraStart, bodyStart: lineEnd });
+    state.paraLines = [];
+    return true;
+  }
+  if (/^[ ]{0,3}=+[ \t]*$/.test(line)) {
+    state.paraLines = [];
+    return true;
+  }
+  return false;
+}
+
+function stepHeadingLine(line, offset, state) {
+  const lineEnd = offset + line.length;
+  if (state.fence !== null) {
+    if (isClosingFence(line, state.fence)) state.fence = null;
+    return;
+  }
+  const opening = parseOpeningFence(line);
+  if (opening) {
+    state.fence = opening;
+    state.paraLines = [];
+    return;
+  }
+  if (tryConsumeSetext(line, lineEnd, state)) return;
+  const atx = parseAtxHeading(line);
+  if (atx) {
+    if (atx.level === 2 && atx.text.length > 0) {
+      state.headings.push({ text: atx.text, start: offset, bodyStart: lineEnd });
+    }
+    state.paraLines = [];
+    return;
+  }
+  if (isBlockInterrupt(line, state.paraLines.length > 0)) {
+    state.paraLines = [];
+    return;
+  }
+  if (state.paraLines.length === 0) state.paraStart = offset;
+  state.paraLines.push(line.trim());
+}
+
+function collectLevelTwoHeadings(normalizedContent) {
+  const state = { headings: [], fence: null, paraLines: [], paraStart: -1 };
+  let offset = 0;
+  for (const line of normalizedContent.split("\n")) {
+    stepHeadingLine(line, offset, state);
+    offset += line.length + 1;
+  }
+  return state.headings;
+}
+
+function parseSections(normalizedContent, rulesPath) {
   const sections = new Map();
-  const headings = collectLevelTwoHeadings(content);
+  const headings = collectLevelTwoHeadings(normalizedContent);
   for (let i = 0; i < headings.length; i += 1) {
     const heading = headings[i];
     const named = /^([^:\s][^:]*?):\s+(.+)$/.exec(heading.text);
@@ -137,8 +199,8 @@ function parseSections(content, rulesPath) {
     if (sections.has(id)) {
       throw new Error(`Rules file ${rulesPath} defines duplicate rule heading "## ${id}:"`);
     }
-    const bodyEnd = i + 1 < headings.length ? headings[i + 1].start : content.length;
-    const body = normalizeClause(content.slice(heading.bodyStart, bodyEnd));
+    const bodyEnd = i + 1 < headings.length ? headings[i + 1].start : normalizedContent.length;
+    const body = normalizeClause(normalizedContent.slice(heading.bodyStart, bodyEnd));
     sections.set(id, { title, body });
   }
   return sections;
@@ -155,7 +217,7 @@ function resolveRuleSource(absoluteRulesPath, projectDir = EXAMPLE_DIR) {
 
 export function parseMarkdownRules(rulesPath, projectDir = EXAMPLE_DIR) {
   const absolute = path.resolve(rulesPath);
-  const content = fs.readFileSync(absolute, "utf8");
+  const content = fs.readFileSync(absolute, "utf8").replace(/\r\n?/g, "\n");
   const versionMatch = /^Version:\s*(.+)$/m.exec(content);
   if (!versionMatch || versionMatch[1].trim() === "") {
     throw new Error(`Rules file ${rulesPath} is missing a "Version: <version>" header line`);
@@ -771,51 +833,175 @@ function readBoundedBytes(fd, maxBytes) {
   return { oversized: false, buffer: Buffer.concat(chunks, total) };
 }
 
-function readCheckedCaptureFile(filePath, label, preserveXmlPasswordFlags, explicitTimestamp) {
-  const absolutePath = path.resolve(filePath);
-  const fd = fs.openSync(absolutePath, fs.constants.O_RDONLY);
-  let capturedAt;
-  let readResult;
+function sameFileStat(a, b) {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+function hasControlOrBidi(value) {
+  return CONTROL_OR_BIDI_RE.test(value);
+}
+
+function unavailableResult(capturedAt, label, reason) {
+  const cleaned = reason.replace(/[\r\n\t]+/g, " ").trim().slice(0, 300) || "unavailable";
+  return {
+    ok: false,
+    capturedAt,
+    unavailableReason: cleaned,
+    summary: `Captured ${label} file could not be recorded (${cleaned}); dependent rule(s) could not be verified.`,
+  };
+}
+
+function findRecorderBinary() {
+  if (process.env.PICKFORGE_BIN) return process.env.PICKFORGE_BIN;
+  const repoRoot = path.resolve(EXAMPLE_DIR, "../..");
+  const candidates = [
+    path.join(repoRoot, "target/release/pickforge"),
+    path.join(repoRoot, "target/debug/pickforge"),
+  ]
+    .map((candidate) => {
+      try {
+        const stat = fs.statSync(candidate);
+        return stat.isFile() ? { candidate, mtimeMs: stat.mtimeMs } : null;
+      } catch {
+        return null;
+      }
+    })
+    .filter((entry) => entry !== null)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return candidates[0]?.candidate ?? "pickforge";
+}
+
+function checkWithRecorderCli(absolutePath, origin, expectedSha256) {
+  const bin = findRecorderBinary();
+  let stdout = "";
   try {
-    const stat = fs.fstatSync(fd);
-    capturedAt = explicitTimestamp ?? stat.mtime.toISOString();
-    readResult = readBoundedBytes(fd, MAX_TEXT_ARTIFACT_BYTES);
+    stdout = execFileSync(
+      bin,
+      ["evidence", "check-artifact", "--origin", origin, "--path", absolutePath, "--json"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+  } catch (error) {
+    if (error && typeof error === "object" && typeof error.stdout === "string" && error.stdout.trim()) {
+      stdout = error.stdout;
+    } else {
+      return null;
+    }
+  }
+  try {
+    const parsed = JSON.parse(stdout);
+    if (typeof parsed !== "object" || parsed === null || typeof parsed.ok !== "boolean") {
+      return null;
+    }
+    if (!parsed.ok) {
+      return { ok: false, reason: typeof parsed.reason === "string" ? parsed.reason : "recorder rejected text artifact" };
+    }
+    if (typeof parsed.sourceSha256 === "string" && parsed.sourceSha256.toLowerCase() !== expectedSha256) {
+      return { ok: false, reason: "source changed while checking with recorder" };
+    }
+    return { ok: true };
+  } catch {
+    return null;
+  }
+}
+
+function errorReason(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function openAndReadVerifiedFd(absolutePath, before) {
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = fs.openSync(absolutePath, openFlags);
+  } catch (error) {
+    return { reason: errorReason(error) };
+  }
+  try {
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile() || !sameFileStat(before, opened)) {
+      return { reason: "source changed while opening" };
+    }
+    if (opened.nlink > 1) return { reason: "hardlinked source is refused" };
+    const readResult = readBoundedBytes(fd, MAX_TEXT_ARTIFACT_BYTES);
+    if (readResult.oversized) return { reason: "text artifact exceeds 4 MiB" };
+    const after = fs.fstatSync(fd);
+    if (!sameFileStat(opened, after) || after.size !== readResult.buffer.length) {
+      return { reason: "source changed while copying" };
+    }
+    return { opened, buffer: readResult.buffer };
   } finally {
     fs.closeSync(fd);
   }
-  if (readResult.oversized) {
-    return {
-      ok: false,
-      capturedAt,
-      unavailableReason: `Captured ${label} file exceeds the 4 MiB evidence limit`,
-      summary: `Captured ${label} file exceeds the 4 MiB evidence limit; dependent rule(s) could not be verified.`,
-    };
+}
+
+function verifyPathAfterRead(absolutePath, opened) {
+  let pathAfter;
+  try {
+    pathAfter = fs.lstatSync(absolutePath);
+  } catch (error) {
+    return errorReason(error);
   }
+  if (pathAfter.isSymbolicLink() || !pathAfter.isFile() || !sameFileStat(opened, pathAfter)) {
+    return "source path was replaced while copying";
+  }
+  if (pathAfter.nlink > 1) return "hardlinked source is refused";
+  return null;
+}
+
+function readSafeCaptureBytes(absolutePath, label, explicitTimestamp) {
+  const fallbackTs = explicitTimestamp ?? new Date().toISOString();
+  if (hasControlOrBidi(absolutePath)) {
+    return unavailableResult(fallbackTs, label, "artifact source contains a control or bidi-control character");
+  }
+  let before;
+  try {
+    before = fs.lstatSync(absolutePath);
+  } catch (error) {
+    return unavailableResult(fallbackTs, label, errorReason(error));
+  }
+  const capturedAt = explicitTimestamp ?? before.mtime.toISOString();
+  if (before.isSymbolicLink() || !before.isFile()) {
+    return unavailableResult(capturedAt, label, "source must be a non-symlink regular file");
+  }
+  if (before.size > MAX_TEXT_ARTIFACT_BYTES) {
+    return unavailableResult(capturedAt, label, "text artifact exceeds 4 MiB");
+  }
+  const read = openAndReadVerifiedFd(absolutePath, before);
+  if (read.reason) return unavailableResult(capturedAt, label, read.reason);
+  const afterError = verifyPathAfterRead(absolutePath, read.opened);
+  if (afterError) return unavailableResult(capturedAt, label, afterError);
+  return { ok: true, buffer: read.buffer, capturedAt };
+}
+
+function readCheckedCaptureFile(filePath, label, origin, preserveXmlPasswordFlags, explicitTimestamp) {
+  const absolutePath = path.resolve(filePath);
+  const raw = readSafeCaptureBytes(absolutePath, label, explicitTimestamp);
+  if (!raw.ok) return raw;
   let text;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readResult.buffer);
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw.buffer);
   } catch {
-    return {
-      ok: false,
-      capturedAt,
-      unavailableReason: `Captured ${label} file contains invalid UTF-8 bytes`,
-      summary: `Captured ${label} file is not valid UTF-8; dependent rule(s) could not be verified.`,
-    };
+    return unavailableResult(raw.capturedAt, label, "text artifact is not valid UTF-8");
+  }
+  const sourceSha256 = createHash("sha256").update(raw.buffer).digest("hex");
+  const cliCheck = checkWithRecorderCli(absolutePath, origin, sourceSha256);
+  if (cliCheck !== null) {
+    if (!cliCheck.ok) {
+      return unavailableResult(raw.capturedAt, label, cliCheck.reason);
+    }
+    return { ok: true, text, sourcePath: absolutePath, sourceSha256, capturedAt: raw.capturedAt };
   }
   const redacted = redactSecrets(
     text,
     preserveXmlPasswordFlags ? { preserveXmlPasswordFlags: true } : {},
   );
   if (Buffer.byteLength(redacted, "utf8") > MAX_TEXT_ARTIFACT_BYTES) {
-    return {
-      ok: false,
-      capturedAt,
-      unavailableReason: `Captured ${label} file exceeds the 4 MiB evidence limit after redaction`,
-      summary: `Captured ${label} file exceeds the 4 MiB evidence limit after redaction; dependent rule(s) could not be verified.`,
-    };
+    return unavailableResult(raw.capturedAt, label, "text artifact exceeds 4 MiB after redaction");
   }
-  const sourceSha256 = createHash("sha256").update(readResult.buffer).digest("hex");
-  return { ok: true, text, sourcePath: absolutePath, sourceSha256, capturedAt };
+  return { ok: true, text, sourcePath: absolutePath, sourceSha256, capturedAt: raw.capturedAt };
 }
 
 function buildTextArtifact(decoded, spec) {
@@ -847,8 +1033,8 @@ function resolveAfterSummary(outcome) {
 export function evaluateLocalRules(options) {
   const { scenario, uiTree, logcat, observed = {}, appBuild, capturedAt, projectDir } = options;
   const meta = parseMarkdownRules(options.rulesPath ?? DEFAULT_RULES_PATH, projectDir);
-  const decodedTree = readCheckedCaptureFile(uiTree, "UI tree", true, capturedAt);
-  const decodedLog = readCheckedCaptureFile(logcat, "logcat", false, capturedAt);
+  const decodedTree = readCheckedCaptureFile(uiTree, "UI tree", "android-ui-tree", true, capturedAt);
+  const decodedLog = readCheckedCaptureFile(logcat, "logcat", "android-logcat", false, capturedAt);
   const density = observed.density;
   const hasDensity = typeof density === "number" && Number.isFinite(density) && density > 0;
   const inspected = decodedTree.ok
