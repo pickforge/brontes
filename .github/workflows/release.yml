@@ -294,6 +294,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          printf '<img src="https://raw.githubusercontent.com/%s/%s/assets/brand/pickforge-portrait.png" width="128" height="128" alt="">\n\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_SHA" > "$RUNNER_TEMP/notes.txt"
+          cat docs/releases/UNRELEASED.md >> "$RUNNER_TEMP/notes.txt"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" != "true" ]; then
               echo "::error::$RELEASE_TAG is already published; refusing to replace public assets." \
@@ -303,10 +306,10 @@ jobs:
             echo "GitHub release $RELEASE_TAG exists and is still a draft; reusing"
           elif [[ "$RELEASE_TAG" == *-* ]]; then
             gh release create "$RELEASE_TAG" --draft --prerelease \
-              --title "Pickforge $RELEASE_VERSION" --notes-file docs/releases/UNRELEASED.md
+              --title "Pickforge $RELEASE_VERSION" --notes-file "$RUNNER_TEMP/notes.txt"
           else
             gh release create "$RELEASE_TAG" --draft \
-              --title "Pickforge $RELEASE_VERSION" --notes-file docs/releases/UNRELEASED.md
+              --title "Pickforge $RELEASE_VERSION" --notes-file "$RUNNER_TEMP/notes.txt"
           fi
           gh release upload "$RELEASE_TAG" release-assets/* --clobber
 

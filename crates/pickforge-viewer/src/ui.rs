@@ -28,7 +28,7 @@ pub mod palette {
     pub const TEXT: u32 = 0x00f2_f2f3;
     /// `--color-muted`, secondary text such as the session id.
     pub const MUTED: u32 = 0x008b_8b93;
-    /// `--color-marble`, the Brontes Eye icon and primary highlights.
+    /// `--color-marble`, the Brontes portrait and primary highlights.
     pub const MARBLE: u32 = 0x00e9_e6df;
     /// `--color-on-marble`, dark ink on marble or ember pills.
     pub const ON_MARBLE: u32 = 0x000a_0a0b;
@@ -1649,68 +1649,9 @@ pub fn draw_status(
     );
 }
 
-/// Sample one point of the canonical Brontes Eye app icon on a `128 × 128` grid.
-fn brontes_eye_sample(u: f32, v: f32) -> [f32; 4] {
-    let tile_dist = rounded_distance(Rect::new(0, 0, 128, 128), 28.0, u, v);
-    if tile_dist > 0.0 {
-        return [0.0, 0.0, 0.0, 0.0];
-    }
-    let gx = (u - 22.0) / 1.75;
-    let gy = (v - 22.0) / 1.75;
-    let rgb = if (gx - 38.5).hypot(gy - 32.0) <= 6.3 {
-        palette::EMBER
-    } else {
-        let in_eye = (gx - 22.5).hypot(gy - 7.5) <= 24.0 && (gx - 22.5).hypot(gy - 37.5) <= 24.0;
-        let in_cutout = (gx - 22.5).hypot(gy - 22.5) <= 4.6 || (gx - 38.0).hypot(gy - 31.5) <= 10.2;
-        if in_eye && !in_cutout {
-            palette::MARBLE
-        } else {
-            palette::SURFACE
-        }
-    };
-    [
-        ((rgb >> 16) & 0xff) as f32,
-        ((rgb >> 8) & 0xff) as f32,
-        (rgb & 0xff) as f32,
-        255.0,
-    ]
-}
-
-/// Supersamples one pixel of the Brontes Eye icon into straight RGBA.
-fn brontes_eye_pixel(x: u32, y: u32, step: f32) -> [u8; 4] {
-    const OFFSETS: [(f32, f32); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
-    let mut acc = [0.0_f32; 4];
-    for (ox, oy) in OFFSETS {
-        let s = brontes_eye_sample((x as f32 + ox) * step, (y as f32 + oy) * step);
-        acc[0] += s[0] * 0.25;
-        acc[1] += s[1] * 0.25;
-        acc[2] += s[2] * 0.25;
-        acc[3] += s[3] * 0.25;
-    }
-    if acc[3] <= 0.0 {
-        return [0, 0, 0, 0];
-    }
-    let norm = 255.0 / acc[3];
-    [
-        (acc[0] * norm).round().clamp(0.0, 255.0) as u8,
-        (acc[1] * norm).round().clamp(0.0, 255.0) as u8,
-        (acc[2] * norm).round().clamp(0.0, 255.0) as u8,
-        acc[3].round().clamp(0.0, 255.0) as u8,
-    ]
-}
-
-/// Renders the solid v3 Brontes Eye window icon as straight RGBA (`size × size`).
-pub fn brontes_eye_icon_rgba(size: u32) -> Vec<u8> {
-    let mut out = vec![0u8; (size * size * 4) as usize];
-    let step = 128.0 / size as f32;
-    for y in 0..size {
-        for x in 0..size {
-            let idx = ((y * size + x) * 4) as usize;
-            out[idx..idx + 4].copy_from_slice(&brontes_eye_pixel(x, y, step));
-        }
-    }
-    out
-}
+/// Straight RGBA for the window manager. Avoid a PNG decoder in the viewer.
+pub const BRONTES_ICON: &[u8; 64 * 64 * 4] =
+    include_bytes!("../../../assets/brand/brontes-64.rgba");
 
 #[cfg(test)]
 mod tests {
@@ -2211,20 +2152,13 @@ mod tests {
     }
 
     #[test]
-    fn brontes_eye_icon_renders_marble_eye_pupil_and_ember() {
-        let rgba = brontes_eye_icon_rgba(64);
-        assert_eq!(rgba.len(), 64 * 64 * 4);
-        let px = |x: usize, y: usize| {
-            let i = (y * 64 + x) * 4;
-            (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3])
-        };
-        // Corner outside the rounded tile is transparent.
-        assert_eq!(px(0, 0).3, 0);
-        // Center pupil cutout shows ground black (#0A0A0B).
-        assert_eq!(px(30, 30), (0x0a, 0x0a, 0x0b, 255));
-        // Left marble lobe of the eye (#E9E6DF).
-        assert_eq!(px(21, 30), (0xe9, 0xe6, 0xdf, 255));
-        // Lower-right ember dot (#FF7A1A).
-        assert_eq!(px(44, 39), (0xff, 0x7a, 0x1a, 255));
+    fn window_icon_matches_the_packaged_portrait() {
+        let portrait = image::load_from_memory(include_bytes!(
+            "../../../assets/brand/pickforge-app-icon-64.png"
+        ))
+        .unwrap()
+        .into_rgba8();
+        assert_eq!(portrait.dimensions(), (64, 64));
+        assert_eq!(portrait.as_raw().as_slice(), BRONTES_ICON);
     }
 }

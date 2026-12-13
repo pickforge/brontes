@@ -407,9 +407,12 @@ document.querySelectorAll("img[data-img]").forEach((img) => {
 ` + REPORT_SCRIPT;
 
 const REPORT_MARK_SVG =
-  `<svg class="mark" viewBox="0 0 48 48" fill="none" aria-hidden="true">` +
-  `<path fill="#E9E6DF" fill-rule="evenodd" d="M3.765 22.5A24 24 0 0 1 40.484 21.607A10.2 10.2 0 0 0 27.817 30.904A24 24 0 0 1 3.765 22.5ZM22.5 17.9a4.6 4.6 0 1 0 0 9.2a4.6 4.6 0 1 0 0-9.2Z"/>` +
-  `<circle cx="38.5" cy="32" r="6.3" fill="#FF7A1A"/></svg>`;
+  `<svg class="mark" viewBox="0 0 16 16" aria-hidden="true">` +
+  `<rect width="16" height="16" fill="#0A0A0B"/>` +
+  `<path fill="#E9E6DF" fill-rule="evenodd" d="M3 7Q1 5 3.5 4Q3 2 5.5 2Q7 0 9.5 2Q12 1 12.5 4Q15 5 13 7Q8 1 3 7Z M4 7.5Q8 3 12 7.5Q8 12 4 7.5Z M6 7.5Q8 9.5 10 7.5Q8 5.5 6 7.5Z M3 8Q6 12 11.5 10L8 15L7 12.5L6 14Q3 13 3 8Z"/>` +
+  `<circle cx="12.5" cy="12.5" r="2.6" fill="#0A0A0B"/>` +
+  `<circle cx="12.5" cy="12.5" r="1.5" fill="#FF7A1A"/>` +
+  `</svg>`;
 
 const REPORT_STYLE = `:root{color-scheme:dark;--bg:#0A0A0B;--p1:#0F0F11;--p2:#17171A;--text:#F2F2F3;--muted:#8B8B93;--dim:#B8B8BF;--line:rgba(255,255,255,.10);--line2:rgba(255,255,255,.16);--marble:#E9E6DF;--on-marble:#0A0A0B;--ember:#FF7A1A;--font-display:'GFS Didot','Bodoni Moda',Georgia,serif;--font-sans:Geist,Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;--font-mono:'Geist Mono','JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;--ease-forge:cubic-bezier(.16,1,.3,1)}
 *{box-sizing:border-box}

@@ -509,7 +509,7 @@ impl App {
     fn create_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let (w, h) = self.thumbnail_logical();
         let class = self.config.class.clone();
-        let icon = Icon::from_rgba(ui::brontes_eye_icon_rgba(64), 64, 64).ok();
+        let icon = Icon::from_rgba(ui::BRONTES_ICON.to_vec(), 64, 64).ok();
         let attributes: WindowAttributes = Window::default_attributes()
             .with_title(self.window_title())
             .with_window_icon(icon)
