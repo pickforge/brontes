@@ -2025,7 +2025,8 @@ function readVerifiedFdBody(fd, before) {
 }
 
 function openAndReadVerifiedFd(absolutePath, before) {
-  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  const openFlags =
+    fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
   let fd;
   try {
     fd = fs.openSync(absolutePath, openFlags);
@@ -2147,7 +2148,9 @@ export function evaluateLocalRules(options) {
     : { intakeXml: undefined, error: decodedTree.summary };
   const report = analyzeUiTreeAccessibility(
     inspected.intakeXml ?? "",
-    hasDensity ? { density, redact: redactSecrets } : { redact: redactSecrets },
+    hasDensity
+      ? { density, redact: redactSecrets, requireOwnUsableLabel: true }
+      : { redact: redactSecrets, requireOwnUsableLabel: true },
   );
   const treeCaptureError =
     inspected.error ??

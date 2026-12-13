@@ -46,9 +46,11 @@ For the three core local rules on Android:
    Check the command's `truncated` flag and confirm the XML closes cleanly
    (`</hierarchy>`); if truncated, retry with a higher `--max-chars` limit, and
    if the tree is still incomplete mark the rule `unverified` (never `passed`).
-   Run `analyzeUiTreeAccessibility` (`heuristic:android-unlabeled-clickable`)
-   on that complete XML file and link the same file as the evidence artifact. Any
-   clickable node without `text`, `content-desc`, or `hint` fails the rule.
+   Run `analyzeUiTreeAccessibility(xml, { density, requireOwnUsableLabel: true })`
+   (`heuristic:android-unlabeled-clickable`) on that complete XML file and link
+   the same file as the evidence artifact. Every clickable node must carry its
+   own visible, non-control `text`, `content-desc`, or `hint` (invisible
+   characters such as U+200B and text on non-clickable child nodes do not pass).
 2. **Tap targets are at least 48dp** (`tree-check`): record observed `density`
    from `wm density` and run `analyzeUiTreeAccessibility`
    (`heuristic:android-small-touch-target`, using `dp = px * 160 / density`) on
@@ -95,7 +97,7 @@ pickforge evidence record --project-dir "$PWD" --input - <<'JSON'
   "scenario": "Patient intake rules check",
   "outcome": "failed",
   "before": {
-    "summary": "Captured patient intake screen and logcat with synthetic canary SYNTH-MRN-9001.",
+    "summary": "Captured patient intake screen and run-scoped logcat after exercising the save flow.",
     "capture": {
       "capturedAt": "2026-10-28T16:00:00Z",
       "appBuild": "0.1.0-debug",

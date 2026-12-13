@@ -1891,6 +1891,17 @@ fn text_format(text: &str, origin: ArtifactOrigin) -> &'static str {
 
 /// Read one regular, unlinked source file while pinning its identity before, during and after
 /// the read.
+fn open_source_nonblocking(path: &Path) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    opts.open(path)
+}
+
 fn read_source(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>, EvidenceError> {
     let fail = |reason: &str| EvidenceError::Artifact {
         path: path.into(),
@@ -1903,9 +1914,9 @@ fn read_source(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>, Eviden
     if before.len() > max {
         return Err(fail(too_large));
     }
-    let mut file = File::open(path).map_err(|e| fail(&e.to_string()))?;
+    let mut file = open_source_nonblocking(path).map_err(|e| fail(&e.to_string()))?;
     let opened = file.metadata().map_err(|e| fail(&e.to_string()))?;
-    if !same_file(&before, &opened) {
+    if !opened.is_file() || !same_file(&before, &opened) {
         return Err(fail("source changed while opening"));
     }
     let opened_identity = file_identity(&file).map_err(|e| fail(&e.to_string()))?;
@@ -1931,7 +1942,7 @@ fn read_source(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>, Eviden
     {
         return Err(fail("source path was replaced while copying"));
     }
-    let reopened = File::open(path).map_err(|e| fail(&e.to_string()))?;
+    let reopened = open_source_nonblocking(path).map_err(|e| fail(&e.to_string()))?;
     let reopened_identity = file_identity(&reopened).map_err(|e| fail(&e.to_string()))?;
     if opened_identity != reopened_identity {
         return Err(fail("source path was replaced while copying"));

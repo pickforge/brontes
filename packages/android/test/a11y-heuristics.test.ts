@@ -311,4 +311,26 @@ describe("Android UI tree accessibility heuristics (#358)", () => {
       contrast: "unknown",
     });
   });
+
+  it("supports requireOwnUsableLabel to reject invisible labels and non-clickable child text (#353)", () => {
+    const xml = hierarchy(
+      '<node class="android.widget.Button" clickable="true" text="&#x200B;" bounds="[0,0][192,192]" />' +
+        '<node class="android.widget.FrameLayout" clickable="true" bounds="[0,200][192,392]">' +
+        '<node class="android.widget.TextView" clickable="false" text="Child text" bounds="[0,200][192,392]" />' +
+        "</node>" +
+        '<node class="android.widget.Button" clickable="true" content-desc="Save" bounds="[0,400][192,592]" />',
+    );
+    const defaultReport = analyzeUiTreeAccessibility(xml, { density: 160 });
+    expect(defaultReport.counts.unlabeledClickable).toBe(0);
+
+    const strictReport = analyzeUiTreeAccessibility(xml, {
+      density: 160,
+      requireOwnUsableLabel: true,
+    });
+    expect(strictReport.counts.unlabeledClickable).toBe(2);
+    expect(strictReport.findings.map((f) => f.bounds)).toEqual([
+      "[0,0][192,192]",
+      "[0,200][192,392]",
+    ]);
+  });
 });
