@@ -546,6 +546,8 @@ function skipInlineWs(text, from) {
 
 const FORBIDDEN_SINGLE_LINE_CHARS_RE =
   /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu;
+const HAS_FORBIDDEN_SINGLE_LINE_CHAR_RE =
+  /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
 
 function sanitizeExcludedSpan(raw) {
   const cleaned = raw.replace(FORBIDDEN_SINGLE_LINE_CHARS_RE, " ");
@@ -920,9 +922,16 @@ function tryConsumeSetext(line, state) {
   const remaining = stripLeadingLinkRefDefs(state.paraLines.join("\n"), state.linkRefDefs);
   if (!/[^ \t\r\n]/.test(remaining)) return false;
   if (/^[ ]{0,3}-+[ \t]*$/.test(line)) {
-    const text = normalizeClause(stripClosedInlineComments(remaining));
+    const stripped = stripClosedInlineComments(remaining);
+    const hasForbiddenHeadingChar = HAS_FORBIDDEN_SINGLE_LINE_CHAR_RE.test(stripped.replace(/\n/g, " "));
+    const text = normalizeClause(stripped);
     state.paraLines = [];
-    state.sections.push({ headingText: text, bodyLines: [], hasCodeBlock: false });
+    state.sections.push({
+      headingText: text,
+      bodyLines: [],
+      hasCodeBlock: false,
+      hasForbiddenHeadingChar,
+    });
     return true;
   }
   const visibleHeading = stripClosedInlineComments(remaining);
@@ -969,9 +978,15 @@ function stepHeadingLine(line, state) {
   const atx = parseAtxHeading(line);
   if (atx) {
     flushParagraph(state);
-    const visibleAtx = atx.level === 2 ? normalizeClause(stripClosedInlineComments(atx.text)) : "";
     if (atx.level === 2) {
-      state.sections.push({ headingText: visibleAtx, bodyLines: [], hasCodeBlock: false });
+      const stripped = stripClosedInlineComments(atx.text);
+      const hasForbiddenHeadingChar = HAS_FORBIDDEN_SINGLE_LINE_CHAR_RE.test(stripped);
+      state.sections.push({
+        headingText: normalizeClause(stripped),
+        bodyLines: [],
+        hasCodeBlock: false,
+        hasForbiddenHeadingChar,
+      });
     } else {
       pushBodyLine(state, line);
     }
@@ -1017,14 +1032,34 @@ function scanMarkdownDocument(normalizedContent) {
   };
 }
 
+function isBlankRecorderField(value) {
+  return value.replace(/\uFEFF/g, "").trim().length === 0;
+}
+
 function sanitizeRuleTitle(raw) {
   const cleaned = raw
     .replace(FORBIDDEN_SINGLE_LINE_CHARS_RE, " ")
     .replace(/\s+/g, " ")
     .trim();
   const chars = Array.from(cleaned);
-  const bounded = chars.length > 240 ? chars.slice(0, 240).join("").trimEnd() : cleaned;
-  return bounded.length > 0 ? bounded : "(untitled heading)";
+  const bounded = chars.length > 200 ? chars.slice(0, 200).join("").trimEnd() : cleaned;
+  return !isBlankRecorderField(bounded) ? bounded : "(untitled heading)";
+}
+
+function validateExplicitRuleId(id, rulesPath) {
+  if (isBlankRecorderField(id)) {
+    throw new Error(`Rules file ${rulesPath} defines a blank rule heading ID`);
+  }
+  if (HAS_FORBIDDEN_SINGLE_LINE_CHAR_RE.test(id)) {
+    throw new Error(
+      `Rules file ${rulesPath} defines rule heading ID with forbidden control characters`,
+    );
+  }
+  if (Array.from(id).length > 80) {
+    throw new Error(
+      `Rules file ${rulesPath} defines rule heading ID "${id.slice(0, 40)}..." exceeding 80 characters`,
+    );
+  }
 }
 
 function parseSections(rawSections, rulesPath) {
@@ -1039,6 +1074,7 @@ function parseSections(rawSections, rulesPath) {
   const explicitIds = new Set();
   for (const item of parsed) {
     if (item.explicitId === null) continue;
+    validateExplicitRuleId(item.explicitId, rulesPath);
     if (explicitIds.has(item.explicitId)) {
       throw new Error(`Rules file ${rulesPath} defines duplicate rule heading "## ${item.explicitId}:"`);
     }
@@ -1055,12 +1091,15 @@ function parseSections(rawSections, rulesPath) {
       id = `RULE-HEADING-${nextSynthetic}`;
       nextSynthetic += 1;
     }
-    const body = normalizeClause(item.entry.bodyLines.join(" "));
+    const rawBody = item.entry.bodyLines.join(" ");
+    const hasForbiddenBodyChar = HAS_FORBIDDEN_SINGLE_LINE_CHAR_RE.test(rawBody.replace(/[\t\n]/g, " "));
+    const body = normalizeClause(rawBody);
     sections.set(id, {
       title: sanitizeRuleTitle(item.rawTitle),
       rawTitle: item.rawTitle,
       body,
       hasCodeBlock: item.entry.hasCodeBlock,
+      hasForbiddenChar: item.entry.hasForbiddenHeadingChar || hasForbiddenBodyChar,
     });
   }
   return sections;
@@ -1098,7 +1137,11 @@ export function parseMarkdownRules(rulesPath, projectDir = EXAMPLE_DIR) {
     rules.set(id, section.title);
     const fixed = IMPLEMENTED_RULE_CLAUSES.get(id);
     const sameVersion = !sanitizedVersion.altered && version === IMPLEMENTED_RULES_VERSION;
-    const sameClause = !section.hasCodeBlock && section.rawTitle === fixed.title && section.body === fixed.body;
+    const sameClause =
+      !section.hasCodeBlock &&
+      !section.hasForbiddenChar &&
+      section.rawTitle === fixed.title &&
+      section.body === fixed.body;
     matchesImplemented.set(id, sameVersion && sameClause);
   }
   const requiredSet = new Set(REQUIRED_RULE_IDS);
