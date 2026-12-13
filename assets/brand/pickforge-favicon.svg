@@ -1,12 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <rect width="32" height="32" rx="7" fill="#0A0A0B"/>
-  <g transform="translate(4 4) scale(0.5)">
-    <mask id="chip-eye-fav">
-      <rect width="48" height="48" fill="#fff"/>
-      <circle cx="22.5" cy="22.5" r="4.6" fill="#000"/>
-      <circle cx="38" cy="31.5" r="10.2" fill="#000"/>
-    </mask>
-    <g fill="#E9E6DF" mask="url(#chip-eye-fav)"><path d="M3.765 22.5A24 24 0 0 1 41.235 22.5A24 24 0 0 1 3.765 22.5Z"/></g>
-    <circle cx="38.5" cy="32" r="6.3" fill="#FF7A1A"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <rect width="16" height="16" fill="#0A0A0B"/>
+  <path fill="#E9E6DF" fill-rule="evenodd" d="M3 7Q1 5 3.5 4Q3 2 5.5 2Q7 0 9.5 2Q12 1 12.5 4Q15 5 13 7Q8 1 3 7Z M4 7.5Q8 3 12 7.5Q8 12 4 7.5Z M6 7.5Q8 9.5 10 7.5Q8 5.5 6 7.5Z M3 8Q6 12 11.5 10L8 15L7 12.5L6 14Q3 13 3 8Z"/>
+  <circle cx="12.5" cy="12.5" r="2.6" fill="#0A0A0B"/>
+  <circle cx="12.5" cy="12.5" r="1.5" fill="#FF7A1A"/>
 </svg>

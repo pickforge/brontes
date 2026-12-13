@@ -4,6 +4,8 @@
 
 ## Changes
 
+- The native viewer, browser tab and offline reports now use the Brontes cyclops portrait.
+
 - Desktop pointer input and key presses now verify that the display is still the session's own Xvfb before they send anything, as typing already did. If another X server took the display number, the action is refused and recorded as not attempted. (#219)
 - The MCP input tool descriptions and the README now say that an after capture can precede the app's redraw, and show how to wait for the change with `desktop_wait`. (#223)
 - Viewer window placement on Hyprland also works with a hyprlang config, on Hyprland 0.53 and later. (#228)
