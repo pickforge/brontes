@@ -484,35 +484,61 @@ function consumeInlineLinkTail(text, openParen) {
   return text[pos] === ")" ? pos + 1 : -1;
 }
 
-function consumeInlineNonVersionSpan(text, i) {
+function consumeBracketSpan(text, i, bracketStack) {
   const ch = text[i];
-  if (ch === "`") {
-    const run = countBackticks(text, i);
-    const close = findClosingBackticks(text, i + run, run);
-    return close >= 0 ? { next: close, replacement: " " } : { next: i + run, replacement: text.slice(i, i + run) };
+  if (ch === "!" && text[i + 1] === "[") {
+    bracketStack.push(true);
+    return { next: i + 2, replacement: "![" };
   }
-  if (ch === "]" && text[i + 1] === "(") {
+  if (ch === "[") {
+    bracketStack.push(false);
+    return { next: i + 1, replacement: "[" };
+  }
+  if (ch !== "]") return null;
+  const hadOpen = bracketStack.length > 0;
+  if (hadOpen) bracketStack.pop();
+  if (hadOpen && text[i + 1] === "(") {
     const end = consumeInlineLinkTail(text, i + 1);
-    if (end >= 0) return { next: end, replacement: "] " };
+    if (end >= 0) return { next: end, replacement: "]\u0000" };
   }
-  if (ch === "<") {
+  return { next: i + 1, replacement: "]" };
+}
+
+function consumeHtmlOrCommentSpan(text, i) {
+  if (text.startsWith("<!--", i)) {
+    const next = consumeInlineHtmlComment(text, i);
+    if (next >= 0) return { next, replacement: "" };
+  }
+  if (text[i] === "<") {
     INLINE_HTML_TAG_RE.lastIndex = i;
     const m = INLINE_HTML_TAG_RE.exec(text);
-    if (m) return { next: INLINE_HTML_TAG_RE.lastIndex, replacement: " " };
+    if (m) return { next: INLINE_HTML_TAG_RE.lastIndex, replacement: "\u0000" };
   }
   return null;
+}
+
+function consumeInlineNonVersionSpan(text, i, bracketStack) {
+  if (text[i] === "`") {
+    const run = countBackticks(text, i);
+    const close = findClosingBackticks(text, i + run, run);
+    return close >= 0
+      ? { next: close, replacement: "\u0000" }
+      : { next: i + run, replacement: text.slice(i, i + run) };
+  }
+  return consumeBracketSpan(text, i, bracketStack) ?? consumeHtmlOrCommentSpan(text, i);
 }
 
 function stripInlineSpansForVersionScan(paragraphText) {
   let out = "";
   let i = 0;
+  const bracketStack = [];
   while (i < paragraphText.length) {
     if (paragraphText[i] === "\\" && isAsciiPunct(paragraphText[i + 1])) {
       out += paragraphText.slice(i, i + 2);
       i += 2;
       continue;
     }
-    const span = consumeInlineNonVersionSpan(paragraphText, i);
+    const span = consumeInlineNonVersionSpan(paragraphText, i, bracketStack);
     if (span !== null) {
       out += span.replacement;
       i = span.next;
@@ -539,15 +565,14 @@ function flushParagraph(state) {
   const withoutLinkDefs = stripLeadingLinkRefDefs(state.paraLines.join("\n"));
   state.paraLines = [];
   if (withoutLinkDefs.length === 0) return;
-  const visiblePara = stripClosedInlineComments(withoutLinkDefs);
   if (state.sections.length === 0) {
-    const scannable = stripInlineSpansForVersionScan(visiblePara);
+    const scannable = stripInlineSpansForVersionScan(withoutLinkDefs);
     for (const paraLine of scannable.split("\n")) {
       const versionMatch = /^[ ]{0,3}Version:[ \t]*(.+?)[ \t]*$/.exec(paraLine);
       if (versionMatch) state.versions.push(versionMatch[1].trim());
     }
   } else {
-    pushBodyLine(state, visiblePara);
+    pushBodyLine(state, stripClosedInlineComments(withoutLinkDefs));
   }
 }
 
