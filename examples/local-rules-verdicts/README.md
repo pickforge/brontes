@@ -39,26 +39,30 @@ export PICKFORGE_BIN="$PWD/target/debug/pickforge"
 (cd examples/local-rules-verdicts && gradle :app:assembleDebug)
 adb install -r examples/local-rules-verdicts/app/build/outputs/apk/debug/app-debug.apk
 
-# 3. Clear logcat, emit a unique run-start marker, launch the intake screen, and tap "Save intake"
+# 3. Capture into a private temporary directory, clear logcat, emit a unique run-start marker, launch the intake screen, and tap "Save intake"
+TMP_CAPTURE="$(mktemp -d)"
+chmod 700 "$TMP_CAPTURE"
 RUN_MARKER="intake-run-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 adb logcat -c
 adb shell log -t PickforgeRulesStart "$RUN_MARKER"
 adb shell am start -n dev.pickforge.examples.intake/.PatientIntakeActivity
 adb shell uiautomator dump /sdcard/intake-ui.xml
-adb exec-out cat /sdcard/intake-ui.xml > /tmp/intake-ui.xml
+adb exec-out cat /sdcard/intake-ui.xml > "$TMP_CAPTURE/intake-ui.xml"
+adb shell rm -f /sdcard/intake-ui.xml
 # Tap the "Save intake" button on the emulator (or via Pickforge Android tap), then capture the raw logcat buffer
 # (verify-rules.mjs searches the raw run-scoped stream before pickforge evidence record redacts it for storage):
-adb logcat -d -v threadtime > /tmp/intake-logcat.txt
+adb logcat -d -v threadtime > "$TMP_CAPTURE/intake-logcat.txt"
 DENSITY="$(adb shell wm density | awk '/Override density|Physical density/{d=$NF} END{print d}')"
 
-# 4. Evaluate rules.md against the live captures and record evidence
+# 4. Evaluate rules.md against the live captures, record redacted evidence, and remove the raw capture directory
 node examples/local-rules-verdicts/verify-rules.mjs \
-  --ui-tree /tmp/intake-ui.xml \
-  --logcat /tmp/intake-logcat.txt \
+  --ui-tree "$TMP_CAPTURE/intake-ui.xml" \
+  --logcat "$TMP_CAPTURE/intake-logcat.txt" \
   --log-marker "$RUN_MARKER" \
   --density "$DENSITY" \
   --app-build examples-intake-0.1.0-debug \
   | "$PICKFORGE_BIN" evidence record --project-dir examples/local-rules-verdicts --input -
+rm -rf "$TMP_CAPTURE"
 ```
 
 To verify a fix and rerun:
@@ -70,9 +74,11 @@ To verify a fix and rerun:
 2. In `app/src/main/java/dev/pickforge/examples/intake/PatientIntakeActivity.kt`,
    replace the canary log line in `onSaveIntake` with
    `Log.i(TAG, "Saved intake record status=ok")`.
-3. Rebuild, reinstall, clear logcat, relaunch, tap "Save intake", recapture
-   `/tmp/intake-ui.xml` and `/tmp/intake-logcat.txt`, and rerun step 4. The three
-   checkable rules now pass while `R-A11Y-CONTRAST` stays `unverified`.
+3. Rebuild and reinstall the APK, then repeat both steps 3 and 4 above with a
+   fresh `RUN_MARKER` (`adb shell log -t PickforgeRulesStart "$RUN_MARKER"`) and
+   a fresh private `$TMP_CAPTURE` directory (removing `$TMP_CAPTURE` after
+   recording). The three checkable rules now pass while `R-A11Y-CONTRAST` stays
+   `unverified`.
 
 ## Replay saved fixtures (no emulator required)
 

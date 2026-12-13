@@ -17,6 +17,7 @@ import {
   analyzeUiTreeAccessibility,
   toAndroidAccessibilityEvidenceChecks,
 } from "../../packages/android/dist/index.js";
+import { redactSecrets } from "../../packages/core/dist/index.js";
 
 const EXAMPLE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_RULES_PATH = path.join(EXAMPLE_DIR, "rules.md");
@@ -1693,7 +1694,7 @@ function sliceLogAfterRunMarker(logs, logMarker) {
   if (markerIdx === -1) {
     return {
       ok: false,
-      summary: `Captured logcat does not contain the run-start marker "${logMarker}" under tag PickforgeRulesStart; earlier log lines may have been evicted, so the synthetic canary check could not be verified.`,
+      summary: `Captured logcat does not contain the run-start marker "${redactSecrets(logMarker)}" under tag PickforgeRulesStart; earlier log lines may have been evicted, so the synthetic canary check could not be verified.`,
     };
   }
   return { ok: true, scopedText: lines.slice(markerIdx + 1).join("\n") };
@@ -1736,6 +1737,7 @@ function buildLogcatRule(meta, decodedLog, logMarker) {
     return unverifiedLogcatResult(id, meta, scope, scoped.summary);
   }
   const logs = scoped.scopedText;
+  const safeMarker = redactSecrets(logMarker);
   const matched = SYNTHETIC_CANARIES.filter((canary) => logs.includes(canary));
   if (matched.length > 0) {
     return {
@@ -1748,7 +1750,7 @@ function buildLogcatRule(meta, decodedLog, logMarker) {
       scope,
       phase: "before",
       evidence: ["Intake logcat"],
-      summary: `Synthetic canary identifier(s) matched in logcat: ${matched.join(", ")}.`,
+      summary: `Synthetic canary identifier(s) matched in logcat after PickforgeRulesStart marker "${safeMarker}": ${matched.join(", ")}.`,
     };
   }
   if (logs.includes("[REDACTED]")) {
@@ -1756,7 +1758,7 @@ function buildLogcatRule(meta, decodedLog, logMarker) {
       id,
       meta,
       scope,
-      "Run-scoped logcat contains [REDACTED] placeholders that could hide a synthetic canary; inspect the unredacted run-scoped stream before redacting for storage.",
+      `Run-scoped logcat after PickforgeRulesStart marker "${safeMarker}" contains [REDACTED] placeholders that could hide a synthetic canary; inspect the unredacted run-scoped stream before redacting for storage.`,
     );
   }
   if (!hasExercisedSaveLogRecord(logs)) {
@@ -1764,7 +1766,7 @@ function buildLogcatRule(meta, decodedLog, logMarker) {
       id,
       meta,
       scope,
-      "Captured logcat after the run-start marker does not contain an exercised PatientIntake save-flow record; synthetic canary check could not be verified.",
+      `Captured logcat after PickforgeRulesStart marker "${safeMarker}" does not contain an exercised PatientIntake save-flow record; synthetic canary check could not be verified.`,
     );
   }
   return {
@@ -1777,7 +1779,7 @@ function buildLogcatRule(meta, decodedLog, logMarker) {
     scope,
     phase: "before",
     evidence: ["Intake logcat"],
-    summary: `Synthetic canaries (${SYNTHETIC_CANARIES.join(", ")}) were not found in this run.`,
+    summary: `Synthetic canaries (${SYNTHETIC_CANARIES.join(", ")}) were not found in this run after PickforgeRulesStart marker "${safeMarker}".`,
   };
 }
 
@@ -2054,7 +2056,7 @@ export function evaluateLocalRules(options) {
     : { intakeXml: undefined, error: decodedTree.summary };
   const report = analyzeUiTreeAccessibility(
     inspected.intakeXml ?? "",
-    hasDensity ? { density } : {},
+    hasDensity ? { density, redact: redactSecrets } : { redact: redactSecrets },
   );
   const treeCaptureError =
     inspected.error ??
