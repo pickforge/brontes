@@ -281,10 +281,12 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   expect(JSON.stringify(run)).not.toContain(plantedSecret);
   const report = renderRustEvidenceReport(run!).join("\n");
   expect(report).toContain("Rules:");
-  expect(report).toContain("- R-A11Y-LABEL (Every tappable control has a label): failed [tree-check; phase: before]");
+  expect(report).toContain("- R-A11Y-LABEL: failed [tree-check; phase: before]");
+  expect(report).toContain("  title: Every tappable control has a label");
   expect(report).toContain("Deleted log (missing)");
   expect(report).toContain("passed (not found in this run; log search is not proof of absence) [log-search; phase: before]");
-  expect(report).toContain("- R-A11Y-CONTRAST (Body text contrast ratio is at least 4.5:1): unverified [uncheckable]");
+  expect(report).toContain("- R-A11Y-CONTRAST: unverified [uncheckable]");
+  expect(report).toContain("  title: Body text contrast ratio is at least 4.5:1");
 
   const assertCorrupt = async (mutate: (copy: typeof doc) => void) => {
     const copy = structuredClone(doc);
@@ -412,6 +414,32 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   expect(wsReport).toContain("- step save intake (#1) #0: Intake tree");
   expect(wsReport).toContain("- step save intake (#2) #0: Intake tree");
   expect(wsReport).toContain("step:save intake (#2) #0: Intake tree (unavailable)");
+  // Variation selectors, invisible-only labels, and ID/title pairs with embedded parens stay distinct.
+  const vsDoc = structuredClone(doc);
+  vsDoc.steps = [
+    { label: "save", summary: "s1", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r1", capturedAt: "2026-04-14T10:00:00Z" }] },
+    { label: "save\uFE0F", summary: "s2", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r2", capturedAt: "2026-04-14T10:00:01Z" }] },
+    { label: "\u200B", summary: "s3", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r3", capturedAt: "2026-04-14T10:00:02Z" }] },
+    { label: "\u200C", summary: "s4", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r4", capturedAt: "2026-04-14T10:00:03Z" }] },
+  ];
+  vsDoc.ruleResults = [
+    { ...doc.ruleResults[2], id: "A (B", title: "C", phase: "before", evidence: [] },
+    { ...doc.ruleResults[2], id: "A", title: "B (C", phase: "before", evidence: [] },
+    { ...doc.ruleResults[2], id: "T", title: "plain", phase: "step:save", evidence: [] },
+    { ...doc.ruleResults[2], id: "T\uFE0F", title: "vs16", phase: "step:save", evidence: [] },
+  ];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(vsDoc));
+  const vsRun = await readRustEvidenceRun(dir);
+  expect(vsRun?.state).toBe("valid");
+  const vsReport = renderRustEvidenceReport(vsRun!).join("\n");
+  expect(vsReport).toContain("- step save (#1) #0: T");
+  expect(vsReport).toContain("- step save (#2) #0: T");
+  expect(vsReport).toContain("- step (label) (#3) #0: T");
+  expect(vsReport).toContain("- step (label) (#4) #0: T");
+  expect(vsReport).toContain("- A (B: unverified [uncheckable; phase: before]\n  title: C");
+  expect(vsReport).toContain("- A: unverified [uncheckable; phase: before]\n  title: B (C");
+  expect(vsReport).toContain("- T (#1): unverified [uncheckable; phase: step:save (#1)]");
+  expect(vsReport).toContain("- T (#2): unverified [uncheckable; phase: step:save (#1)]");
   await assertCorrupt((c) => {
     c.ruleResults[0].evidence = [{ phase: "after", artifactIndex: 0, label: treeArt.label, path: treeArt.path, status: "captured" }];
   });

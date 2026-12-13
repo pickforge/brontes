@@ -2153,11 +2153,13 @@ fn is_invisible_display_char(ch: char) -> bool {
         '\u{00AD}'
             | '\u{034F}'
             | '\u{061C}'
-            | '\u{180E}'
+            | '\u{180B}'..='\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -2172,7 +2174,7 @@ pub(super) fn disambiguate_markdown_labels(bases: &[String]) -> Vec<String> {
     let keys: Vec<String> = bases.iter().map(|b| display_collision_key(b)).collect();
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for (base, key) in bases.iter().zip(keys.iter()) {
-        if !base.is_empty() {
+        if !base.is_empty() && !key.is_empty() {
             *counts.entry(key.as_str()).or_insert(0) += 1;
         }
     }
@@ -2186,12 +2188,20 @@ pub(super) fn disambiguate_markdown_labels(bases: &[String]) -> Vec<String> {
         .zip(keys.iter())
         .enumerate()
         .map(|(index, (base, key))| {
-            if base.is_empty() || counts.get(key.as_str()).copied().unwrap_or(0) == 1 {
+            if base.is_empty() {
+                return String::new();
+            }
+            if !key.is_empty() && counts.get(key.as_str()).copied().unwrap_or(0) == 1 {
                 return base.clone();
             }
+            let prefix = if key.is_empty() {
+                "(label)"
+            } else {
+                base.as_str()
+            };
             let mut n = index + 1;
             loop {
-                let candidate = format!("{base} ({n})");
+                let candidate = format!("{prefix} ({n})");
                 if used.insert(display_collision_key(&candidate)) {
                     return candidate;
                 }

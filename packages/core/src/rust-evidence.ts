@@ -176,11 +176,14 @@ async function readScreenshots(
   return { screenshots: present, missingScreenshots: missing };
 }
 
-const INVISIBLE_DISPLAY_SINGLES = new Set([0x00ad, 0x034f, 0x061c, 0x180e, 0xfeff]);
+const INVISIBLE_DISPLAY_SINGLES = new Set([0x00ad, 0x034f, 0x061c, 0xfeff]);
 const INVISIBLE_DISPLAY_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x180b, 0x180e],
   [0x200b, 0x200f],
   [0x202a, 0x202e],
   [0x2060, 0x206f],
+  [0xfe00, 0xfe0f],
+  [0xe0100, 0xe01ef],
 ];
 
 function isInvisibleDisplayCode(code: number): boolean {
@@ -190,8 +193,8 @@ function isInvisibleDisplayCode(code: number): boolean {
 
 function stripInvisibleDisplayChars(value: string): string {
   let out = "";
-  for (let i = 0; i < value.length; i += 1) {
-    if (!isInvisibleDisplayCode(value.charCodeAt(i))) out += value[i]!;
+  for (const ch of value) {
+    if (!isInvisibleDisplayCode(ch.codePointAt(0)!)) out += ch;
   }
   return out;
 }
@@ -213,11 +216,13 @@ function disambiguateDisplayStrings(bases: readonly string[]): string[] {
     if (count === 1) used.add(key);
   }
   return bases.map((base, index) => {
+    if (base === "") return "";
     const key = keys[index]!;
-    if (key === "" || (counts.get(key) ?? 0) === 1) return base;
+    if (key !== "" && (counts.get(key) ?? 0) === 1) return base;
+    const prefix = key === "" ? "(label)" : key;
     let n = index + 1;
-    while (used.has(`${key} (#${n})`)) n += 1;
-    const unique = `${key} (#${n})`;
+    while (used.has(`${prefix} (#${n})`)) n += 1;
+    const unique = `${prefix} (#${n})`;
     used.add(unique);
     return unique;
   });
@@ -840,7 +845,8 @@ function ruleLines(rule: RustEvidenceRuleResult): string[] {
   const phaseNote = rule.phase === undefined ? "" : `; phase: ${rule.phase}`;
   const links = rule.evidence.map(formatRuleEvidenceLink).join(", ");
   return [
-    `- ${rule.id} (${rule.title}): ${verdict} [${rule.method}${phaseNote}]`,
+    `- ${rule.id}: ${verdict} [${rule.method}${phaseNote}]`,
+    `  title: ${rule.title}`,
     `  rule: ${rule.source} v${rule.version}; scope: ${rule.scope}; device state: ${rule.deviceState}`,
     `  evidence: ${links === "" ? "none" : links}`,
     `  summary: ${rule.summary}`,

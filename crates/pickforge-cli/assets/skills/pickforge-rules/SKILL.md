@@ -32,7 +32,7 @@ Classify each rule into exactly one method:
 
 | Method | Use when | Required evidence | Verdict discipline |
 | --- | --- | --- | --- |
-| `tree-check` | Inspecting UI semantics, labels, roles, or touch-target bounds (`pickforge-lab android ui-tree` + `analyzeUiTreeAccessibility`, or DevTools accessibility tree). | Captured UI tree (`android-ui-tree` / `devtools-accessibility`) and observed `density` for `dp` calculations. | `passed` or `failed` with exact node findings; `unverified` if the tree or density is unavailable. |
+| `tree-check` | Inspecting UI semantics, labels, roles, or touch-target bounds (`pickforge-lab android ui-tree --raw --out /absolute/path.xml` + `analyzeUiTreeAccessibility`, or DevTools accessibility tree). | Captured raw XML UI tree (`android-ui-tree` / `devtools-accessibility`) and observed `density` for `dp` calculations. | `passed` or `failed` with exact node findings; `unverified` if the tree or density is unavailable. |
 | `log-search` | Checking runtime logs (`pickforge-lab android logcat` or `devtools-console`) for forbidden synthetic canaries or leaks. | Captured log artifact (`android-logcat` / `devtools-console`). | `failed` if any canary matches; `passed` ONLY with `"not found in this run"` in the summary (never claim proof of absence). |
 | `screenshot-review` | Visual layout, overlap, clipping, or rendered state inspected from a real screenshot (`pickforge-lab android screenshot` / `desktop screenshot`). | Captured screenshot artifact reviewed by the agent. | `passed` or `failed` citing what was visually observed. |
 | `uncheckable` | Pickforge cannot verify the rule from available runtime artifacts (for example color contrast ratio without pixel sampling, encryption at rest, or server-side retention). | Optional supporting context; never fabricate artifacts. | ALWAYS `unverified` — NEVER mark an uncheckable rule `passed`. |
@@ -40,10 +40,12 @@ Classify each rule into exactly one method:
 ## 3. Standard Android rule checks
 
 For the three core local rules on Android:
-1. **Every tappable control has a label** (`tree-check`): capture
-   `pickforge-lab android ui-tree` and run `analyzeUiTreeAccessibility`
-   (`heuristic:android-unlabeled-clickable`). Any clickable node without `text`,
-   `content-desc`, or `hint` fails the rule.
+1. **Every tappable control has a label** (`tree-check`): capture the raw XML
+   UI tree with `pickforge-lab android ui-tree --raw --out /absolute/path.xml`
+   (the default compact text output omits the XML nodes that the analyzer parses)
+   and run `analyzeUiTreeAccessibility` (`heuristic:android-unlabeled-clickable`)
+   on that XML file, linking the same file as the evidence artifact. Any
+   clickable node without `text`, `content-desc`, or `hint` fails the rule.
 2. **Tap targets are at least 48dp** (`tree-check`): record observed `density`
    from `wm density` and run `analyzeUiTreeAccessibility`
    (`heuristic:android-small-touch-target`, using `dp = px * 160 / density`). Any
