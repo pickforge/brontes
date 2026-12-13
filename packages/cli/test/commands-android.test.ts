@@ -677,5 +677,43 @@ describe("pickforge-lab android (fake adb)", () => {
     const doubleBom = await runCli(["android", "a11y-check", doubleBomFile, "--strict-labels", "--json"], env);
     expect(doubleBom.code).toBe(1);
     expect(parseJson(doubleBom).errors.join("\n")).toMatch(/malformed or truncated/i);
-  }, cliSpawnTimeout(6));
+
+    const scopedFile = path.join(tmpDir, "scoped-package.xml");
+    fs.writeFileSync(
+      scopedFile,
+      '<?xml version="1.0"?><hierarchy rotation="0">' +
+        '<node package="com.android.systemui" class="android.widget.ImageButton" clickable="true" text="" bounds="[0,0][20,20]" />' +
+        '<node package="com.example.app" class="android.widget.Button" clickable="true" text="Save" bounds="[0,100][200,300]" />' +
+        "</hierarchy>",
+    );
+    const scopedPass = await runCli(
+      [
+        "android",
+        "a11y-check",
+        scopedFile,
+        "--density",
+        "320",
+        "--strict-labels",
+        "--package",
+        "com.example.app",
+        "--json",
+      ],
+      env,
+    );
+    expect(scopedPass.code).toBe(0);
+    const scopedReport = parseJson(scopedPass);
+    expect(scopedReport.package).toBe("com.example.app");
+    expect(scopedReport.clickableNodes).toBe(1);
+    expect(scopedReport.counts).toEqual({
+      smallTouchTarget: 0,
+      unlabeledClickable: 0,
+      unmeasuredBounds: 0,
+    });
+    const scopedMissing = await runCli(
+      ["android", "a11y-check", scopedFile, "--package", "com.missing.app", "--json"],
+      env,
+    );
+    expect(scopedMissing.code).toBe(1);
+    expect(parseJson(scopedMissing).errors.join("\n")).toMatch(/no nodes for package/i);
+  }, cliSpawnTimeout(8));
 });

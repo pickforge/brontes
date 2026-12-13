@@ -51,21 +51,25 @@ For the three core local rules on Android:
    unrelated screen with `clickableNodes: 0`); if the capture cannot establish
    that the scoped screen and expected controls are present, mark the tree rules
    `unverified` instead of passing them.
-   Run `pickforge-lab android a11y-check /absolute/path.xml --density <dpi> --strict-labels --json`
-   (`heuristic:android-unlabeled-clickable`) on that saved XML file, link the
-   same file as the evidence artifact, and pass the returned `sourceSha256` on
-   that artifact when calling `pickforge evidence record` so the recorded verdict
-   is bound to the exact bytes that were checked. Every clickable node must carry
-   its own visible, non-control `text`, `content-desc`, or `hint` (invisible
-   characters such as U+200B, blank Braille U+2800, and text on non-clickable
-   child nodes do not pass).
+   Run `pickforge-lab android a11y-check /absolute/path.xml --density <dpi> --strict-labels --package <app-package> --json`
+   (`heuristic:android-unlabeled-clickable`) on that saved XML file so foreign
+   system or navigation-bar controls from other packages do not falsely fail
+   app-scoped rules (and the check fails closed if the target package is absent
+   from the capture). Link the same file as the evidence artifact, and pass the
+   returned `sourceSha256` on that artifact when calling
+   `pickforge evidence record` so the recorded verdict is bound to the exact
+   bytes that were checked. Every clickable node in the scoped app screen must
+   carry its own visible, non-control `text`, `content-desc`, or `hint`
+   (invisible characters such as U+200B, blank Braille U+2800, and text on
+   non-clickable child nodes do not pass).
 2. **Tap targets are at least 48dp** (`tree-check`): record observed `density`
    from `wm density` and inspect `heuristic:android-small-touch-target` (using
-   `dp = px * 160 / density`) from the same `pickforge-lab android a11y-check /absolute/path.xml --density <dpi> --strict-labels --json`
+   `dp = px * 160 / density`) from the same `pickforge-lab android a11y-check /absolute/path.xml --density <dpi> --strict-labels --package <app-package> --json`
    run on that complete, non-truncated raw XML tree after confirming the scoped
-   screen and its expected controls are present. Any clickable node narrower
-   or shorter than `48dp` fails the rule. If density, a complete tree, or the
-   scoped screen is unavailable, mark the rule `unverified`.
+   screen and its expected controls are present. Any clickable node in the
+   scoped app screen narrower or shorter than `48dp` fails the rule. If density,
+   a complete tree, or the scoped screen is unavailable, mark the rule
+   `unverified`.
 3. **Synthetic patient identifiers never reach logcat** (`log-search`): scope
    logcat to the current run before driving the action by emitting an observable
    unique run-start marker (for example, optionally clearing with

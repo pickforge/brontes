@@ -602,7 +602,8 @@ function registerAndroidDiagnosticCommands(android: Command): void {
       .option(
         "--strict-labels",
         "require each clickable node to have its own visible label (no child inheritance or blank characters)",
-      ),
+      )
+      .option("--package <name>", "scope checks to nodes matching this Android package attribute"),
   ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidA11yCheck)));
 
   withJson(
