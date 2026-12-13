@@ -616,6 +616,29 @@ fn display_phase_markdown(
         .unwrap_or_else(|| normalize_markdown(phase))
 }
 
+fn disambiguate_rule_ids_by_phase(rules: &[RuleResult]) -> Vec<String> {
+    let mut indices_by_phase: std::collections::HashMap<&str, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (idx, rule) in rules.iter().enumerate() {
+        indices_by_phase
+            .entry(rule.phase.as_deref().unwrap_or(""))
+            .or_default()
+            .push(idx);
+    }
+    let mut display_ids = vec![String::new(); rules.len()];
+    for indices in indices_by_phase.values() {
+        let bases: Vec<String> = indices
+            .iter()
+            .map(|&idx| normalize_markdown(&rules[idx].id))
+            .collect();
+        let unique = super::disambiguate_markdown_labels(&bases);
+        for (&idx, id) in indices.iter().zip(unique) {
+            display_ids[idx] = id;
+        }
+    }
+    display_ids
+}
+
 pub(super) fn render_rule_results(
     out: &mut String,
     rules: &[RuleResult],
@@ -624,16 +647,16 @@ pub(super) fn render_rule_results(
     if rules.is_empty() {
         return;
     }
+    let display_ids = disambiguate_rule_ids_by_phase(rules);
     out.push_str("\n## Rule verdicts\n\n");
-    for rule in rules {
+    for (rule, display_id) in rules.iter().zip(display_ids.iter()) {
         let phase_note = rule
             .phase
             .as_deref()
             .map(|p| format!("; phase: {}", display_phase_markdown(p, display_phases)))
             .unwrap_or_default();
         out.push_str(&format!(
-            "- **{} — {}** ({}, {}{phase_note})\n",
-            normalize_markdown(&rule.id),
+            "- **{display_id} — {}** ({}, {}{phase_note})\n",
             normalize_markdown(&rule.title),
             rule.status.name(),
             rule.method.name(),

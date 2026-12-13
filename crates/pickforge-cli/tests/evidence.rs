@@ -1202,10 +1202,25 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
             ]
         }
     ]);
+    ws_collision["checks"] = serde_json::json!([
+        { "name": "intake-check", "status": "passed", "step": "save  intake", "summary": "Checked second step." }
+    ]);
     ws_collision["ruleResults"] = serde_json::json!([
         {
-            "id": "R-A11Y-LABEL",
+            "id": "R check",
             "title": "Every tappable control has a label",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "PatientIntakeActivity intake form",
+            "phase": "step:save  intake",
+            "evidence": ["Intake tree"],
+            "summary": "Second capture timed out."
+        },
+        {
+            "id": "R  check",
+            "title": "Every tappable control has a label (duplicate whitespace id)",
             "source": "examples/local-rules-verdicts/rules.md",
             "version": "1.0",
             "method": "tree-check",
@@ -1233,11 +1248,40 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
         "{ws_report}"
     );
     assert!(
+        ws_report.contains("; step: save intake (2)): Checked second step."),
+        "{ws_report}"
+    );
+    assert!(ws_report.contains("- **R check (1) —"), "{ws_report}");
+    assert!(ws_report.contains("- **R check (2) —"), "{ws_report}");
+    assert!(
         ws_report.contains("phase: step:save intake (2)"),
         "{ws_report}"
     );
     assert!(
         ws_report.contains("Intake tree (step:save intake (2) #0, unavailable)"),
         "{ws_report}"
+    );
+    // Without ruleResults, whitespace-colliding step labels are NOT renamed (byte-exact legacy compatibility).
+    let mut legacy_ws = ws_collision.clone();
+    legacy_ws.as_object_mut().unwrap().remove("ruleResults");
+    let legacy_rec = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&legacy_ws).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_660),
+    )
+    .unwrap();
+    let legacy_report = std::fs::read_to_string(&legacy_rec.report_path).unwrap();
+    assert!(
+        !legacy_report.contains("save intake (1)"),
+        "{legacy_report}"
+    );
+    assert!(
+        !legacy_report.contains("save intake (2)"),
+        "{legacy_report}"
+    );
+    assert!(
+        legacy_report.contains("## Step: save intake"),
+        "{legacy_report}"
     );
 }

@@ -204,8 +204,8 @@ function disambiguateDisplayStrings(bases: readonly string[]): string[] {
 }
 
 function buildUniqueStepLabels(doc: JsonObject): string[] {
-  const rawSteps = array(doc.steps);
-  return disambiguateDisplayStrings(rawSteps.map(item => text(object(item).label)));
+  const rawLabels = array(doc.steps).map(item => text(object(item).label));
+  return array(doc.ruleResults).length > 0 ? disambiguateDisplayStrings(rawLabels) : rawLabels;
 }
 
 function phases(doc: JsonObject, stepLabels: readonly string[]): PhaseRef[] {
