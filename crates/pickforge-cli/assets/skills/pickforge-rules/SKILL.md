@@ -80,10 +80,17 @@ For the three core local rules on Android:
    verdict is bound to the exact log bytes checked. If only redacted log text
    is available and it cannot confirm whether a canary appeared before masking
    (for example `[REDACTED]` appears in the run-scoped interval), mark the rule
-   `unverified`. If any canary matches after the run-start marker, mark
-   `failed`; if none match across the confirmed unredacted run interval, mark
-   `passed` and state `"not found in this run"` (never claim proof of absence
-   across untested code paths).
+   `unverified`. Before marking a log-search rule `passed`, confirm positive
+   evidence inside the marked run-scoped interval that the scoped action or
+   flow actually completed (for example, an app submission/save log event or
+   paired post-action state after the run-start marker); if only the run-start
+   marker is present with no evidence that the flow ran, mark the rule
+   `unverified` (never `passed`), and keep both the run-start marker and the
+   completion evidence in the recorded log. If any canary matches after the
+   run-start marker, mark `failed`; if none match across the confirmed
+   unredacted run interval after the flow completed, mark `passed` and state
+   `"not found in this run"` (never claim proof of absence across untested
+   code paths).
 
 ## 4. Fix and re-verify
 
@@ -142,7 +149,7 @@ pickforge evidence record --project-dir "$PWD" --input - <<'JSON'
       "scope": "PatientIntakeActivity submit flow",
       "phase": "before",
       "evidence": ["Intake logcat"],
-      "summary": "Synthetic canary SYNTH-MRN-9001 was not found in this run."
+      "summary": "Intake save completed after the run-start marker; synthetic canary SYNTH-MRN-9001 was not found in this run."
     },
     {
       "id": "R-A11Y-CONTRAST",

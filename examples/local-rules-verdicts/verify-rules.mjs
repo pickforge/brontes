@@ -16,6 +16,7 @@ import {
   ANDROID_A11Y_HEURISTIC_CHECKS,
   analyzeUiTreeAccessibility,
   hasUsableLabel,
+  parseStrictUiHierarchy,
   toAndroidAccessibilityEvidenceChecks,
 } from "../../packages/android/dist/index.js";
 import { redactSecrets } from "../../packages/core/dist/index.js";
@@ -610,14 +611,14 @@ function matchReferenceLinkTail(text, closeBracket, opener, linkRefDefs) {
   return -1;
 }
 
-function consumeBracketSpan(text, i, bracketStack, linkRefDefs) {
+function consumeBracketSpan(text, i, outLen, bracketStack, linkRefDefs) {
   const ch = text[i];
   if (ch === "!" && text[i + 1] === "[") {
-    bracketStack.push({ isImage: true, active: true, openPos: i + 1 });
+    bracketStack.push({ isImage: true, active: true, openPos: i + 1, tokenStart: i, outStart: outLen });
     return { next: i + 2, replacement: "![" };
   }
   if (ch === "[") {
-    bracketStack.push({ isImage: false, active: true, openPos: i });
+    bracketStack.push({ isImage: false, active: true, openPos: i, tokenStart: i, outStart: outLen });
     return { next: i + 1, replacement: "[" };
   }
   if (ch !== "]") return null;
@@ -627,8 +628,11 @@ function consumeBracketSpan(text, i, bracketStack, linkRefDefs) {
   if (tailEnd < 0) tailEnd = matchReferenceLinkTail(text, i, opener, linkRefDefs);
   if (tailEnd < 0) return { next: i + 1, replacement: "]" };
   if (!opener.isImage) deactivateEnclosingLinks(bracketStack);
-  const replacement = tailEnd > i + 1 ? `]${sanitizeExcludedSpan(text.slice(i + 1, tailEnd))}` : "]";
-  return { next: tailEnd, replacement };
+  return {
+    next: tailEnd,
+    truncateOutTo: opener.outStart,
+    replacement: sanitizeExcludedSpan(text.slice(opener.tokenStart, tailEnd)),
+  };
 }
 
 function consumeHtmlOrCommentSpan(text, i) {
@@ -644,7 +648,7 @@ function consumeHtmlOrCommentSpan(text, i) {
   return null;
 }
 
-function consumeInlineNonVersionSpan(text, i, bracketStack, linkRefDefs) {
+function consumeInlineNonVersionSpan(text, i, outLen, bracketStack, linkRefDefs) {
   if (text[i] === "`") {
     const run = countBackticks(text, i);
     const close = findClosingBackticks(text, i + run, run);
@@ -652,7 +656,7 @@ function consumeInlineNonVersionSpan(text, i, bracketStack, linkRefDefs) {
       ? { next: close, replacement: sanitizeExcludedSpan(text.slice(i, close)) }
       : { next: i + run, replacement: text.slice(i, i + run) };
   }
-  return consumeBracketSpan(text, i, bracketStack, linkRefDefs) ?? consumeHtmlOrCommentSpan(text, i);
+  return consumeBracketSpan(text, i, outLen, bracketStack, linkRefDefs) ?? consumeHtmlOrCommentSpan(text, i);
 }
 
 function stripInlineSpansForVersionScan(paragraphText, linkRefDefs) {
@@ -665,8 +669,9 @@ function stripInlineSpansForVersionScan(paragraphText, linkRefDefs) {
       i += 2;
       continue;
     }
-    const span = consumeInlineNonVersionSpan(paragraphText, i, bracketStack, linkRefDefs);
+    const span = consumeInlineNonVersionSpan(paragraphText, i, out.length, bracketStack, linkRefDefs);
     if (span !== null) {
+      if (span.truncateOutTo !== undefined) out = out.slice(0, span.truncateOutTo);
       out += span.replacement;
       i = span.next;
       continue;
@@ -1348,77 +1353,6 @@ function unverifiedRuleMismatch(id, meta, method, scope, evidenceLabel) {
   };
 }
 
-const MAX_XML_DEPTH = 512;
-const XML_DECL_RE =
-  /<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"([A-Za-z][A-Za-z0-9._-]*)"|'([A-Za-z][A-Za-z0-9._-]*)'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>/y;
-const XML_ENTITIES = new Map([
-  ["amp", "&"],
-  ["lt", "<"],
-  ["gt", ">"],
-  ["quot", '"'],
-  ["apos", "'"],
-]);
-
-function isXmlSpace(ch) {
-  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
-}
-
-function isValidXmlCharCode(cp) {
-  if (cp === 0x9 || cp === 0xa || cp === 0xd) return true;
-  if (cp >= 0x20 && cp <= 0xd7ff) return true;
-  if (cp >= 0xe000 && cp <= 0xfffd) return true;
-  return cp >= 0x10000 && cp <= 0x10ffff;
-}
-
-function hasOnlyValidXmlChars(xml, start) {
-  for (let i = start; i < xml.length; i += 1) {
-    const code = xml.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const low = xml.charCodeAt(i + 1);
-      if (low < 0xdc00 || low > 0xdfff) return false;
-      i += 1;
-      continue;
-    }
-    if (!isValidXmlCharCode(code)) return false;
-  }
-  return true;
-}
-
-function decodeXmlEntity(token) {
-  if (XML_ENTITIES.has(token)) return XML_ENTITIES.get(token);
-  if (token.startsWith("#x")) {
-    const hex = token.slice(2);
-    if (!/^[0-9A-Fa-f]+$/.test(hex)) return null;
-    const cp = Number.parseInt(hex, 16);
-    return isValidXmlCharCode(cp) ? String.fromCodePoint(cp) : null;
-  }
-  if (token.startsWith("#")) {
-    const dec = token.slice(1);
-    if (!/^[0-9]+$/.test(dec)) return null;
-    const cp = Number.parseInt(dec, 10);
-    return isValidXmlCharCode(cp) ? String.fromCodePoint(cp) : null;
-  }
-  return null;
-}
-
-function decodeStrictXmlAttrValue(raw) {
-  if (raw.includes("<")) return null;
-  let out = "";
-  let i = 0;
-  while (i < raw.length) {
-    const amp = raw.indexOf("&", i);
-    if (amp === -1) return out + raw.slice(i);
-    out += raw.slice(i, amp);
-    const semi = raw.indexOf(";", amp + 1);
-    if (semi === -1) return null;
-    const decoded = decodeXmlEntity(raw.slice(amp + 1, semi));
-    if (decoded === null) return null;
-    out += decoded;
-    i = semi + 1;
-  }
-  return out;
-}
-
 function encodeXmlAttr(value) {
   return value
     .replace(/&/g, "&amp;")
@@ -1427,124 +1361,11 @@ function encodeXmlAttr(value) {
     .replace(/"/g, "&quot;");
 }
 
-function skipWs(xml, pos) {
-  while (pos < xml.length && isXmlSpace(xml[pos])) pos += 1;
-  return pos;
-}
-
-function readXmlName(xml, pos) {
-  const re = /[A-Za-z_][\w:.-]*/y;
-  re.lastIndex = pos;
-  const match = re.exec(xml);
-  return match ? { name: match[0], next: re.lastIndex } : null;
-}
-
-function readXmlAttrPair(xml, pos) {
-  const nameToken = readXmlName(xml, pos);
-  if (nameToken === null) return null;
-  let i = skipWs(xml, nameToken.next);
-  if (xml[i] !== "=") return null;
-  i = skipWs(xml, i + 1);
-  const quote = xml[i];
-  if (quote !== '"' && quote !== "'") return null;
-  const close = xml.indexOf(quote, i + 1);
-  if (close === -1) return null;
-  const value = decodeStrictXmlAttrValue(xml.slice(i + 1, close));
-  if (value === null) return null;
-  return { name: nameToken.name, value, next: close + 1 };
-}
-
-function readXmlOpenTagTail(xml, start) {
-  const attrs = new Map();
-  let pos = start;
-  while (pos < xml.length) {
-    const afterWs = skipWs(xml, pos);
-    if (xml[afterWs] === ">") return { attrs, selfClosing: false, next: afterWs + 1 };
-    if (xml[afterWs] === "/" && xml[afterWs + 1] === ">") {
-      return { attrs, selfClosing: true, next: afterWs + 2 };
-    }
-    if (afterWs === pos) return null;
-    const pair = readXmlAttrPair(xml, afterWs);
-    if (pair === null || attrs.has(pair.name)) return null;
-    attrs.set(pair.name, pair.value);
-    pos = pair.next;
-  }
-  return null;
-}
-
-function readXmlCloseTag(xml, start, stack) {
-  const nameToken = readXmlName(xml, start);
-  if (nameToken === null) return null;
-  const afterWs = skipWs(xml, nameToken.next);
-  if (xml[afterWs] !== ">") return null;
-  const top = stack.pop();
-  if (top === undefined || top.name !== nameToken.name) return null;
-  return afterWs + 1;
-}
-
-function stripXmlProlog(xml) {
-  const start = xml.startsWith("\uFEFF") ? 1 : 0;
-  if (!hasOnlyValidXmlChars(xml, start)) return null;
-  let pos = start;
-  if (xml.startsWith("<?xml", pos)) {
-    XML_DECL_RE.lastIndex = pos;
-    const match = XML_DECL_RE.exec(xml);
-    if (!match) return null;
-    const declaredEncoding = match[1] ?? match[2];
-    if (declaredEncoding !== undefined && declaredEncoding.toLowerCase() !== "utf-8") {
-      return null;
-    }
-    pos = XML_DECL_RE.lastIndex;
-  }
-  return skipWs(xml, pos);
-}
-
-function readXmlOpenTag(xml, start, stack, hasRoot) {
-  if (stack.length >= MAX_XML_DEPTH) return null;
-  const nameToken = readXmlName(xml, start);
-  if (nameToken === null) return null;
-  const expected = stack.length === 0 ? "hierarchy" : "node";
-  if (nameToken.name !== expected || (stack.length === 0 && hasRoot)) return null;
-  const tail = readXmlOpenTagTail(xml, nameToken.next);
-  if (tail === null) return null;
-  const elem = { name: nameToken.name, attrs: tail.attrs, children: [] };
-  if (stack.length > 0) stack.at(-1).children.push(elem);
-  if (!tail.selfClosing) stack.push(elem);
-  return { elem, next: tail.next, isRoot: stack.length === (tail.selfClosing ? 0 : 1) && !hasRoot };
-}
-
-function stepStrictXmlTag(xml, pos, stack, root) {
-  if (xml[pos + 1] === "/") {
-    const next = readXmlCloseTag(xml, pos + 2, stack);
-    return next === null ? null : { next, root };
-  }
-  const opened = readXmlOpenTag(xml, pos + 1, stack, root !== null);
-  if (opened === null) return null;
-  return { next: opened.next, root: opened.isRoot ? opened.elem : root };
-}
-
-function parseStrictUiTreeXml(xml) {
-  let pos = stripXmlProlog(xml);
-  if (pos === null) return null;
-  const stack = [];
-  let root = null;
-  while (pos < xml.length) {
-    pos = skipWs(xml, pos);
-    if (pos >= xml.length) break;
-    if (xml[pos] !== "<") return null;
-    const stepped = stepStrictXmlTag(xml, pos, stack, root);
-    if (stepped === null) return null;
-    root = stepped.root;
-    pos = stepped.next;
-  }
-  return root !== null && stack.length === 0 ? root : null;
-}
-
 function recordIntakeNodeIdentity(node, state) {
-  const resId = node.attrs.get("resource-id");
+  const resId = node.attrs["resource-id"];
   if (!resId) return;
   state.intakeIds.add(resId);
-  if (node.attrs.get("clickable") === "true") state.clickableIntakeIds.add(resId);
+  if (node.attrs.clickable === "true") state.clickableIntakeIds.add(resId);
 }
 
 /**
@@ -1561,7 +1382,7 @@ function collectIntakeNodes(rootChildren, state) {
   }
   while (stack.length > 0) {
     const { node, parentTarget } = stack.pop();
-    const isIntake = node.attrs.get("package") === "dev.pickforge.examples.intake";
+    const isIntake = node.attrs.package === "dev.pickforge.examples.intake";
     let childTarget = roots;
     if (isIntake) {
       recordIntakeNodeIdentity(node, state);
@@ -1600,8 +1421,8 @@ function serializeNodes(rootNodes) {
       parts.push("</node>");
       continue;
     }
-    const isClickable = item.node.attrs.get("clickable") === "true";
-    const attrs = [...item.node.attrs.entries()]
+    const isClickable = item.node.attrs.clickable === "true";
+    const attrs = Object.entries(item.node.attrs)
       .map(([k, v]) => ` ${k}="${encodeXmlAttr(sanitizeSerializedAttr(k, v, isClickable))}"`)
       .join("");
     if (item.node.children.length === 0) {
@@ -1618,8 +1439,8 @@ function serializeNodes(rootNodes) {
 }
 
 function inspectAndFilterIntakeTree(xml) {
-  const root = parseStrictUiTreeXml(xml);
-  if (root === null) {
+  const hierarchy = parseStrictUiHierarchy(xml);
+  if (hierarchy === null) {
     return {
       intakeXml: undefined,
       error:
@@ -1627,7 +1448,7 @@ function inspectAndFilterIntakeTree(xml) {
     };
   }
   const state = { intakeIds: new Set(), clickableIntakeIds: new Set() };
-  const intakeNodes = collectIntakeNodes(root.children, state);
+  const intakeNodes = collectIntakeNodes(hierarchy.roots, state);
   const missing = EXPECTED_INTAKE_IDS.filter((id) => !state.intakeIds.has(id));
   if (missing.length > 0) {
     return {
