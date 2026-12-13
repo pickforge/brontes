@@ -51,8 +51,9 @@ pub fn diagnose_with_pack(
         resolve_framework_check(&canonical, is_directory, explicit_pack);
     checks.push(fw_check);
 
+    let is_nextjs = framework_name.as_deref() == Some("nextjs");
     for tool in required_tools {
-        checks.push(required_tool_check(env, tool));
+        checks.push(required_tool_check(env, tool, is_nextjs));
     }
     let mut found_harnesses = Vec::new();
     for harness in HARNESSES {
@@ -263,13 +264,41 @@ fn tool_remediation(tool: &str) -> &'static str {
         "flutter" | "dart" => "install the Flutter SDK and put its bin directory on PATH",
         "android" => "install Google's Android CLI (https://developer.android.com/tools/android-cli) and put it on PATH",
         "adb" => "install Android SDK platform-tools and put adb on PATH",
-        "node" | "npx" => "install Node.js (including npx) and put it on PATH",
+        "node" | "npx" => "install Node.js v20.19.0 or newer LTS (including npx) and put it on PATH",
         _ => "install the required tool and put it on PATH",
     }
 }
 
-fn required_tool_check(env: &Environment, tool: &str) -> Check {
+fn check_nextjs_node_tool(path: &Path) -> Check {
+    match crate::tools::check_node_version(path, crate::tools::NEXTJS_MIN_NODE_VERSION) {
+        crate::tools::NodeVersionCheck::Supported(version) => Check::new(
+            "tool.node",
+            CheckStatus::Pass,
+            format!("node {version} found on PATH"),
+        )
+        .with_detail(path.to_string_lossy().to_string()),
+        crate::tools::NodeVersionCheck::Unsupported { found, minimum } => Check::new(
+            "tool.node",
+            CheckStatus::Fail,
+            format!("node {found} is older than {minimum} required by next-devtools-mcp"),
+        )
+        .with_detail(path.to_string_lossy().to_string())
+        .with_remediation("upgrade Node.js to v20.19.0 or newer LTS and put it on PATH"),
+        crate::tools::NodeVersionCheck::Unreadable(reason) => Check::new(
+            "tool.node",
+            CheckStatus::Fail,
+            "could not verify Node.js version for next-devtools-mcp",
+        )
+        .with_detail(format!("{}: {reason}", path.display()))
+        .with_remediation(
+            "install Node.js v20.19.0 or newer LTS and verify `node --version` succeeds",
+        ),
+    }
+}
+
+fn required_tool_check(env: &Environment, tool: &str, is_nextjs: bool) -> Check {
     match crate::tools::find_on_path(env, tool) {
+        Some(path) if is_nextjs && tool == "node" => check_nextjs_node_tool(&path),
         Some(path) => Check::new(
             &format!("tool.{tool}"),
             CheckStatus::Pass,

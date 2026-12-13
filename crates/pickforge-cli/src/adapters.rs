@@ -206,7 +206,7 @@ impl IntegrationPack {
     }
 
     /// Next.js 16+ runtime MCP pack: wires `next-devtools-mcp` and installs
-    /// the short Next.js workflow skill alongside the local-rules verdict skill.
+    /// one short Next.js workflow skill.
     pub fn nextjs() -> Self {
         Self {
             name: "pickforge-nextjs".into(),
@@ -218,15 +218,12 @@ impl IntegrationPack {
                 harness_args: Vec::new(),
             }],
             required_tools: vec!["node".into(), "npx".into()],
-            workflows: vec![
-                WorkflowSpec {
-                    name: "pickforge-nextjs".into(),
-                    content: include_bytes!("../assets/skills/pickforge-nextjs/SKILL.md").to_vec(),
-                    ownership_marker: "<!-- pickforge-managed: pickforge-nextjs -->".into(),
-                    targets: default_workflow_targets(),
-                },
-                Self::rules_workflow(),
-            ],
+            workflows: vec![WorkflowSpec {
+                name: "pickforge-nextjs".into(),
+                content: include_bytes!("../assets/skills/pickforge-nextjs/SKILL.md").to_vec(),
+                ownership_marker: "<!-- pickforge-managed: pickforge-nextjs -->".into(),
+                targets: default_workflow_targets(),
+            }],
         }
     }
 

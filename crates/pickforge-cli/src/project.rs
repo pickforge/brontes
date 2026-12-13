@@ -1154,24 +1154,39 @@ fn tokenize_comparators(branch: &str) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
-fn comparators_guarantee_nextjs_16_plus(cmps: &[PrimitiveCmp]) -> bool {
-    let Some(candidate) = cmps.iter().filter_map(PrimitiveCmp::lower_candidate).max() else {
-        return false;
-    };
-    if candidate.major < NEXTJS_MIN_MAJOR {
+fn is_valid_witness(candidate: &SemverVersion, cmps: &[PrimitiveCmp]) -> bool {
+    if !cmps.iter().all(|cmp| cmp.matches(candidate)) {
         return false;
     }
-    if !cmps.iter().all(|cmp| cmp.matches(&candidate)) {
-        return false;
-    }
-    if !candidate.pre.is_empty()
-        && !cmps
+    candidate.pre.is_empty()
+        || cmps
             .iter()
             .any(|cmp| cmp.explicit_pre && cmp.version.tuple() == candidate.tuple())
-    {
+}
+
+fn comparators_guarantee_nextjs_16_plus(cmps: &[PrimitiveCmp]) -> bool {
+    let Some(base_lower) = cmps.iter().filter_map(PrimitiveCmp::lower_candidate).max() else {
         return false;
+    };
+    let mut candidates = vec![base_lower];
+    for cmp in cmps {
+        if cmp.explicit_pre {
+            candidates.push(SemverVersion::pre_zero(
+                cmp.version.major,
+                cmp.version.minor,
+                cmp.version.patch,
+            ));
+            candidates.push(cmp.version.clone());
+        }
     }
-    true
+    let Some(min_valid) = candidates
+        .into_iter()
+        .filter(|cand| is_valid_witness(cand, cmps))
+        .min()
+    else {
+        return false;
+    };
+    min_valid.major >= NEXTJS_MIN_MAJOR
 }
 
 fn hyphen_branch_is_nextjs_16_plus(left: &str, right: &str) -> bool {
@@ -1221,6 +1236,44 @@ pub fn is_nextjs_16_or_newer(spec: &str) -> bool {
     count > 0
 }
 
+fn override_key_targets_next(key: &str) -> bool {
+    let Some(last) = key.trim().rsplit(['>', '/']).next() else {
+        return false;
+    };
+    let target = last.trim();
+    target == "next" || target.starts_with("next@")
+}
+
+fn collect_json_override_next_specs(
+    val: &serde_json::Value,
+    specs: &mut Vec<String>,
+    depth: usize,
+) -> Option<()> {
+    if depth > 16 {
+        return None;
+    }
+    let Some(map) = val.as_object() else {
+        return Some(());
+    };
+    for (key, entry) in map {
+        if override_key_targets_next(key) {
+            match entry {
+                serde_json::Value::String(spec) => specs.push(spec.clone()),
+                serde_json::Value::Object(nested) => {
+                    if let Some(dot) = nested.get(".") {
+                        specs.push(dot.as_str()?.to_owned());
+                    }
+                    collect_json_override_next_specs(entry, specs, depth + 1)?;
+                }
+                _ => return None,
+            }
+        } else if entry.is_object() {
+            collect_json_override_next_specs(entry, specs, depth + 1)?;
+        }
+    }
+    Some(())
+}
+
 fn read_package_json_next_specs(raw: &str) -> Option<Vec<String>> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     let root = value.as_object()?;
@@ -1247,36 +1300,115 @@ fn read_package_json_next_specs(raw: &str) -> Option<Vec<String>> {
     {
         specs.push(opt_next.as_str()?.to_owned());
     }
+    for section in ["overrides", "resolutions"] {
+        if let Some(overrides) = root.get(section) {
+            collect_json_override_next_specs(overrides, &mut specs, 0)?;
+        }
+    }
+    if let Some(pnpm_overrides) = root
+        .get("pnpm")
+        .and_then(|pnpm| pnpm.as_object())
+        .and_then(|pnpm| pnpm.get("overrides"))
+    {
+        collect_json_override_next_specs(pnpm_overrides, &mut specs, 0)?;
+    }
     Some(specs)
+}
+
+fn read_bounded_utf8_file(path: &Path, max_bytes: usize) -> Option<String> {
+    let file = open_regular_nonblocking(path).ok()?;
+    let mut raw = Vec::new();
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(raw).ok()
+}
+
+fn pnpm_workspace_allows_nextjs_16_plus(raw: &str) -> bool {
+    let options = serde_saphyr::options! {
+        budget: serde_saphyr::budget! {
+            max_depth: 32,
+            flow_nesting_limit: 32,
+            max_documents: 1,
+            max_events: 50_000,
+            max_nodes: 25_000,
+            max_aliases: 256,
+            max_anchors: 256,
+            max_recorded_anchor_events: 50_000,
+            max_recorded_anchor_bytes: PACKAGE_JSON_MAX_BYTES,
+            max_total_scalar_bytes: PACKAGE_JSON_MAX_BYTES,
+        },
+        alias_limits: serde_saphyr::alias_limits! {
+            max_total_replayed_events: 50_000,
+            max_replay_stack_depth: 16,
+            max_alias_expansions_per_anchor: 256,
+        },
+        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+        merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
+        strict_booleans: true,
+        reject_unsupported_tags: true,
+        ignore_binary_tag_for_string: true,
+        reject_non_finite_typeless_float: false,
+        emit_comments: false,
+        with_snippet: false,
+    };
+    let Ok(docs) = serde_saphyr::from_multiple_with_options::<PubspecValue>(raw, options) else {
+        return false;
+    };
+    let Some(PubspecValue::Mapping(entries)) = docs.first().and_then(|doc| doc.get("overrides"))
+    else {
+        return true;
+    };
+    for (key, value) in entries {
+        let Some(key_str) = key.as_str() else {
+            continue;
+        };
+        if !override_key_targets_next(key_str) {
+            continue;
+        }
+        let Some(spec) = value.as_str() else {
+            return false;
+        };
+        if !is_nextjs_16_or_newer(spec) {
+            return false;
+        }
+    }
+    true
+}
+
+fn pnpm_overrides_allow_nextjs_16_plus(project_dir: &Path) -> bool {
+    for dir in project_dir.ancestors().take(8) {
+        let candidate = dir.join("pnpm-workspace.yaml");
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            continue;
+        }
+        let Some(text) = read_bounded_utf8_file(&candidate, PACKAGE_JSON_MAX_BYTES) else {
+            return false;
+        };
+        return pnpm_workspace_allows_nextjs_16_plus(&text);
+    }
+    true
 }
 
 /// Cautiously detect a Next.js 16+ project at `project_dir` by reading
 /// `package.json` (bounded, non-blocking regular file) and verifying that every
-/// `next` dependency specification in `dependencies`/`devDependencies` requires
-/// Next.js 16 or newer.
+/// `next` dependency specification (including overrides/resolutions and any
+/// enclosing `pnpm-workspace.yaml` overrides) guarantees Next.js 16 or newer.
 pub fn detect_nextjs(project_dir: &Path) -> bool {
     let pkg_path = project_dir.join("package.json");
-    let Ok(file) = open_regular_nonblocking(&pkg_path) else {
+    let Some(text) = read_bounded_utf8_file(&pkg_path, PACKAGE_JSON_MAX_BYTES) else {
         return false;
     };
-    let mut raw = Vec::new();
-    if file
-        .take((PACKAGE_JSON_MAX_BYTES + 1) as u64)
-        .read_to_end(&mut raw)
-        .is_err()
-    {
+    let Some(specs) = read_package_json_next_specs(&text) else {
+        return false;
+    };
+    if !specs.iter().all(|spec| is_nextjs_16_or_newer(spec)) {
         return false;
     }
-    if raw.len() > PACKAGE_JSON_MAX_BYTES {
-        return false;
-    }
-    let Ok(text) = std::str::from_utf8(&raw) else {
-        return false;
-    };
-    let Some(specs) = read_package_json_next_specs(text) else {
-        return false;
-    };
-    specs.iter().all(|spec| is_nextjs_16_or_newer(spec))
+    pnpm_overrides_allow_nextjs_16_plus(project_dir)
 }
 
 fn root_frameworks(project_dir: &Path) -> Result<Vec<Framework>, FrameworkError> {

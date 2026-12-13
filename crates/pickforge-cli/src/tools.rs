@@ -1,9 +1,106 @@
 //! Executable discovery. Tools are only located on `PATH`, never executed, and
 //! never passed through a shell.
 
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::env::Environment;
+
+/// Minimum Node.js version required by `next-devtools-mcp` (v20.19.0+).
+pub const NEXTJS_MIN_NODE_VERSION: (u64, u64, u64) = (20, 19, 0);
+pub const NEXTJS_MIN_NODE_VERSION_STR: &str = "20.19.0";
+const NODE_VERSION_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Outcome of checking the discovered `node` executable's version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeVersionCheck {
+    Supported(String),
+    Unsupported {
+        found: String,
+        minimum: &'static str,
+    },
+    Unreadable(String),
+}
+
+fn parse_node_version_triple(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let core = stripped.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn read_child_node_version(node_path: &Path) -> Result<String, String> {
+    let mut child = Command::new(node_path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + NODE_VERSION_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("timed out waiting for `node --version`".to_owned());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error.to_string());
+            }
+        }
+    };
+    if !status.success() {
+        return Err(format!("`node --version` exited with {status}"));
+    }
+    let mut buf = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(256)
+            .read_to_end(&mut buf)
+            .map_err(|error| error.to_string())?;
+    }
+    String::from_utf8(buf)
+        .map(|s| s.trim().to_owned())
+        .map_err(|error| error.to_string())
+}
+
+/// Verify that `node_path` reports a Node.js version at least `minimum`.
+pub fn check_node_version(node_path: &Path, minimum: (u64, u64, u64)) -> NodeVersionCheck {
+    let raw = match read_child_node_version(node_path) {
+        Ok(version) => version,
+        Err(reason) => return NodeVersionCheck::Unreadable(reason),
+    };
+    let Some(parsed) = parse_node_version_triple(&raw) else {
+        return NodeVersionCheck::Unreadable(format!(
+            "unexpected `node --version` output: {raw:?}"
+        ));
+    };
+    if parsed >= minimum {
+        NodeVersionCheck::Supported(raw)
+    } else {
+        NodeVersionCheck::Unsupported {
+            found: raw,
+            minimum: NEXTJS_MIN_NODE_VERSION_STR,
+        }
+    }
+}
 
 /// Locate `name` on the supplied `PATH`. Returns `None` when `PATH` is unset,
 /// empty, or holds no match.

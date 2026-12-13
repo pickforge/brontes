@@ -20,7 +20,12 @@ fn fake_bin(root: &Path, tools: &[&str]) -> PathBuf {
         #[cfg(not(windows))]
         {
             let path = bin.join(tool);
-            std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            let script = if *tool == "node" {
+                "#!/bin/sh\necho v22.12.0\nexit 0\n"
+            } else {
+                "#!/bin/sh\nexit 0\n"
+            };
+            std::fs::write(&path, script).unwrap();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -906,7 +911,14 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
     assert_eq!(ready_json["ready"], true);
     assert_eq!(ready_json["project"]["framework"], "nextjs");
 
-    // Init wires pickforge-nextjs (npx -y next-devtools-mcp@latest) and installs pickforge-nextjs skill.
+    // An unmanaged pickforge-rules skill must NOT block Next.js init (one-skill pack).
+    let unmanaged_rules = temp
+        .path()
+        .join("home/.agents/skills/pickforge-rules/SKILL.md");
+    std::fs::create_dir_all(unmanaged_rules.parent().unwrap()).unwrap();
+    std::fs::write(&unmanaged_rules, "# custom user rules skill\n").unwrap();
+
+    // Init wires pickforge-nextjs (npx -y next-devtools-mcp@latest) and installs only pickforge-nextjs skill.
     let init = pickforge(temp.path(), &["node", "npx", "claude"])
         .args(["init", "--json", "--project-dir"])
         .arg(&app)
@@ -915,6 +927,10 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
     let init_json: serde_json::Value = serde_json::from_slice(&init.get_output().stdout).unwrap();
     assert_eq!(init_json["plan"]["pack"]["name"], "pickforge-nextjs");
     assert_eq!(init_json["outcome"]["outcome"], "success");
+    assert_eq!(
+        std::fs::read_to_string(&unmanaged_rules).unwrap(),
+        "# custom user rules skill\n"
+    );
 
     let claude_json: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(temp.path().join("home/.claude.json")).unwrap(),
@@ -1020,6 +1036,84 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
         serde_json::from_slice(&opt_auto.get_output().stdout).unwrap();
     assert_eq!(opt_auto_json["plan"]["pack"]["name"], "pickforge-base");
 
+    // pnpm-workspace.yaml override below 16 declines auto-detection.
+    let pnpm_ws = temp.path().join("pnpm-override-ws");
+    let pnpm_app = pnpm_ws.join("apps/web");
+    std::fs::create_dir_all(&pnpm_app).unwrap();
+    std::fs::write(
+        pnpm_ws.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'apps/*'\noverrides:\n  next: '15.5.0'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pnpm_app.join("package.json"),
+        r#"{"name":"web","dependencies":{"next":"16.5.1"}}"#,
+    )
+    .unwrap();
+    let pnpm_auto = pickforge(temp.path(), &["node", "npx", "claude"])
+        .args(["init", "--dry-run", "--json", "--project-dir"])
+        .arg(&pnpm_app)
+        .assert()
+        .success();
+    let pnpm_auto_json: serde_json::Value =
+        serde_json::from_slice(&pnpm_auto.get_output().stdout).unwrap();
+    assert_eq!(pnpm_auto_json["plan"]["pack"]["name"], "pickforge-base");
+
+    // Node.js 20.9.0 (< 20.19.0 required by next-devtools-mcp) fails doctor and init before wiring.
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let old_node_dir = temp.path().join("old-node-bin");
+        std::fs::create_dir_all(&old_node_dir).unwrap();
+        for tool in ["npx", "claude"] {
+            let p = old_node_dir.join(tool);
+            std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let old_node = old_node_dir.join("node");
+        std::fs::write(&old_node, "#!/bin/sh\necho v20.9.0\nexit 0\n").unwrap();
+        std::fs::set_permissions(&old_node, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let old_doc = Command::cargo_bin("pickforge")
+            .unwrap()
+            .env_clear()
+            .env("PATH", &old_node_dir)
+            .env("HOME", temp.path().join("old-home"))
+            .env("PICKFORGE_HOME", temp.path().join("old-state"))
+            .args(["doctor", "--json", "--project-dir"])
+            .arg(&app)
+            .assert()
+            .code(1);
+        let old_doc_json: serde_json::Value =
+            serde_json::from_slice(&old_doc.get_output().stdout).unwrap();
+        assert_eq!(old_doc_json["ready"], false);
+        assert!(old_doc_json["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "tool.node"
+                && c["status"] == "fail"
+                && c["summary"].as_str().unwrap_or("").contains("20.19.0")));
+
+        let old_init = Command::cargo_bin("pickforge")
+            .unwrap()
+            .env_clear()
+            .env("PATH", &old_node_dir)
+            .env("HOME", temp.path().join("old-home"))
+            .env("PICKFORGE_HOME", temp.path().join("old-state"))
+            .args(["init", "--json", "--project-dir"])
+            .arg(&app)
+            .assert()
+            .code(1);
+        let old_init_stdout = String::from_utf8_lossy(&old_init.get_output().stdout);
+        let old_init_stderr = String::from_utf8_lossy(&old_init.get_output().stderr);
+        assert!(
+            old_init_stdout.contains("20.19.0") || old_init_stderr.contains("20.19.0"),
+            "expected actionable 20.19.0 message: stdout={old_init_stdout} stderr={old_init_stderr}"
+        );
+        assert!(!temp.path().join("old-home/.claude.json").exists());
+    }
+
     // Hybrid Flutter + Next.js 16 root reports ambiguity.
     let hybrid_next = temp.path().join("hybrid-next");
     std::fs::create_dir_all(&hybrid_next).unwrap();
@@ -1064,6 +1158,8 @@ fn nextjs_semver_detection_handles_ranges_and_rejects_below_16() {
         "^16.0.0-rc.1",
         ">=16.0.0-rc.1 <16.0.0",
         ">16.0.0-rc.1 <16.0.0-rc.2",
+        ">16.3.0 <=16.3.1-canary.0",
+        ">16.3.0 <16.3.1-canary.0",
         "16.0.0+build.1",
         "17.0.0",
         "^16.0.0 || ^17.0.0",
@@ -1092,6 +1188,8 @@ fn nextjs_semver_detection_handles_ranges_and_rejects_below_16() {
         "^16.0.0 || ",
         ">=16.0.0 <16.0.0",
         ">16.1.0 <16.1.1",
+        ">16.3.0 <16.3.1-0",
+        ">15.9.9 <=16.0.0-canary.0",
         ">=16.0.0-rc.1 <16",
         "^16.0.0-rc.1 <16",
         ">16.0.0-rc.1 <16.0.0-rc.1.0",

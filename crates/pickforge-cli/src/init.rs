@@ -459,13 +459,34 @@ fn require_pack_tools(
         .required_tools
         .iter()
         .find(|tool| tools::find_on_path(env, tool).is_none());
-    match missing {
-        None => Ok(()),
-        Some(tool) => Err(InitError::Conflicts(missing_tool_diagnostic(
+    if let Some(tool) = missing {
+        return Err(InitError::Conflicts(missing_tool_diagnostic(
             &request.pack.name,
             tool,
-        ))),
+        )));
     }
+    if request.pack.name == "pickforge-nextjs" {
+        if let Some(node_path) = tools::find_on_path(env, "node") {
+            match tools::check_node_version(&node_path, tools::NEXTJS_MIN_NODE_VERSION) {
+                tools::NodeVersionCheck::Supported(_) => {}
+                tools::NodeVersionCheck::Unsupported { found, minimum } => {
+                    return Err(InitError::Conflicts(format!(
+                        "pickforge-nextjs requires Node.js >= {minimum} for next-devtools-mcp (found {found} at {}); upgrade Node.js to v{minimum} or newer LTS, then run `pickforge doctor`",
+                        node_path.display()
+                    )));
+                }
+                tools::NodeVersionCheck::Unreadable(reason) => {
+                    return Err(InitError::Conflicts(format!(
+                        "pickforge-nextjs could not verify Node.js >= {} at {} ({reason}); install Node.js v{} or newer LTS, then run `pickforge doctor`",
+                        tools::NEXTJS_MIN_NODE_VERSION_STR,
+                        node_path.display(),
+                        tools::NEXTJS_MIN_NODE_VERSION_STR
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The planned files, the actions reported for them, and everything that
