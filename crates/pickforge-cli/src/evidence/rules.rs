@@ -92,6 +92,8 @@ pub(super) struct RuleResultInput {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RuleEvidenceLink {
+    pub(super) phase: String,
+    pub(super) artifact_index: usize,
     pub(super) label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) path: Option<String>,
@@ -317,19 +319,25 @@ pub(super) fn sanitize_rule_inputs(rules: &mut [RuleResultInput]) {
     }
 }
 
-fn artifact_link(artifact: &Artifact) -> RuleEvidenceLink {
+fn artifact_link(phase: String, artifact_index: usize, artifact: &Artifact) -> RuleEvidenceLink {
     match artifact {
         Artifact::Image(img) => RuleEvidenceLink {
+            phase,
+            artifact_index,
             label: img.label.clone(),
             path: Some(img.path.clone()),
             status: "captured",
         },
         Artifact::Text(txt) => RuleEvidenceLink {
+            phase,
+            artifact_index,
             label: txt.label.clone(),
             path: Some(txt.path.clone()),
             status: "captured",
         },
         Artifact::Unavailable(missing) => RuleEvidenceLink {
+            phase,
+            artifact_index,
             label: missing.label.clone(),
             path: None,
             status: "unavailable",
@@ -554,7 +562,10 @@ pub(super) fn resolve_rule_results(
             if artifact_matches_method(artifact, rule.method) {
                 has_method_artifact = true;
             }
-            evidence.push(artifact_link(artifact));
+            let link_phase = stored_phase_name(target.0, steps).ok_or_else(|| {
+                EvidenceError::Input("rule evidence references missing stored phase".into())
+            })?;
+            evidence.push(artifact_link(link_phase, target.1, artifact));
         }
         if rule.status != RuleStatus::Unverified && !has_method_artifact {
             return bad(&format!(

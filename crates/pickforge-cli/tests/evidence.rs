@@ -1142,4 +1142,40 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
         UNIX_EPOCH
     )
     .is_err());
+
+    // 9. Rule evidence links preserve exact phase + artifactIndex even when redaction makes labels collide.
+    let mut colliding_unavailable = build_envelope(&tree_pass, &log_pass, true, true);
+    colliding_unavailable["before"]["artifacts"] = serde_json::json!([
+        { "kind": "tree", "origin": "android-ui-tree", "label": "Tree token=alpha", "unavailable": "first timeout", "capturedAt": "2026-10-28T16:00:00Z" },
+        { "kind": "tree", "origin": "android-ui-tree", "label": "Tree token=beta", "unavailable": "second timeout", "capturedAt": "2026-10-28T16:00:01Z" }
+    ]);
+    colliding_unavailable["ruleResults"] = serde_json::json!([
+        {
+            "id": "R-A11Y-LABEL",
+            "title": "Every tappable control has a label",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "PatientIntakeActivity intake form",
+            "phase": "before",
+            "evidence": ["Tree token=beta"],
+            "summary": "Tree capture timed out on second attempt."
+        }
+    ]);
+    let unavail_rec = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&colliding_unavailable).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_500),
+    )
+    .unwrap();
+    let unavail_doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&unavail_rec.evidence_path).unwrap())
+            .unwrap();
+    let link = &unavail_doc["ruleResults"][0]["evidence"][0];
+    assert_eq!(link["phase"], "before");
+    assert_eq!(link["artifactIndex"], 1);
+    assert_eq!(link["status"], "unavailable");
+    assert_eq!(link["label"], "Tree token=[REDACTED]");
 }

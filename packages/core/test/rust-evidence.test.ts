@@ -360,4 +360,37 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   expect(renderRustEvidenceReport(disambiguatedRun!).join("\n")).toContain(
     "passed (not found in this run; log search is not proof of absence)",
   );
+
+  // Indexed links (phase + artifactIndex) preserve exact artifact identity when redacted labels
+  // collide, and reject mismatched phase, out-of-range index, or partial identity fields.
+  const indexedDoc = structuredClone(doc);
+  indexedDoc.before.artifacts = [
+    { kind: "tree", origin: "android-ui-tree", label: "Tree token=[REDACTED]", status: "unavailable", reason: "first", capturedAt: "2026-04-14T10:00:00Z" },
+    { kind: "tree", origin: "android-ui-tree", label: "Tree token=[REDACTED]", status: "unavailable", reason: "second", capturedAt: "2026-04-14T10:00:01Z" },
+  ];
+  indexedDoc.ruleResults = [
+    {
+      ...doc.ruleResults[2],
+      phase: "before",
+      evidence: [{ phase: "before", artifactIndex: 1, label: "Tree token=[REDACTED]", status: "unavailable" }],
+    },
+  ];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(indexedDoc));
+  const indexedRun = await readRustEvidenceRun(dir);
+  expect(indexedRun?.state).toBe("valid");
+  expect(indexedRun!.ruleResults[0]!.evidence[0]).toEqual({
+    phase: "before",
+    artifactIndex: 1,
+    label: "Tree token=[REDACTED]",
+    status: "unavailable",
+  });
+  await assertCorrupt((c) => {
+    c.ruleResults[0].evidence = [{ phase: "after", artifactIndex: 0, label: treeArt.label, path: treeArt.path, status: "captured" }];
+  });
+  await assertCorrupt((c) => {
+    c.ruleResults[0].evidence = [{ phase: "before", label: treeArt.label, path: treeArt.path, status: "captured" }];
+  });
+  await assertCorrupt((c) => {
+    c.ruleResults[0].evidence = [{ phase: "before", artifactIndex: 99, label: treeArt.label, path: treeArt.path, status: "captured" }];
+  });
 });

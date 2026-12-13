@@ -61,7 +61,8 @@ To verify a fix and rerun:
 
 1. In `app/src/main/res/layout/activity_patient_intake.xml`, add
    `android:contentDescription="Add clinical note"` to `btn_quick_note` and raise
-   `android:layout_width` / `android:layout_height` from `36dp` to `48dp`.
+   `android:layout_width` / `android:layout_height` from `36dp` to `56dp`
+   (leaving room for pixel rounding above the 48dp minimum across densities).
 2. In `app/src/main/java/dev/pickforge/examples/intake/PatientIntakeActivity.kt`,
    replace the canary log line in `onSaveIntake` with
    `Log.i(TAG, "Saved intake record status=ok")`.

@@ -39,6 +39,8 @@ export interface RustEvidenceArtifact {
   reason?: string;
 }
 export interface RustEvidenceRuleLink {
+  phase?: string;
+  artifactIndex?: number;
   label: string;
   path?: string;
   status: "captured" | "unavailable" | "missing";
@@ -274,6 +276,10 @@ const METHOD_REQUIRED_KIND: Readonly<Record<string, string>> = {
   "log-search": "log",
 };
 
+type DeclaredArtifactSlot =
+  | { status: "captured"; label: string; path: string; kind: string }
+  | { status: "unavailable"; label: string };
+
 interface PhaseArtifactBucket {
   captured: Map<string, Set<string>>;
   unavailable: Set<string>;
@@ -281,6 +287,7 @@ interface PhaseArtifactBucket {
 interface DeclaredRuleArtifacts {
   all: PhaseArtifactBucket;
   byPhase: Map<string, PhaseArtifactBucket>;
+  byPhaseSlots: Map<string, Array<DeclaredArtifactSlot | undefined>>;
   displayPhaseByRaw: Map<string, string>;
 }
 
@@ -376,19 +383,20 @@ function indexDeclaredArtifact(
   all: PhaseArtifactBucket,
   bucket: PhaseArtifactBucket | undefined,
   artifact: JsonObject,
-): void {
+): DeclaredArtifactSlot | undefined {
   const unavailableLabel = isDeclarableUnavailableLabel(artifact);
   if (unavailableLabel !== undefined) {
     all.unavailable.add(unavailableLabel);
     bucket?.unavailable.add(unavailableLabel);
-    return;
+    return { status: "unavailable", label: unavailableLabel };
   }
   const captured = isDeclarableCapturedArtifact(artifact);
-  if (captured === undefined) return;
+  if (captured === undefined) return undefined;
   recordCapturedArtifact(all, captured.label, captured.path, captured.kind);
   if (bucket !== undefined) {
     recordCapturedArtifact(bucket, captured.label, captured.path, captured.kind);
   }
+  return { status: "captured", label: captured.label, path: captured.path, kind: captured.kind };
 }
 
 function declaredRuleArtifacts(
@@ -399,14 +407,19 @@ function declaredRuleArtifacts(
   if (parsed === undefined) return undefined;
   const all = newPhaseBucket();
   const byPhase = new Map<string, PhaseArtifactBucket>();
+  const byPhaseSlots = new Map<string, Array<DeclaredArtifactSlot | undefined>>();
   for (const entry of parsed.entries) {
     const bucket = entry.key === undefined ? undefined : (byPhase.get(entry.key) ?? newPhaseBucket());
-    if (entry.key !== undefined && bucket !== undefined) byPhase.set(entry.key, bucket);
+    const slots: Array<DeclaredArtifactSlot | undefined> = [];
+    if (entry.key !== undefined && bucket !== undefined) {
+      byPhase.set(entry.key, bucket);
+      byPhaseSlots.set(entry.key, slots);
+    }
     for (const item of array(entry.value.artifacts)) {
-      indexDeclaredArtifact(all, bucket, object(item));
+      slots.push(indexDeclaredArtifact(all, bucket, object(item)));
     }
   }
-  return { all, byPhase, displayPhaseByRaw: parsed.displayPhaseByRaw };
+  return { all, byPhase, byPhaseSlots, displayPhaseByRaw: parsed.displayPhaseByRaw };
 }
 
 function canonicalRulePhaseKey(rawPhase: string | undefined): string | undefined {
@@ -430,14 +443,64 @@ function lookupPhaseDeclaredBucket(
 const RULE_METHODS = new Set(["tree-check", "log-search", "screenshot-review", "uncheckable"]);
 const RULE_STATUSES = new Set(["passed", "failed", "unverified"]);
 
+function lookupIndexedRuleSlot(
+  item: JsonObject,
+  declared: DeclaredRuleArtifacts,
+  rawRulePhase: string | undefined,
+): { slot: DeclaredArtifactSlot; displayPhase: string; artifactIndex: number } | undefined {
+  if (typeof item.phase !== "string" || isBlankField(item.phase)) return undefined;
+  const idx = item.artifactIndex;
+  if (typeof idx !== "number" || !Number.isInteger(idx) || idx < 0) return undefined;
+  const linkPhaseKey = canonicalRulePhaseKey(item.phase);
+  if (linkPhaseKey === undefined) return undefined;
+  if (rawRulePhase !== undefined && linkPhaseKey !== canonicalRulePhaseKey(rawRulePhase)) {
+    return undefined;
+  }
+  const slot = declared.byPhaseSlots.get(linkPhaseKey)?.[idx];
+  const displayPhase = formatDisplayRulePhase(item.phase, declared);
+  if (slot === undefined || displayPhase === undefined) return undefined;
+  return { slot, displayPhase, artifactIndex: idx };
+}
+
+async function parseIndexedRuleLink(
+  dir: DirHandle,
+  item: JsonObject,
+  declared: DeclaredRuleArtifacts,
+  rawRulePhase: string | undefined,
+): Promise<{ link: RustEvidenceRuleLink; kinds: Set<string> | undefined } | undefined> {
+  const resolved = lookupIndexedRuleSlot(item, declared, rawRulePhase);
+  if (resolved === undefined) return undefined;
+  const { slot, displayPhase, artifactIndex } = resolved;
+  const base = { phase: displayPhase, artifactIndex, label: text(item.label) };
+  if (item.status === "unavailable") {
+    if (item.path !== undefined || slot.status !== "unavailable" || slot.label !== item.label) {
+      return undefined;
+    }
+    return { link: { ...base, status: "unavailable" }, kinds: undefined };
+  }
+  if (item.status !== "captured" || slot.status !== "captured") return undefined;
+  if (slot.label !== item.label || slot.path !== item.path) return undefined;
+  const found = await artifactExists(dir, slot.path);
+  return {
+    link: { ...base, path: text(slot.path), status: found ? "captured" : "missing" },
+    kinds: new Set([slot.kind]),
+  };
+}
+
 async function parseRuleLink(
   dir: DirHandle,
   raw: unknown,
   allowed: PhaseArtifactBucket,
+  declared: DeclaredRuleArtifacts,
+  rawRulePhase: string | undefined,
 ): Promise<{ link: RustEvidenceRuleLink; kinds: Set<string> | undefined } | undefined> {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const item = raw as JsonObject;
   if (typeof item.label !== "string" || isBlankField(item.label)) return undefined;
+  const hasPhase = item.phase !== undefined;
+  const hasIndex = item.artifactIndex !== undefined;
+  if (hasPhase !== hasIndex) return undefined;
+  if (hasPhase) return parseIndexedRuleLink(dir, item, declared, rawRulePhase);
   if (item.status === "unavailable") {
     if (item.path !== undefined || !allowed.unavailable.has(item.label)) return undefined;
     return { link: { label: text(item.label), status: "unavailable" }, kinds: undefined };
@@ -480,13 +543,15 @@ async function parseRuleLinks(
   dir: DirHandle,
   evidence: unknown[],
   allowed: PhaseArtifactBucket,
+  declared: DeclaredRuleArtifacts,
+  rawRulePhase: string | undefined,
   method: string,
 ): Promise<{ links: RustEvidenceRuleLink[]; hasMethodArtifact: boolean } | undefined> {
   const requiredKind = METHOD_REQUIRED_KIND[method];
   const links: RustEvidenceRuleLink[] = [];
   let hasMethodArtifact = false;
   for (const ev of evidence) {
-    const parsed = await parseRuleLink(dir, ev, allowed);
+    const parsed = await parseRuleLink(dir, ev, allowed, declared, rawRulePhase);
     if (parsed === undefined) return undefined;
     if (requiredKind !== undefined && parsed.kinds?.has(requiredKind) === true) {
       hasMethodArtifact = true;
@@ -549,7 +614,7 @@ async function parseOneRuleResult(
   if (!rawPhase.ok || !rawDeviceState.ok || !rawFindingNote.ok) return undefined;
   const allowed = lookupPhaseDeclaredBucket(declared, rawPhase.raw);
   if (allowed === undefined) return undefined;
-  const parsedLinks = await parseRuleLinks(dir, evidence, allowed, method);
+  const parsedLinks = await parseRuleLinks(dir, evidence, allowed, declared, rawPhase.raw, method);
   if (parsedLinks === undefined) return undefined;
   if (!hasValidRuleSemantics(item, method, status, parsedLinks.hasMethodArtifact)) return undefined;
   const displayPhase = formatDisplayRulePhase(rawPhase.raw, declared);

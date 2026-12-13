@@ -22,7 +22,8 @@
         <!-- Seeded failures for R-A11Y-LABEL and R-A11Y-TARGET-48DP:
              missing android:contentDescription and only 36dp x 36dp.
              Fix by adding android:contentDescription="Add clinical note"
-             and raising width/height to at least 48dp. -->
+             and raising width/height to 56dp (leaves room for pixel rounding
+             above the 48dp minimum). -->
         <ImageButton
             android:id="@+id/btn_quick_note"
             android:layout_width="36dp"
