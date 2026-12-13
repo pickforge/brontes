@@ -524,7 +524,7 @@ function openNestedContainers(rest, containers, inPara, startCol = 0) {
       continue;
     }
     const indent = listMarkerIndent(inner, col);
-    if (indent !== null && (!para || canListMarkerInterruptParagraph(inner))) {
+    if (indent !== null && (!para || canListMarkerInterruptParagraph(expandLeadingIndent(inner, col)))) {
       const stripped = listItemFirstLineInner(inner, indent, col);
       inner = stripped.rest;
       col = stripped.col;
@@ -538,8 +538,10 @@ function openNestedContainers(rest, containers, inPara, startCol = 0) {
   return { inner, col, opened };
 }
 
-function canLazyContinue(state, matched, rest) {
-  if (state.containerParaLines.length === 0 || canInterruptParagraph(rest)) return false;
+function canLazyContinue(state, matched, rest, col) {
+  if (state.containerParaLines.length === 0 || canInterruptParagraph(expandLeadingIndent(rest, col))) {
+    return false;
+  }
   for (let i = matched; i < state.containers.length; i += 1) {
     if (state.containers[i].kind === "list" && state.containers[i].sawBlank) return false;
   }
@@ -608,7 +610,7 @@ function stepContainerLine(line, state) {
   if (state.containers.length === 0) return false;
   const { matched, rest, col } = matchExistingContainers(line, state.containers);
   const allMatched = matched === state.containers.length;
-  if (!allMatched && canLazyContinue(state, matched, rest)) {
+  if (!allMatched && canLazyContinue(state, matched, rest, col)) {
     state.containerParaLines.push(rest);
     pushBodyLine(state, line);
     return true;
