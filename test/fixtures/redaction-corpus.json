@@ -61,6 +61,8 @@
     { "name": "ui tree token text", "input": "<node text=\"GITHUB_TOKEN=abc123def456\" resource-id=\"com.example:id/env\" />", "expected": "<node text=\"GITHUB_TOKEN=[REDACTED]\" resource-id=\"com.example:id/env\" />" },
     { "name": "accessibility tree json", "input": "{\"role\":\"textbox\",\"name\":\"API token\",\"value\":\"api_key=abc123\"}", "expected": "{\"role\":\"textbox\",\"name\":\"API token\",\"value\":\"api_key=[REDACTED]\"}" },
     { "name": "device state json", "input": "{\"device\":\"emulator-5554\",\"sdk\":34,\"env\":{\"GITHUB_TOKEN\":\"abc123def456\",\"LANG\":\"en_US\"}}", "expected": "{\"device\":\"emulator-5554\",\"sdk\":34,\"env\":{\"GITHUB_TOKEN\":\"[REDACTED]\",\"LANG\":\"en_US\"}}" },
-    { "name": "console log with json body", "input": "console.log: request {\"url\":\"/login\",\"password\":\"hunter2\"}", "expected": "console.log: request {\"url\":\"/login\",\"password\":\"[REDACTED]\"}" }
+    { "name": "console log with json body", "input": "console.log: request {\"url\":\"/login\",\"password\":\"hunter2\"}", "expected": "console.log: request {\"url\":\"/login\",\"password\":\"[REDACTED]\"}" },
+    { "name": "base64 cookie inside a json string", "input": "{\"header\":\"Set-Cookie: sid=c2Vzc2lvbg==\",\"status\":401,\"url\":\"/login\"}", "expected": "{\"header\":\"Set-Cookie: sid=[REDACTED]\",\"status\":401,\"url\":\"/login\"}" },
+    { "name": "uppercase bearer scheme", "input": "proxy sent BEARER xgCjhVgErOZHvKyQ to upstream", "expected": "proxy sent BEARER [REDACTED] to upstream" }
   ]
 }

@@ -1554,13 +1554,13 @@ fn folded_cookie(attributes: &str) -> bool {
         .is_match(attributes)
 }
 
-/// `Bearer` with a capital B is always followed by a credential. After a lowercase
-/// `bearer`, the value must have a digit, a `=`, or a symbol before a word character, or
+/// Only an all-lowercase `bearer` may be prose; any other casing is always followed by a
+/// credential. After a lowercase `bearer`, the value must have a digit, a `=`, or a symbol before a word character, or
 /// be 20 characters or longer, so "the bearer of this card" keeps its words. packages/core
 /// uses the same rule (#389).
 fn bearer_credential(prefix: &str, value: &str) -> bool {
     let bytes = value.as_bytes();
-    prefix.starts_with("Bearer")
+    !prefix.starts_with("bearer")
         || value.len() >= 20
         || bytes.iter().any(|b| b.is_ascii_digit() || *b == b'=')
         || bytes

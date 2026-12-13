@@ -46,15 +46,15 @@ const ASSIGNMENT_RE = new RegExp(
   "gi",
 );
 
-// `Bearer` with a capital B is always followed by a credential. After a
-// lowercase `bearer`, the value must have a digit, a `=`, or a symbol before
+// Only an all-lowercase `bearer` may be prose; any other casing is always
+// followed by a credential. After a lowercase `bearer`, the value must have a digit, a `=`, or a symbol before
 // a word character, or be 20 characters or longer, so "the bearer of this
 // card" keeps its words. The Rust redactor uses the same rule (#389).
 const BEARER_VALUE_RE = /(\bBearer\s+)(<[^<>\r\n]*>|[A-Za-z0-9._~+/-]+=*)/gi;
 
 function isBearerCredential(prefix: string, value: string): boolean {
   return (
-    prefix.startsWith("Bearer") ||
+    !prefix.startsWith("bearer") ||
     value.startsWith("<") ||
     value.length >= 20 ||
     /[0-9=]|[-._~+/][A-Za-z0-9]/.test(value)
@@ -63,11 +63,12 @@ function isBearerCredential(prefix: string, value: string): boolean {
 
 // `Cookie:` lines lose their whole value, up to a quote or angle bracket that
 // ends an embedding JSON string or XML attribute. A quote right after `=`
-// opens a quoted pair value, also JSON-escaped, and an unterminated one runs
+// opens a quoted pair value, also JSON-escaped, but not after base64 `==`
+// padding, and an unterminated one runs
 // to the end of the line. An apostrophe before a letter or digit (o'brien) is
 // part of the value. Same rule as Rust (#389).
 const COOKIE_RE =
-  /(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:="[^"\r\n]*"?|='[^'\r\n]*'?|=\\"(?:[^"\\\r\n]|\\[^"])*(?:\\")?|'[A-Za-z0-9]|[^\r\n"'<>\\])+)/gi;
+  /(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:(?<!=)="[^"\r\n]*"?|(?<!=)='[^'\r\n]*'?|(?<!=)=\\"(?:[^"\\\r\n]|\\[^"])*(?:\\")?|'[A-Za-z0-9]|[^\r\n"'<>\\])+)/gi;
 
 // A Set-Cookie value keeps its cookie name and known attributes. Any other
 // shape, or a folded value with `, name=` after the first pair, loses the
