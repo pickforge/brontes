@@ -281,87 +281,62 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   expect(JSON.stringify(run)).not.toContain(plantedSecret);
   const report = renderRustEvidenceReport(run!).join("\n");
   expect(report).toContain("Rules:");
-  expect(report).toContain("- R-A11Y-LABEL (Every tappable control has a label): failed [tree-check]");
+  expect(report).toContain("- R-A11Y-LABEL (Every tappable control has a label): failed [tree-check; phase: before]");
   expect(report).toContain("Deleted log (missing)");
-  expect(report).toContain("passed (not found in this run; log search is not proof of absence) [log-search]");
+  expect(report).toContain("passed (not found in this run; log search is not proof of absence) [log-search; phase: before]");
   expect(report).toContain("- R-A11Y-CONTRAST (Body text contrast ratio is at least 4.5:1): unverified [uncheckable]");
 
+  const assertCorrupt = async (mutate: (copy: typeof doc) => void) => {
+    const copy = structuredClone(doc);
+    mutate(copy);
+    fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(copy));
+    expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+  };
+
   // Tampered ruleResults violating epistemic invariants, phase/label matching, or referencing undeclared files must be corrupt.
-  const badUncheckable = structuredClone(doc);
-  badUncheckable.ruleResults[2].status = "passed";
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUncheckable));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
-
-  const badUndeclared = structuredClone(doc);
-  badUndeclared.ruleResults[1].evidence = [{ label: "Report", path: "report.md", status: "captured" }];
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUndeclared));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
-
-  const badWrongLabel = structuredClone(doc);
-  badWrongLabel.ruleResults[1].evidence = [{ label: "Mismatched label", path: logArt.path, status: "captured" }];
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badWrongLabel));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
-
-  const badCrossPhase = structuredClone(doc);
-  badCrossPhase.ruleResults[1].phase = "after";
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badCrossPhase));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
-
-  // Declaring report.md as an unavailable artifact in a phase must still be rejected as a captured rule link.
-  const badUnavailable = structuredClone(doc);
-  badUnavailable.before.artifacts.push({
-    kind: "log",
-    origin: "android-logcat",
-    label: "Fake log",
-    path: "report.md",
-    status: "unavailable",
-    reason: "missing",
+  await assertCorrupt((c) => { c.ruleResults[2].status = "passed"; });
+  await assertCorrupt((c) => { c.ruleResults[1].evidence = [{ label: "Report", path: "report.md", status: "captured" }]; });
+  await assertCorrupt((c) => { c.ruleResults[1].evidence = [{ label: "Mismatched label", path: logArt.path, status: "captured" }]; });
+  await assertCorrupt((c) => { c.ruleResults[1].phase = "after"; });
+  await assertCorrupt((c) => {
+    c.before.artifacts.push({
+      kind: "log", origin: "android-logcat", label: "Fake log", path: "report.md", status: "unavailable", reason: "missing",
+    });
+    c.ruleResults[1].evidence = [{ label: "Fake log", path: "report.md", status: "captured" }];
   });
-  badUnavailable.ruleResults[1].evidence = [{ label: "Fake log", path: "report.md", status: "captured" }];
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUnavailable));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+  await assertCorrupt((c) => { c.ruleResults[1].phase = "   "; });
+  await assertCorrupt((c) => { c.ruleResults[2].evidence = [{ label: "Never declared", status: "unavailable" }]; });
+  await assertCorrupt((c) => {
+    c.before.artifacts[1].label = "Log token=synthetic-stored-alpha";
+    c.ruleResults[1].evidence = [{ label: "Log token=synthetic-linked-beta", path: logArt.path, status: "captured" }];
+  });
+  await assertCorrupt((c) => { c.ruleResults[3].evidence = [{ label: treeArt.label, path: treeArt.path, status: "captured" }]; });
+  await assertCorrupt((c) => { c.ruleResults.push({ ...c.ruleResults[0], status: "passed" }); });
+  await assertCorrupt((c) => {
+    c.steps = [{ summary: "Unlabeled step", artifacts: [doc.before.artifacts[1]] }];
+    c.ruleResults[1].phase = "step:";
+  });
+  await assertCorrupt((c) => {
+    c.steps = [
+      { label: "save", summary: "First save", artifacts: [doc.before.artifacts[1]] },
+      { label: "save", summary: "Second save", artifacts: [doc.before.artifacts[0]] },
+    ];
+    c.ruleResults[1].phase = "step:save";
+  });
 
-  // Blank phase, undeclared unavailable link, redaction-aliased label, and wrong-kind method link must all be corrupt.
-  const badBlankPhase = structuredClone(doc);
-  badBlankPhase.ruleResults[1].phase = "   ";
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badBlankPhase));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
-
-  const badUndeclaredUnavailable = structuredClone(doc);
-  badUndeclaredUnavailable.ruleResults[2].evidence = [{ label: "Never declared", status: "unavailable" }];
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUndeclaredUnavailable));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
-
-  const badRedactionAlias = structuredClone(doc);
-  badRedactionAlias.before.artifacts[1].label = "Log token=synthetic-stored-alpha";
-  badRedactionAlias.ruleResults[1].evidence = [{ label: "Log token=synthetic-linked-beta", path: logArt.path, status: "captured" }];
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badRedactionAlias));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
-
-  const badWrongKind = structuredClone(doc);
-  badWrongKind.ruleResults[3].evidence = [{ label: treeArt.label, path: treeArt.path, status: "captured" }];
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badWrongKind));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
-
-  // Duplicate (id, phase) verdicts and missing-label step binding via "step:" must be corrupt.
-  const badDuplicateRule = structuredClone(doc);
-  badDuplicateRule.ruleResults.push({ ...badDuplicateRule.ruleResults[0], status: "passed" });
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badDuplicateRule));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
-
-  const badEmptyStepPhase = structuredClone(doc);
-  badEmptyStepPhase.steps = [{ summary: "Unlabeled step", artifacts: [doc.before.artifacts[1]] }];
-  badEmptyStepPhase.ruleResults[1].phase = "step:";
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badEmptyStepPhase));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
-
-  // Duplicate step labels (raw or colliding after redaction) must not merge evidence buckets.
-  const badDuplicateSteps = structuredClone(doc);
-  badDuplicateSteps.steps = [
-    { label: "save", summary: "First save", artifacts: [doc.before.artifacts[1]] },
-    { label: "save", summary: "Second save", artifacts: [doc.before.artifacts[0]] },
+  // Distinct raw step labels whose TS display redaction collides must stay valid and disambiguated.
+  const collidingDisplay = structuredClone(doc);
+  collidingDisplay.steps = [
+    { label: "csrf=enabled", summary: "Step 1", artifacts: [doc.before.artifacts[0]] },
+    { label: "csrf=disabled", summary: "Step 2", artifacts: [doc.before.artifacts[0]] },
   ];
-  badDuplicateSteps.ruleResults[1].phase = "step:save";
-  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badDuplicateSteps));
-  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+  collidingDisplay.ruleResults = [
+    { ...doc.ruleResults[0], phase: "step:csrf=enabled", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
+    { ...doc.ruleResults[0], phase: "step:csrf=disabled", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
+  ];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(collidingDisplay));
+  const disambiguatedRun = await readRustEvidenceRun(dir);
+  expect(disambiguatedRun?.state).toBe("valid");
+  expect(disambiguatedRun?.ruleResults[0]?.phase).toBe("step:csrf=[REDACTED] (#1)");
+  expect(disambiguatedRun?.ruleResults[1]?.phase).toBe("step:csrf=[REDACTED] (#2)");
 });

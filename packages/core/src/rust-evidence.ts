@@ -248,6 +248,7 @@ interface PhaseArtifactBucket {
 interface DeclaredRuleArtifacts {
   all: PhaseArtifactBucket;
   byPhase: Map<string, PhaseArtifactBucket>;
+  displayPhaseByRaw: Map<string, string>;
 }
 
 function isBlankField(value: string): boolean {
@@ -307,28 +308,50 @@ function isDeclarableUnavailableLabel(artifact: JsonObject): string | undefined 
   return artifact.label;
 }
 
+function buildDisambiguatedStepDisplay(
+  steps: Array<{ rawLabel: string; index: number }>,
+): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const s of steps) {
+    const d = text(s.rawLabel);
+    counts.set(d, (counts.get(d) ?? 0) + 1);
+  }
+  const map = new Map<string, string>();
+  for (const s of steps) {
+    const d = text(s.rawLabel);
+    const label = (counts.get(d) ?? 0) > 1 ? `${d} (#${s.index + 1})` : d;
+    map.set(`step:${s.rawLabel}`, `step:${label}`);
+  }
+  return map;
+}
+
 function rawPhaseEntries(
   doc: JsonObject,
-): Array<{ key: string | undefined; value: JsonObject }> | undefined {
+):
+  | {
+      entries: Array<{ key: string | undefined; value: JsonObject }>;
+      displayPhaseByRaw: Map<string, string>;
+    }
+  | undefined {
   const entries: Array<{ key: string | undefined; value: JsonObject }> = [
     { key: "before", value: object(doc.before) },
   ];
   const seenRawSteps = new Set<string>();
-  const seenDisplaySteps = new Set<string>();
-  for (const item of array(doc.steps)) {
-    const step = object(item);
+  const namedSteps: Array<{ rawLabel: string; index: number }> = [];
+  const rawSteps = array(doc.steps);
+  for (let i = 0; i < rawSteps.length; i += 1) {
+    const step = object(rawSteps[i]);
     if (typeof step.label === "string" && !isBlankField(step.label)) {
-      const displayLabel = text(step.label);
-      if (seenRawSteps.has(step.label) || seenDisplaySteps.has(displayLabel)) return undefined;
+      if (seenRawSteps.has(step.label)) return undefined;
       seenRawSteps.add(step.label);
-      seenDisplaySteps.add(displayLabel);
+      namedSteps.push({ rawLabel: step.label, index: i });
       entries.push({ key: `step:${step.label}`, value: step });
     } else {
       entries.push({ key: undefined, value: step });
     }
   }
   entries.push({ key: "after", value: object(doc.after) });
-  return entries;
+  return { entries, displayPhaseByRaw: buildDisambiguatedStepDisplay(namedSteps) };
 }
 
 function indexDeclaredArtifact(
@@ -351,18 +374,18 @@ function indexDeclaredArtifact(
 }
 
 function declaredRuleArtifacts(doc: JsonObject): DeclaredRuleArtifacts | undefined {
-  const entries = rawPhaseEntries(doc);
-  if (entries === undefined) return undefined;
+  const parsed = rawPhaseEntries(doc);
+  if (parsed === undefined) return undefined;
   const all = newPhaseBucket();
   const byPhase = new Map<string, PhaseArtifactBucket>();
-  for (const entry of entries) {
+  for (const entry of parsed.entries) {
     const bucket = entry.key === undefined ? undefined : (byPhase.get(entry.key) ?? newPhaseBucket());
     if (entry.key !== undefined && bucket !== undefined) byPhase.set(entry.key, bucket);
     for (const item of array(entry.value.artifacts)) {
       indexDeclaredArtifact(all, bucket, object(item));
     }
   }
-  return { all, byPhase };
+  return { all, byPhase, displayPhaseByRaw: parsed.displayPhaseByRaw };
 }
 
 function canonicalRulePhaseKey(rawPhase: string | undefined): string | undefined {
@@ -480,11 +503,23 @@ function asValidRuleObject(raw: unknown): {
   };
 }
 
+function formatDisplayRulePhase(
+  rawPhase: string | undefined,
+  declared: DeclaredRuleArtifacts,
+): string | undefined {
+  if (rawPhase === undefined) return undefined;
+  const canonical = canonicalRulePhaseKey(rawPhase);
+  if (canonical !== undefined && declared.displayPhaseByRaw.has(canonical)) {
+    return declared.displayPhaseByRaw.get(canonical);
+  }
+  return text(rawPhase);
+}
+
 async function parseOneRuleResult(
   dir: DirHandle,
   raw: unknown,
   declared: DeclaredRuleArtifacts,
-): Promise<{ result: RustEvidenceRuleResult; rawIdentity: string; displayIdentity: string } | undefined> {
+): Promise<{ result: RustEvidenceRuleResult; rawIdentity: string } | undefined> {
   const valid = asValidRuleObject(raw);
   if (valid === undefined) return undefined;
   const { item, method, status, evidence } = valid;
@@ -497,20 +532,19 @@ async function parseOneRuleResult(
   const parsedLinks = await parseRuleLinks(dir, evidence, allowed, method);
   if (parsedLinks === undefined) return undefined;
   if (!hasValidRuleSemantics(item, method, status, parsedLinks.hasMethodArtifact)) return undefined;
+  const displayPhase = formatDisplayRulePhase(rawPhase.raw, declared);
   const result: RustEvidenceRuleResult = {
     id: text(item.id), title: text(item.title), source: text(item.source),
     version: text(item.version), method, status, scope: text(item.scope),
-    ...(rawPhase.raw !== undefined ? { phase: text(rawPhase.raw) } : {}),
+    ...(displayPhase !== undefined ? { phase: displayPhase } : {}),
     deviceState: rawDeviceState.raw !== undefined ? text(rawDeviceState.raw) : "unknown",
     evidence: parsedLinks.links, summary: text(item.summary),
     ...(rawFindingNote.raw !== undefined ? { findingNote: text(rawFindingNote.raw) } : {}),
   };
   const rawPhaseKey = canonicalRulePhaseKey(rawPhase.raw) ?? "";
-  const displayPhaseKey = canonicalRulePhaseKey(result.phase) ?? "";
   return {
     result,
     rawIdentity: `${item.id as string}\0${rawPhaseKey}`,
-    displayIdentity: `${result.id}\0${displayPhaseKey}`,
   };
 }
 
@@ -524,13 +558,11 @@ async function ruleResults(
   if (declared === undefined) return undefined;
   const results: RustEvidenceRuleResult[] = [];
   const seenRaw = new Set<string>();
-  const seenDisplay = new Set<string>();
   for (const raw of doc.ruleResults) {
     const parsed = await parseOneRuleResult(dir, raw, declared);
     if (parsed === undefined) return undefined;
-    if (seenRaw.has(parsed.rawIdentity) || seenDisplay.has(parsed.displayIdentity)) return undefined;
+    if (seenRaw.has(parsed.rawIdentity)) return undefined;
     seenRaw.add(parsed.rawIdentity);
-    seenDisplay.add(parsed.displayIdentity);
     results.push(parsed.result);
   }
   return results;
@@ -673,9 +705,10 @@ function ruleLines(rule: RustEvidenceRuleResult): string[] {
   const verdict = rule.method === "log-search" && rule.status === "passed"
     ? `${rule.status} (not found in this run; log search is not proof of absence)`
     : rule.status;
+  const phaseNote = rule.phase === undefined ? "" : `; phase: ${rule.phase}`;
   const links = rule.evidence.map(ev => ev.status === "captured" && ev.path !== undefined ? `${ev.label} (${ev.path})` : `${ev.label} (${ev.status})`).join(", ");
   return [
-    `- ${rule.id} (${rule.title}): ${verdict} [${rule.method}]`,
+    `- ${rule.id} (${rule.title}): ${verdict} [${rule.method}${phaseNote}]`,
     `  rule: ${rule.source} v${rule.version}; scope: ${rule.scope}; device state: ${rule.deviceState}`,
     `  evidence: ${links === "" ? "none" : links}`,
     `  summary: ${rule.summary}`,

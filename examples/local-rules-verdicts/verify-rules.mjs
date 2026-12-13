@@ -8,7 +8,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs as parseCliArgs } from "node:util";
 import {
   ANDROID_A11Y_HEURISTIC_CHECKS,
@@ -17,7 +17,6 @@ import {
 } from "../../packages/android/dist/index.js";
 
 const EXAMPLE_DIR = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(EXAMPLE_DIR, "../..");
 const DEFAULT_RULES_PATH = path.join(EXAMPLE_DIR, "rules.md");
 const SYNTHETIC_CANARIES = ["PAT-SYNTH-0042", "SYNTH-MRN-9001"];
 const MAX_RULE_SUMMARY_CHARS = 2000;
@@ -119,7 +118,16 @@ function parseSections(content, rulesPath) {
   return sections;
 }
 
-export function parseMarkdownRules(rulesPath) {
+function resolveRuleSource(absoluteRulesPath, projectDir = EXAMPLE_DIR) {
+  const baseDir = path.resolve(projectDir);
+  const rel = path.relative(baseDir, absoluteRulesPath);
+  if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+    return rel.split(path.sep).join("/");
+  }
+  return pathToFileURL(absoluteRulesPath).href;
+}
+
+export function parseMarkdownRules(rulesPath, projectDir = EXAMPLE_DIR) {
   const absolute = path.resolve(rulesPath);
   const content = fs.readFileSync(absolute, "utf8");
   const versionMatch = /^Version:\s*(.+)$/m.exec(content);
@@ -141,8 +149,7 @@ export function parseMarkdownRules(rulesPath) {
     const sameClause = section.title === fixed.title && section.body === fixed.body;
     matchesImplemented.set(id, sameVersion && sameClause);
   }
-  const rel = path.relative(REPO_ROOT, absolute);
-  const source = !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : path.basename(absolute);
+  const source = resolveRuleSource(absolute, projectDir);
   return { source, version, rules, matchesImplemented };
 }
 
@@ -274,7 +281,7 @@ function unverifiedRuleMismatch(id, meta, method, scope, evidenceLabel) {
 
 const MAX_XML_DEPTH = 512;
 const XML_DECL_RE =
-  /<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[A-Za-z][A-Za-z0-9._-]*"|'[A-Za-z][A-Za-z0-9._-]*'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>/y;
+  /<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"([A-Za-z][A-Za-z0-9._-]*)"|'([A-Za-z][A-Za-z0-9._-]*)'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>/y;
 const XML_ENTITIES = new Map([
   ["amp", "&"],
   ["lt", "<"],
@@ -414,6 +421,10 @@ function stripXmlProlog(xml) {
     XML_DECL_RE.lastIndex = pos;
     const match = XML_DECL_RE.exec(xml);
     if (!match) return null;
+    const declaredEncoding = match[1] ?? match[2];
+    if (declaredEncoding !== undefined && declaredEncoding.toLowerCase() !== "utf-8") {
+      return null;
+    }
     pos = XML_DECL_RE.lastIndex;
   }
   return skipWs(xml, pos);
@@ -687,14 +698,48 @@ function fileTimestamp(filePath, explicit) {
   return fs.statSync(filePath).mtime.toISOString();
 }
 
+function readStrictUtf8File(filePath) {
+  const raw = fs.readFileSync(filePath);
+  try {
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(raw), validUtf8: true };
+  } catch {
+    return { text: undefined, validUtf8: false };
+  }
+}
+
+function buildTreeArtifact(decodedTree, uiTree, treeTs) {
+  if (decodedTree.validUtf8) {
+    return { kind: "tree", origin: "android-ui-tree", label: "Intake UI tree", source: uiTree, capturedAt: treeTs };
+  }
+  return {
+    kind: "tree",
+    origin: "android-ui-tree",
+    label: "Intake UI tree",
+    status: "unavailable",
+    reason: "Captured UI tree file contains invalid UTF-8 bytes",
+    capturedAt: treeTs,
+  };
+}
+
+function resolveAfterSummary(outcome) {
+  if (outcome === "passed") return "All checkable rules passed on rerun; uncheckable rules remain unverified.";
+  if (outcome === "failed") return "Detected rule failure(s) tied to runtime artifacts.";
+  return "One or more checkable rules could not be verified from the supplied artifacts.";
+}
+
 export function evaluateLocalRules(options) {
-  const { scenario, uiTree, logcat, observed = {}, appBuild, capturedAt } = options;
-  const meta = parseMarkdownRules(options.rulesPath ?? DEFAULT_RULES_PATH);
-  const xml = fs.readFileSync(uiTree, "utf8");
+  const { scenario, uiTree, logcat, observed = {}, appBuild, capturedAt, projectDir } = options;
+  const meta = parseMarkdownRules(options.rulesPath ?? DEFAULT_RULES_PATH, projectDir);
+  const decodedTree = readStrictUtf8File(uiTree);
   const logs = fs.readFileSync(logcat, "utf8");
   const density = observed.density;
   const hasDensity = typeof density === "number" && Number.isFinite(density) && density > 0;
-  const inspected = inspectAndFilterIntakeTree(xml);
+  const inspected = decodedTree.validUtf8
+    ? inspectAndFilterIntakeTree(decodedTree.text)
+    : {
+        intakeXml: undefined,
+        error: "Captured UI tree file is not valid UTF-8; tree rules could not be verified.",
+      };
   const report = analyzeUiTreeAccessibility(
     inspected.intakeXml ?? "",
     hasDensity ? { density } : {},
@@ -717,6 +762,7 @@ export function evaluateLocalRules(options) {
   const outcome = resolveOutcome(ruleResults);
   const treeTs = fileTimestamp(uiTree, capturedAt);
   const logTs = fileTimestamp(logcat, capturedAt);
+  const treeArtifact = buildTreeArtifact(decodedTree, uiTree, treeTs);
   const checks =
     treeCaptureError === undefined
       ? toAndroidAccessibilityEvidenceChecks(report)
@@ -739,17 +785,12 @@ export function evaluateLocalRules(options) {
       },
       observations: [],
       artifacts: [
-        { kind: "tree", origin: "android-ui-tree", label: "Intake UI tree", source: uiTree, capturedAt: treeTs },
+        treeArtifact,
         { kind: "log", origin: "android-logcat", label: "Intake logcat", source: logcat, capturedAt: logTs },
       ],
     },
     after: {
-      summary:
-        outcome === "passed"
-          ? "All checkable rules passed on rerun; uncheckable rules remain unverified."
-          : outcome === "failed"
-            ? "Detected rule failure(s) tied to runtime artifacts."
-            : "One or more checkable rules could not be verified from the supplied artifacts.",
+      summary: resolveAfterSummary(outcome),
       observations: [],
       artifacts: [],
     },
