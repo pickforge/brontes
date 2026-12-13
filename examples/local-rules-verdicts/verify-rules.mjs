@@ -165,6 +165,14 @@ function columnAfterPrefix(prefix) {
   return col;
 }
 
+function listItemFirstLineInner(line, listIndent) {
+  const m = LIST_MARKER_RE.exec(line);
+  if (!m) return "";
+  const markerEnd = m[1].length + m[2].length;
+  const markerEndCol = columnAfterPrefix(line.slice(0, markerEnd));
+  return stripIndentColumns(line.slice(markerEnd), Math.max(0, listIndent - markerEndCol));
+}
+
 function listMarkerIndent(line) {
   const m = LIST_MARKER_RE.exec(line);
   if (!m) return null;
@@ -190,14 +198,51 @@ function matchHtmlBlockOpener(line, inParagraph) {
   return null;
 }
 
-function startsTopLevelBlock(line, inParagraph) {
+function stripIndentColumns(line, columns) {
+  let col = 0;
+  let i = 0;
+  while (i < line.length && col < columns) {
+    if (line[i] === " ") {
+      col += 1;
+      i += 1;
+    } else if (line[i] === "\t") {
+      col += 4 - (col % 4);
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  return line.slice(i);
+}
+
+function canListMarkerInterruptParagraph(line) {
+  const m = LIST_MARKER_RE.exec(line);
+  if (!m) return false;
+  const markerEnd = m[1].length + m[2].length;
+  if (/^[ \t]*$/.test(line.slice(markerEnd))) return false;
+  return /^[-+*]$/.test(m[2]) || m[2] === "1." || m[2] === "1)";
+}
+
+function canInterruptParagraph(line) {
   if (/^[ \t]*$/.test(line)) return true;
   if (parseOpeningFence(line) !== null) return true;
   if (parseAtxHeading(line) !== null) return true;
   if (THEMATIC_BREAK_RE.test(line)) return true;
   if (/^[ ]{0,3}>/.test(line)) return true;
-  if (listMarkerIndent(line) !== null) return true;
-  return matchHtmlBlockOpener(line, inParagraph) !== null;
+  if (canListMarkerInterruptParagraph(line)) return true;
+  return matchHtmlBlockOpener(line, true) !== null;
+}
+
+function isInnerParagraphLine(inner, wasInPara) {
+  if (/^[ \t]*$/.test(inner)) return false;
+  if (wasInPara) return !canInterruptParagraph(inner);
+  if (parseOpeningFence(inner) !== null) return false;
+  if (parseAtxHeading(inner) !== null) return false;
+  if (THEMATIC_BREAK_RE.test(inner)) return false;
+  if (/^[ ]{0,3}>/.test(inner)) return false;
+  if (listMarkerIndent(inner) !== null) return false;
+  if (matchHtmlBlockOpener(inner, false) !== null) return false;
+  return leadingColumns(inner) < 4;
 }
 
 function countBackticks(line, from) {
@@ -226,28 +271,23 @@ function consumeBacktickSpan(line, from) {
   return close >= 0 ? close : from + run;
 }
 
-function stripInlineHtmlComments(line, state) {
+function stripClosedInlineComments(paragraphText) {
   let out = "";
   let i = 0;
-  while (i < line.length) {
-    if (state.inInlineComment) {
-      const end = line.indexOf("-->", i);
-      if (end < 0) return out;
-      state.inInlineComment = false;
-      i = end + 3;
-    } else if (line[i] === "`") {
-      const next = consumeBacktickSpan(line, i);
-      out += line.slice(i, next);
+  while (i < paragraphText.length) {
+    if (paragraphText[i] === "`") {
+      const next = consumeBacktickSpan(paragraphText, i);
+      out += paragraphText.slice(i, next);
       i = next;
-    } else if (line.startsWith("<!--", i)) {
-      const end = line.indexOf("-->", i + 4);
+    } else if (paragraphText.startsWith("<!--", i)) {
+      const end = paragraphText.indexOf("-->", i + 4);
       if (end < 0) {
-        state.inInlineComment = true;
-        return out;
+        out += paragraphText.slice(i);
+        break;
       }
       i = end + 3;
     } else {
-      out += line[i];
+      out += paragraphText[i];
       i += 1;
     }
   }
@@ -259,47 +299,68 @@ function pushBodyLine(state, text) {
   if (current) current.bodyLines.push(text);
 }
 
-function resetParagraph(state) {
+function flushParagraph(state) {
+  if (state.paraLines.length === 0) return;
+  const visiblePara = stripClosedInlineComments(state.paraLines.join("\n"));
+  if (state.sections.length === 0) {
+    for (const paraLine of visiblePara.split("\n")) {
+      const versionMatch = /^[ ]{0,3}Version:[ \t]*(.+?)[ \t]*$/.exec(paraLine);
+      if (versionMatch) state.versions.push(versionMatch[1].trim());
+    }
+  } else {
+    pushBodyLine(state, visiblePara);
+  }
   state.paraLines = [];
-  state.inInlineComment = false;
+}
+
+function stepBlockquoteContainer(line, isBlank, state) {
+  if (isBlank) {
+    state.inBlockquote = false;
+    pushBodyLine(state, "");
+    return true;
+  }
+  if (/^[ ]{0,3}>/.test(line)) {
+    const inner = line.replace(/^[ ]{0,3}>[ ]?/, "");
+    state.containerInPara = isInnerParagraphLine(inner, state.containerInPara);
+    pushBodyLine(state, line);
+    return true;
+  }
+  if (state.containerInPara && !canInterruptParagraph(line)) {
+    pushBodyLine(state, line);
+    return true;
+  }
+  state.inBlockquote = false;
+  return false;
+}
+
+function stepListContainer(line, isBlank, state) {
+  if (isBlank) {
+    state.listSawBlank = true;
+    state.containerInPara = false;
+    pushBodyLine(state, "");
+    return true;
+  }
+  const cols = leadingColumns(line);
+  if (cols >= state.listIndent) {
+    const inner = stripIndentColumns(line, state.listIndent);
+    state.listSawBlank = false;
+    state.containerInPara = isInnerParagraphLine(inner, state.containerInPara);
+    pushBodyLine(state, line);
+    return true;
+  }
+  if (!state.listSawBlank && state.containerInPara && !canInterruptParagraph(line)) {
+    pushBodyLine(state, line);
+    return true;
+  }
+  state.listIndent = null;
+  state.listSawBlank = false;
+  return false;
 }
 
 function stepContainerLine(line, state) {
   const isBlank = /^[ \t]*$/.test(line);
-  if (state.inBlockquote) {
-    if (isBlank) {
-      state.inBlockquote = false;
-      pushBodyLine(state, "");
-      return true;
-    }
-    if (/^[ ]{0,3}>/.test(line) || (state.containerInPara && !startsTopLevelBlock(line, true))) {
-      state.containerInPara = !/^[ ]{0,3}>[ \t]*$/.test(line);
-      pushBodyLine(state, line);
-      return true;
-    }
-    state.inBlockquote = false;
-  }
-  if (state.listIndent !== null) {
-    if (isBlank) {
-      state.listSawBlank = true;
-      state.containerInPara = false;
-      pushBodyLine(state, "");
-      return true;
-    }
-    const cols = leadingColumns(line);
-    if (cols >= state.listIndent) {
-      state.listSawBlank = false;
-      state.containerInPara = !startsTopLevelBlock(line.trimStart(), false);
-      pushBodyLine(state, line);
-      return true;
-    }
-    if (!state.listSawBlank && state.containerInPara && !startsTopLevelBlock(line, true)) {
-      pushBodyLine(state, line);
-      return true;
-    }
-    state.listIndent = null;
-    state.listSawBlank = false;
-  }
+  if (state.inBlockquote && stepBlockquoteContainer(line, isBlank, state)) return true;
+  if (state.listIndent !== null && stepListContainer(line, isBlank, state)) return true;
   return false;
 }
 
@@ -317,15 +378,15 @@ function stepLiteralBlock(line, state) {
   }
   const opening = parseOpeningFence(line);
   if (opening) {
+    flushParagraph(state);
     state.fence = opening;
-    resetParagraph(state);
     pushBodyLine(state, line);
     return true;
   }
   const html = matchHtmlBlockOpener(line, state.paraLines.length > 0);
   if (html) {
+    flushParagraph(state);
     if (!html.closesOnSameLine) state.htmlBlock = html;
-    resetParagraph(state);
     if (!html.isComment) pushBodyLine(state, line);
     return true;
   }
@@ -333,17 +394,15 @@ function stepLiteralBlock(line, state) {
 }
 
 function tryConsumeSetext(line, state) {
-  if (state.paraLines.length === 0 || state.inInlineComment) return false;
+  if (state.paraLines.length === 0) return false;
   if (/^[ ]{0,3}-+[ \t]*$/.test(line)) {
-    const prev = state.sections.at(-1);
-    if (prev && state.paraBodyIdx >= 0) prev.bodyLines.length = state.paraBodyIdx;
-    const text = normalizeClause(state.paraLines.join(" "));
+    const text = normalizeClause(stripClosedInlineComments(state.paraLines.join("\n")));
+    state.paraLines = [];
     if (text.length > 0) state.sections.push({ headingText: text, bodyLines: [] });
-    resetParagraph(state);
     return true;
   }
   if (/^[ ]{0,3}=+[ \t]*$/.test(line)) {
-    resetParagraph(state);
+    flushParagraph(state);
     pushBodyLine(state, line);
     return true;
   }
@@ -352,28 +411,30 @@ function tryConsumeSetext(line, state) {
 
 function startContainerOrInterrupt(line, state) {
   if (/^[ \t]*$/.test(line)) {
-    resetParagraph(state);
+    flushParagraph(state);
     pushBodyLine(state, "");
     return true;
   }
   if (/^[ ]{0,3}>/.test(line)) {
-    resetParagraph(state);
+    flushParagraph(state);
+    const inner = line.replace(/^[ ]{0,3}>[ ]?/, "");
     state.inBlockquote = true;
-    state.containerInPara = !/^[ ]{0,3}>[ \t]*$/.test(line);
+    state.containerInPara = isInnerParagraphLine(inner, false);
     pushBodyLine(state, line);
     return true;
   }
   const listIndent = listMarkerIndent(line);
-  if (listIndent !== null) {
-    resetParagraph(state);
+  if (listIndent !== null && (state.paraLines.length === 0 || canListMarkerInterruptParagraph(line))) {
+    flushParagraph(state);
+    const inner = listItemFirstLineInner(line, listIndent);
     state.listIndent = listIndent;
     state.listSawBlank = false;
-    state.containerInPara = true;
+    state.containerInPara = isInnerParagraphLine(inner, false);
     pushBodyLine(state, line);
     return true;
   }
   if (THEMATIC_BREAK_RE.test(line) || (state.paraLines.length === 0 && leadingColumns(line) >= 4)) {
-    resetParagraph(state);
+    flushParagraph(state);
     pushBodyLine(state, line);
     return true;
   }
@@ -386,26 +447,16 @@ function stepHeadingLine(line, state) {
   if (tryConsumeSetext(line, state)) return;
   const atx = parseAtxHeading(line);
   if (atx) {
+    flushParagraph(state);
     if (atx.level === 2 && atx.text.length > 0) {
       state.sections.push({ headingText: atx.text, bodyLines: [] });
     } else {
       pushBodyLine(state, line);
     }
-    resetParagraph(state);
     return;
   }
   if (startContainerOrInterrupt(line, state)) return;
-  const visible = stripInlineHtmlComments(line, state);
-  if (state.sections.length === 0) {
-    const versionMatch = /^[ ]{0,3}Version:[ \t]*(.+?)[ \t]*$/.exec(visible);
-    if (versionMatch) state.versions.push(versionMatch[1].trim());
-  }
-  if (state.paraLines.length === 0) {
-    const prev = state.sections.at(-1);
-    state.paraBodyIdx = prev ? prev.bodyLines.length : -1;
-  }
-  state.paraLines.push(visible.trim());
-  pushBodyLine(state, visible);
+  state.paraLines.push(line);
 }
 
 function scanMarkdownDocument(normalizedContent) {
@@ -418,13 +469,12 @@ function scanMarkdownDocument(normalizedContent) {
     listIndent: null,
     listSawBlank: false,
     containerInPara: false,
-    inInlineComment: false,
     paraLines: [],
-    paraBodyIdx: -1,
   };
   for (const line of normalizedContent.split("\n")) {
     stepHeadingLine(line, state);
   }
+  flushParagraph(state);
   return { rawSections: state.sections, versions: state.versions };
 }
 
