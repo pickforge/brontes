@@ -1017,18 +1017,51 @@ function scanMarkdownDocument(normalizedContent) {
   };
 }
 
+function sanitizeRuleTitle(raw) {
+  const cleaned = raw
+    .replace(FORBIDDEN_SINGLE_LINE_CHARS_RE, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chars = Array.from(cleaned);
+  const bounded = chars.length > 240 ? chars.slice(0, 240).join("").trimEnd() : cleaned;
+  return bounded.length > 0 ? bounded : "(untitled heading)";
+}
+
 function parseSections(rawSections, rulesPath) {
-  const sections = new Map();
-  for (let i = 0; i < rawSections.length; i += 1) {
-    const entry = rawSections[i];
+  const parsed = rawSections.map((entry) => {
     const named = /^([^:\s][^:]*?):\s+([\s\S]+)$/.exec(entry.headingText);
-    const id = named ? named[1].trim() : `RULE-HEADING-${i + 1}`;
-    const title = named ? named[2].trim() : entry.headingText || "(untitled heading)";
-    if (sections.has(id)) {
-      throw new Error(`Rules file ${rulesPath} defines duplicate rule heading "## ${id}:"`);
+    return {
+      entry,
+      explicitId: named ? named[1].trim() : null,
+      rawTitle: named ? named[2].trim() : entry.headingText,
+    };
+  });
+  const explicitIds = new Set();
+  for (const item of parsed) {
+    if (item.explicitId === null) continue;
+    if (explicitIds.has(item.explicitId)) {
+      throw new Error(`Rules file ${rulesPath} defines duplicate rule heading "## ${item.explicitId}:"`);
     }
-    const body = normalizeClause(entry.bodyLines.join(" "));
-    sections.set(id, { title, body, hasCodeBlock: entry.hasCodeBlock });
+    explicitIds.add(item.explicitId);
+  }
+  const sections = new Map();
+  let nextSynthetic = 1;
+  for (const item of parsed) {
+    let id = item.explicitId;
+    if (id === null) {
+      while (explicitIds.has(`RULE-HEADING-${nextSynthetic}`) || sections.has(`RULE-HEADING-${nextSynthetic}`)) {
+        nextSynthetic += 1;
+      }
+      id = `RULE-HEADING-${nextSynthetic}`;
+      nextSynthetic += 1;
+    }
+    const body = normalizeClause(item.entry.bodyLines.join(" "));
+    sections.set(id, {
+      title: sanitizeRuleTitle(item.rawTitle),
+      rawTitle: item.rawTitle,
+      body,
+      hasCodeBlock: item.entry.hasCodeBlock,
+    });
   }
   return sections;
 }
@@ -1065,7 +1098,7 @@ export function parseMarkdownRules(rulesPath, projectDir = EXAMPLE_DIR) {
     rules.set(id, section.title);
     const fixed = IMPLEMENTED_RULE_CLAUSES.get(id);
     const sameVersion = !sanitizedVersion.altered && version === IMPLEMENTED_RULES_VERSION;
-    const sameClause = !section.hasCodeBlock && section.title === fixed.title && section.body === fixed.body;
+    const sameClause = !section.hasCodeBlock && section.rawTitle === fixed.title && section.body === fixed.body;
     matchesImplemented.set(id, sameVersion && sameClause);
   }
   const requiredSet = new Set(REQUIRED_RULE_IDS);
