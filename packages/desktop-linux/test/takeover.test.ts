@@ -320,6 +320,20 @@ describe("startHumanTakeover / endHumanTakeover", () => {
     for (const entry of seen) expectSessionRuntime(entry, id);
   });
 
+  it("stops a desktop recording before the person gets control, and keeps it for an explicit stop", async () => {
+    const id = await createDesktop({ vncPort: await freeLoopbackPort() });
+    const recorder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    const pid = recorder.pid!;
+    const dir = path.join(sessionDataDir(id, env), "recording");
+    await fs.promises.mkdir(dir, { recursive: true });
+    const state = { pid, startTicks: pid, display: ":42", startedAt: new Date().toISOString(), maxSeconds: 60, maxBytes: 1 };
+    await fs.promises.writeFile(path.join(dir, "recording.json"), JSON.stringify(state));
+    const handle = await startHumanTakeover(id, { registryEnv: env, env });
+    expect(isPidAlive(pid)).toBe(false);
+    expect(JSON.parse(await fs.promises.readFile(path.join(dir, "recording.json"), "utf8"))).toMatchObject({ endedBy: "takeover" });
+    await endHumanTakeover(handle, { registryEnv: env, env, reason: "return" });
+  });
+
   it("refuses a second takeover while the first is live", async () => {
     const id = await createDesktop({ vncPort: await freeLoopbackPort() });
     const handle = await startHumanTakeover(id, { registryEnv: env, env });

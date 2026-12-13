@@ -39,6 +39,7 @@ import {
   type SessionRecord,
   type SessionVncLockOptions,
 } from "@pickforge/lab-core";
+import { interruptDesktopRecording } from "./recording.js";
 import { releaseStuckInput } from "./stuck-input.js";
 import { createIsolatedDesktopEnvironment } from "./environment.js";
 import {
@@ -1190,6 +1191,7 @@ export async function teardownDesktopSession(
       options.signal?.throwIfAborted();
       const desktop = record.desktop;
       const failures: Error[] = [];
+      await interruptDesktopRecording(id, registryEnv, "session-ended").catch(() => false);
       // Apps first: they are clients of the display, and killing the display out
       // from under them would leave the escape this cleanup exists to catch.
       const containedGone = await stopSessionContainment(desktop, failures);

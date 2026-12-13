@@ -23,6 +23,7 @@ import { runCommand } from "../../packages/core/src/index.js";
 import {
   buildClickArgs,
   buildDoubleClickArgs,
+  buildRecordingArgs,
   buildDragArgs,
   buildKeyArgs,
   buildMoveArgs,
@@ -149,6 +150,13 @@ describe("behavioral: desktop input builders (pure argv)", () => {
 
   it("keeps hostile key chords as a single argv element after --", () => {
     expect(buildKeyArgs(hostile)).toEqual(["key", "--", hostile]);
+  });
+
+  it("keeps a hostile recording path as one argv element and validates the display", () => {
+    const args = buildRecordingArgs(":7", hostile, 60, 1_000_000);
+    expect(args.at(-1)).toBe(hostile);
+    expect(args.filter((arg) => arg === hostile)).toHaveLength(1);
+    expect(() => buildRecordingArgs(hostile, "/tmp/out.mp4", 60, 1)).toThrow();
   });
 
   it("builds click argv from validated integers only", () => {

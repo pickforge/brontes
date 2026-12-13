@@ -471,6 +471,29 @@ function registerDesktopCommands(program: Command): void {
   registerDesktopLaunchCommands(desktop);
   registerDesktopPointerCommands(desktop);
   registerDesktopInputCommands(desktop);
+  registerDesktopRecordCommands(desktop);
+}
+
+function registerDesktopRecordCommands(desktop: Command): void {
+  const record = desktop
+    .command("record")
+    .description("Record a capped video of the desktop display; video cannot be redacted, so never record secrets");
+  withJson(
+    withDesktopSession(
+      record
+        .command("start")
+        .description("Start recording the session's own Xvfb display with ffmpeg")
+        .option("--max-seconds <n>", "duration cap in seconds (default 60, max 600)")
+        .option("--max-mib <n>", "file size cap in MiB (default 50, max 90); can pass it by about 1 s of video"),
+    ),
+  ).action(lazy(() => import("./commands/desktop.js").then((m) => m.runDesktopRecordStart)));
+  withJson(
+    withDesktopSession(
+      record
+        .command("stop")
+        .description("Stop the recording and store the video in a run"),
+    ),
+  ).action(lazy(() => import("./commands/desktop.js").then((m) => m.runDesktopRecordStop)));
 }
 
 function registerAndroidSessionCommands(android: Command): void {
