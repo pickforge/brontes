@@ -89,11 +89,10 @@ description: >-
 Runtime tools need a Dart Tooling Daemon (DTD) connection. Do **not** use the
 Dart MCP `launch_app` tool to launch a Linux desktop app for a Pickforge
 session when the agent harness starts `dart mcp-server` outside the session:
-`launch_app` takes only `{root, target?, device}` with no environment or
-display override, so `flutter run --device-id linux` inherits the MCP server's
-host environment (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `GDK_BACKEND`)
-and opens on the user's host display instead of inside the isolated Pickforge
-session.
+`launch_app` inherits the MCP server's own process environment and provides no
+display override, so `flutter run --device-id linux` can open on the user's
+host display (or fail in a headless host environment) instead of running inside
+the isolated Pickforge session.
 
 Instead, start the app in the Pickforge session from a shell that keeps its
 stdin, and print the URI. Flutter starts only if the session environment loads:
