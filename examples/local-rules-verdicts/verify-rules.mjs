@@ -17,7 +17,7 @@ import {
   analyzeUiTreeAccessibility,
   toAndroidAccessibilityEvidenceChecks,
 } from "../../packages/android/dist/index.js";
-import { isSecretKey, redactSecrets } from "../../packages/core/dist/index.js";
+import { redactSecrets } from "../../packages/core/dist/index.js";
 
 const EXAMPLE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_RULES_PATH = path.join(EXAMPLE_DIR, "rules.md");
@@ -1238,10 +1238,14 @@ function hasLiveFlags(values) {
 
 const LOG_MARKER_RE = /^[A-Za-z0-9._-]+$/;
 
+function isValidLogMarker(value) {
+  return typeof value === "string" && value.length >= 1 && value.length <= 200 && LOG_MARKER_RE.test(value);
+}
+
 function parseOptionalLogMarker(raw) {
   if (raw === undefined) return undefined;
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > 200 || !LOG_MARKER_RE.test(trimmed)) {
+  if (!isValidLogMarker(trimmed)) {
     throw new Error("--log-marker must be a non-empty identifier (1-200 chars matching [A-Za-z0-9._-])");
   }
   return trimmed;
@@ -1571,6 +1575,19 @@ function collectIntakeNodes(rootChildren, state) {
   return roots;
 }
 
+const LABEL_ATTRS = new Set(["text", "content-desc", "hint"]);
+const SAFE_NODE_ID_RE = /^[A-Za-z0-9_.:/-]{1,128}$/;
+
+function sanitizeSerializedAttr(key, value) {
+  if (LABEL_ATTRS.has(key)) {
+    return value.trim().length > 0 ? "label" : "";
+  }
+  if (key === "resource-id" || key === "class") {
+    return SAFE_NODE_ID_RE.test(value) ? value : "";
+  }
+  return value;
+}
+
 function serializeNodes(rootNodes) {
   const parts = [];
   const stack = [];
@@ -1584,7 +1601,7 @@ function serializeNodes(rootNodes) {
       continue;
     }
     const attrs = [...item.node.attrs.entries()]
-      .map(([k, v]) => ` ${k}="${encodeXmlAttr(v)}"`)
+      .map(([k, v]) => ` ${k}="${encodeXmlAttr(sanitizeSerializedAttr(k, v))}"`)
       .join("");
     if (item.node.children.length === 0) {
       parts.push(`<node${attrs} />`);
@@ -1683,77 +1700,6 @@ function extractRunMarkerLine(line) {
   return m ? m[1].trim() : null;
 }
 
-function scanJsonStringEnd(text, start) {
-  let i = start + 1;
-  while (i < text.length) {
-    if (text[i] === "\\") {
-      i += 2;
-      continue;
-    }
-    if (text[i] === '"') return i + 1;
-    i += 1;
-  }
-  return text.length;
-}
-
-function scanBalancedContainerEnd(text, start) {
-  let depth = 0;
-  let i = start;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === '"') {
-      i = scanJsonStringEnd(text, i);
-      continue;
-    }
-    if (ch === "{" || ch === "[") depth += 1;
-    else if (ch === "}" || ch === "]") {
-      depth -= 1;
-      if (depth === 0) return i + 1;
-    }
-    i += 1;
-  }
-  return text.length;
-}
-
-function scanStructuredValueEnd(text, start) {
-  const open = text[start];
-  if (open === '"') return scanJsonStringEnd(text, start);
-  if (open === "{" || open === "[") return scanBalancedContainerEnd(text, start);
-  const scalar = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\b/.exec(text.slice(start));
-  return scalar ? start + scalar[0].length : -1;
-}
-
-function decodeStructuredKey(rawKey) {
-  if (rawKey.startsWith('"')) {
-    try {
-      return JSON.parse(rawKey);
-    } catch {
-      return rawKey.slice(1, -1);
-    }
-  }
-  return rawKey.startsWith('\\"') ? rawKey.slice(2, -2) : rawKey;
-}
-
-function redactStructuredJsonSecrets(text) {
-  const keyRe = /("(?:[^"\\]|\\.)*"|\\"(?:[^"\\]|\\.)*\\"|[A-Za-z0-9_.-]+)(\s*[:=]\s*)/g;
-  let out = "";
-  let cursor = 0;
-  for (let m = keyRe.exec(text); m !== null; m = keyRe.exec(text)) {
-    if (!isSecretKey(decodeStructuredKey(m[1]))) continue;
-    const valStart = m.index + m[0].length;
-    const valEnd = scanStructuredValueEnd(text, valStart);
-    if (valEnd <= valStart) continue;
-    out += `${text.slice(cursor, valStart)}"[REDACTED]"`;
-    cursor = valEnd;
-    keyRe.lastIndex = valEnd;
-  }
-  return cursor === 0 ? text : out + text.slice(cursor);
-}
-
-function redactUiFindingText(value) {
-  return redactSecrets(redactStructuredJsonSecrets(value));
-}
-
 function sliceLogAfterRunMarker(logs, logMarker) {
   if (!logMarker) {
     return {
@@ -1762,13 +1708,14 @@ function sliceLogAfterRunMarker(logs, logMarker) {
         "No --log-marker was supplied to confirm the start of this run in logcat; emit a unique PickforgeRulesStart marker before driving the flow so earlier evicted lines cannot masquerade as a clean run.",
     };
   }
-  if (!LOG_MARKER_RE.test(logMarker)) {
+  if (!isValidLogMarker(logMarker)) {
     return {
       ok: false,
       summary:
-        "The supplied --log-marker is invalid (must match [A-Za-z0-9._-]+); synthetic canary check could not be verified.",
+        "The supplied --log-marker is invalid (must be 1-200 chars matching [A-Za-z0-9._-]); synthetic canary check could not be verified.",
     };
   }
+  const safeMarker = redactSecrets(logMarker);
   const lines = logs.split(/\r?\n/);
   const matches = [];
   for (let i = 0; i < lines.length; i += 1) {
@@ -1777,13 +1724,13 @@ function sliceLogAfterRunMarker(logs, logMarker) {
   if (matches.length === 0) {
     return {
       ok: false,
-      summary: `Captured logcat does not contain the run-start marker "${logMarker}" under tag PickforgeRulesStart; earlier log lines may have been evicted, so the synthetic canary check could not be verified.`,
+      summary: `Captured logcat does not contain the run-start marker "${safeMarker}" under tag PickforgeRulesStart; earlier log lines may have been evicted, so the synthetic canary check could not be verified.`,
     };
   }
   if (matches.length > 1) {
     return {
       ok: false,
-      summary: `Captured logcat contains duplicate PickforgeRulesStart markers for "${logMarker}"; use a unique marker per run so the log interval is unambiguous.`,
+      summary: `Captured logcat contains duplicate PickforgeRulesStart markers for "${safeMarker}"; use a unique marker per run so the log interval is unambiguous.`,
     };
   }
   const markerIdx = matches[0];
@@ -1834,7 +1781,7 @@ function buildLogcatRule(meta, decodedLog, logMarker) {
     return unverifiedLogcatResult(id, meta, scope, scoped.summary);
   }
   const logs = scoped.scopedText;
-  const safeMarker = redactUiFindingText(logMarker);
+  const safeMarker = redactSecrets(logMarker);
   const matched = SYNTHETIC_CANARIES.filter((canary) => logs.includes(canary));
   if (matched.length > 0) {
     return {
@@ -2010,7 +1957,13 @@ function checkWithRecorderCli(absolutePath, origin, expectedSha256) {
       return null;
     }
     if (!parsed.ok) {
-      return { ok: false, reason: typeof parsed.reason === "string" ? parsed.reason : "recorder rejected text artifact" };
+      return {
+        ok: false,
+        reason:
+          typeof parsed.reason === "string"
+            ? redactSecrets(parsed.reason)
+            : "recorder rejected text artifact",
+      };
     }
     if (typeof parsed.sourceSha256 !== "string" || parsed.sourceSha256.toLowerCase() !== expectedSha256) {
       return { ok: false, reason: "source changed while checking with recorder" };
@@ -2021,8 +1974,24 @@ function checkWithRecorderCli(absolutePath, origin, expectedSha256) {
   }
 }
 
+const FS_ERROR_REASONS = new Map([
+  ["ENOENT", "capture file does not exist (ENOENT)"],
+  ["EACCES", "permission denied reading capture file (EACCES)"],
+  ["EPERM", "operation not permitted reading capture file (EPERM)"],
+  ["EISDIR", "capture path is a directory (EISDIR)"],
+  ["ENOTDIR", "capture path parent is not a directory (ENOTDIR)"],
+  ["ELOOP", "source must be a non-symlink regular file (ELOOP)"],
+  ["ENAMETOOLONG", "capture path exceeds system limit (ENAMETOOLONG)"],
+  ["EIO", "I/O error reading capture file (EIO)"],
+]);
+
 function errorReason(error) {
-  return error instanceof Error ? error.message : String(error);
+  const code =
+    error && typeof error === "object" && typeof error.code === "string" ? error.code : undefined;
+  if (code !== undefined) {
+    return FS_ERROR_REASONS.get(code) ?? `filesystem error (${code})`;
+  }
+  return "filesystem error reading capture file";
 }
 
 function openAndReadVerifiedFd(absolutePath, before) {
@@ -2153,7 +2122,7 @@ export function evaluateLocalRules(options) {
     : { intakeXml: undefined, error: decodedTree.summary };
   const report = analyzeUiTreeAccessibility(
     inspected.intakeXml ?? "",
-    hasDensity ? { density, redact: redactUiFindingText } : { redact: redactUiFindingText },
+    hasDensity ? { density, redact: redactSecrets } : { redact: redactSecrets },
   );
   const treeCaptureError =
     inspected.error ??
