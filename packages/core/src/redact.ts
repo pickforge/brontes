@@ -46,13 +46,15 @@ const ASSIGNMENT_RE = new RegExp(
   "gi",
 );
 
-// A bearer value is a credential when it has a digit, a `=`, or a symbol
-// before a word character, or is 20 characters or longer. So "the bearer of
-// this card" keeps its words. The Rust redactor uses the same rule (#389).
+// `Bearer` with a capital B is always followed by a credential. After a
+// lowercase `bearer`, the value must have a digit, a `=`, or a symbol before
+// a word character, or be 20 characters or longer, so "the bearer of this
+// card" keeps its words. The Rust redactor uses the same rule (#389).
 const BEARER_VALUE_RE = /(\bBearer\s+)(<[^<>\r\n]*>|[A-Za-z0-9._~+/-]+=*)/gi;
 
-function isBearerCredential(value: string): boolean {
+function isBearerCredential(prefix: string, value: string): boolean {
   return (
+    prefix.startsWith("Bearer") ||
     value.startsWith("<") ||
     value.length >= 20 ||
     /[0-9=]|[-._~+/][A-Za-z0-9]/.test(value)
@@ -68,9 +70,10 @@ const COOKIE_RE =
   /(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:="[^"\r\n]*"?|='[^'\r\n]*'?|=\\"(?:[^"\\\r\n]|\\[^"])*(?:\\")?|'[A-Za-z0-9]|[^\r\n"'<>\\])+)/gi;
 
 // A Set-Cookie value keeps its cookie name and known attributes. Any other
-// shape loses the whole value.
+// shape, or a folded value with `, name=` after the first pair, loses the
+// whole value.
 const SET_COOKIE_RE =
-  /^([^=;\s]+=)[^;]*((?:;[ \t]*(?:path|domain|expires|max-age|samesite|httponly|secure|partitioned)(?:=[^;]*)?)*)[ \t]*$/i;
+  /^([^=;\s]+=)[^;]*((?:;[ \t]*(?:path|domain|expires|max-age|samesite|httponly|secure|partitioned|priority)(?:=[^;]*)?)*)[ \t]*$/i;
 
 // A flat object or array under a secret JSON key loses every string value.
 // A key there that looks like a credential (16 or more token characters with
@@ -120,7 +123,7 @@ function redactCookieHeaders(text: string): string {
   // A value that starts with a quote is a whole quoted value: keep its quotes.
   return text.replace(COOKIE_RE, (_match, prefix: string, value: string) => {
     const pair = /^set-cookie/i.test(prefix) ? SET_COOKIE_RE.exec(value) : null;
-    if (pair !== null) return `${prefix}${pair[1]}${REPLACEMENT}${pair[2]}`;
+    if (pair !== null && !/,[ \t]*[^\s=;,]+=/.test(pair[2]!)) return `${prefix}${pair[1]}${REPLACEMENT}${pair[2]}`;
     const quote = value.startsWith('\\"') ? '\\"' : /^["']/.test(value) ? value[0]! : "";
     return `${prefix}${quote}${REPLACEMENT}${quote}`;
   });
@@ -260,7 +263,7 @@ export function redactSecrets(
     },
   );
   result = result.replace(BEARER_VALUE_RE, (match, prefix: string, value: string) =>
-    isBearerCredential(value) ? `${prefix}${REPLACEMENT}` : match,
+    isBearerCredential(prefix, value) ? `${prefix}${REPLACEMENT}` : match,
   );
   result = result.replace(JWT_RE, REPLACEMENT);
   result = result.replace(QUERY_VALUE_RE, `$1${REPLACEMENT}`);

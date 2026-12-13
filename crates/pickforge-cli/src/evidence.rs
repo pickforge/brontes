@@ -1005,7 +1005,7 @@ pub(super) fn redact_secrets(value: &str) -> String {
                     {
                         captures[0].to_owned()
                     }
-                    3 if !bearer_credential(&captures[2]) => captures[0].to_owned(),
+                    3 if !bearer_credential(&captures[1], &captures[2]) => captures[0].to_owned(),
                     3 => format!("{}[REDACTED]", &captures[1]),
                     _ => redact_value(captures),
                 })
@@ -1526,27 +1526,42 @@ fn redact_value(captures: &regex::Captures<'_>) -> String {
 }
 
 /// A Set-Cookie value keeps its cookie name and known attributes such as Path and
-/// SameSite. Any other shape, and every Cookie request header, loses the whole value.
+/// SameSite. Any other shape, a folded value with `, name=` after the first pair, and
+/// every Cookie request header lose the whole value.
 fn redact_cookie(captures: &regex::Captures<'_>) -> String {
     static SET_COOKIE: OnceLock<Regex> = OnceLock::new();
     let set_cookie = SET_COOKIE.get_or_init(|| {
-        Regex::new(r"(?i)^([^=;\s]+=)[^;]*((?:;[ \t]*(?:path|domain|expires|max-age|samesite|httponly|secure|partitioned)(?:=[^;]*)?)*)[ \t]*$").unwrap()
+        Regex::new(r"(?i)^([^=;\s]+=)[^;]*((?:;[ \t]*(?:path|domain|expires|max-age|samesite|httponly|secure|partitioned|priority)(?:=[^;]*)?)*)[ \t]*$").unwrap()
     });
     let prefix = &captures[1];
     if prefix.to_ascii_lowercase().starts_with("set-cookie") {
-        if let Some(pair) = set_cookie.captures(&captures[0][prefix.len()..]) {
+        if let Some(pair) = set_cookie
+            .captures(&captures[0][prefix.len()..])
+            .filter(|pair| !folded_cookie(&pair[2]))
+        {
             return format!("{prefix}{}[REDACTED]{}", &pair[1], &pair[2]);
         }
     }
     redact_value(captures)
 }
 
-/// A bearer value is a credential when it has a digit, a `=`, or a symbol before a word
-/// character, or is 20 characters or longer. So "the bearer of this card" keeps its words.
-/// packages/core uses the same rule (#389).
-fn bearer_credential(value: &str) -> bool {
+/// Whether Set-Cookie attributes hold another `name=` pair after a comma, as when a
+/// client joins several Set-Cookie values.
+fn folded_cookie(attributes: &str) -> bool {
+    static FOLDED: OnceLock<Regex> = OnceLock::new();
+    FOLDED
+        .get_or_init(|| Regex::new(r",[ \t]*[^\s=;,]+=").unwrap())
+        .is_match(attributes)
+}
+
+/// `Bearer` with a capital B is always followed by a credential. After a lowercase
+/// `bearer`, the value must have a digit, a `=`, or a symbol before a word character, or
+/// be 20 characters or longer, so "the bearer of this card" keeps its words. packages/core
+/// uses the same rule (#389).
+fn bearer_credential(prefix: &str, value: &str) -> bool {
     let bytes = value.as_bytes();
-    value.len() >= 20
+    prefix.starts_with("Bearer")
+        || value.len() >= 20
         || bytes.iter().any(|b| b.is_ascii_digit() || *b == b'=')
         || bytes
             .windows(2)
