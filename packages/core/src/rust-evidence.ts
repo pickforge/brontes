@@ -307,17 +307,25 @@ function isDeclarableUnavailableLabel(artifact: JsonObject): string | undefined 
   return artifact.label;
 }
 
-function rawPhaseEntries(doc: JsonObject): Array<{ key: string | undefined; value: JsonObject }> {
+function rawPhaseEntries(
+  doc: JsonObject,
+): Array<{ key: string | undefined; value: JsonObject }> | undefined {
   const entries: Array<{ key: string | undefined; value: JsonObject }> = [
     { key: "before", value: object(doc.before) },
   ];
+  const seenRawSteps = new Set<string>();
+  const seenDisplaySteps = new Set<string>();
   for (const item of array(doc.steps)) {
     const step = object(item);
-    const key =
-      typeof step.label === "string" && !isBlankField(step.label)
-        ? `step:${step.label}`
-        : undefined;
-    entries.push({ key, value: step });
+    if (typeof step.label === "string" && !isBlankField(step.label)) {
+      const displayLabel = text(step.label);
+      if (seenRawSteps.has(step.label) || seenDisplaySteps.has(displayLabel)) return undefined;
+      seenRawSteps.add(step.label);
+      seenDisplaySteps.add(displayLabel);
+      entries.push({ key: `step:${step.label}`, value: step });
+    } else {
+      entries.push({ key: undefined, value: step });
+    }
   }
   entries.push({ key: "after", value: object(doc.after) });
   return entries;
@@ -342,10 +350,12 @@ function indexDeclaredArtifact(
   }
 }
 
-function declaredRuleArtifacts(doc: JsonObject): DeclaredRuleArtifacts {
+function declaredRuleArtifacts(doc: JsonObject): DeclaredRuleArtifacts | undefined {
+  const entries = rawPhaseEntries(doc);
+  if (entries === undefined) return undefined;
   const all = newPhaseBucket();
   const byPhase = new Map<string, PhaseArtifactBucket>();
-  for (const entry of rawPhaseEntries(doc)) {
+  for (const entry of entries) {
     const bucket = entry.key === undefined ? undefined : (byPhase.get(entry.key) ?? newPhaseBucket());
     if (entry.key !== undefined && bucket !== undefined) byPhase.set(entry.key, bucket);
     for (const item of array(entry.value.artifacts)) {
@@ -511,6 +521,7 @@ async function ruleResults(
   if (doc.ruleResults === undefined) return [];
   if (!Array.isArray(doc.ruleResults)) return undefined;
   const declared = declaredRuleArtifacts(doc);
+  if (declared === undefined) return undefined;
   const results: RustEvidenceRuleResult[] = [];
   const seenRaw = new Set<string>();
   const seenDisplay = new Set<string>();

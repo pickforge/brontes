@@ -272,6 +272,9 @@ function unverifiedRuleMismatch(id, meta, method, scope, evidenceLabel) {
   };
 }
 
+const MAX_XML_DEPTH = 512;
+const XML_DECL_RE =
+  /<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[A-Za-z][A-Za-z0-9._-]*"|'[A-Za-z][A-Za-z0-9._-]*'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>/y;
 const XML_ENTITIES = new Map([
   ["amp", "&"],
   ["lt", "<"],
@@ -280,6 +283,10 @@ const XML_ENTITIES = new Map([
   ["apos", "'"],
 ]);
 
+function isXmlSpace(ch) {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
 function isValidXmlCharCode(cp) {
   if (cp === 0x9 || cp === 0xa || cp === 0xd) return true;
   if (cp >= 0x20 && cp <= 0xd7ff) return true;
@@ -287,9 +294,23 @@ function isValidXmlCharCode(cp) {
   return cp >= 0x10000 && cp <= 0x10ffff;
 }
 
+function hasOnlyValidXmlChars(xml, start) {
+  for (let i = start; i < xml.length; i += 1) {
+    const code = xml.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const low = xml.charCodeAt(i + 1);
+      if (low < 0xdc00 || low > 0xdfff) return false;
+      i += 1;
+      continue;
+    }
+    if (!isValidXmlCharCode(code)) return false;
+  }
+  return true;
+}
+
 function decodeXmlEntity(token) {
   if (XML_ENTITIES.has(token)) return XML_ENTITIES.get(token);
-  if (token.startsWith("#x") || token.startsWith("#X")) {
+  if (token.startsWith("#x")) {
     const hex = token.slice(2);
     if (!/^[0-9A-Fa-f]+$/.test(hex)) return null;
     const cp = Number.parseInt(hex, 16);
@@ -331,7 +352,7 @@ function encodeXmlAttr(value) {
 }
 
 function skipWs(xml, pos) {
-  while (pos < xml.length && /\s/.test(xml[pos])) pos += 1;
+  while (pos < xml.length && isXmlSpace(xml[pos])) pos += 1;
   return pos;
 }
 
@@ -386,17 +407,20 @@ function readXmlCloseTag(xml, start, stack) {
 }
 
 function stripXmlProlog(xml) {
-  let pos = xml.startsWith("\uFEFF") ? 1 : 0;
-  pos = skipWs(xml, pos);
+  const start = xml.startsWith("\uFEFF") ? 1 : 0;
+  if (!hasOnlyValidXmlChars(xml, start)) return null;
+  let pos = start;
   if (xml.startsWith("<?xml", pos)) {
-    const end = xml.indexOf("?>", pos + 5);
-    if (end === -1) return null;
-    pos = skipWs(xml, end + 2);
+    XML_DECL_RE.lastIndex = pos;
+    const match = XML_DECL_RE.exec(xml);
+    if (!match) return null;
+    pos = XML_DECL_RE.lastIndex;
   }
-  return pos;
+  return skipWs(xml, pos);
 }
 
 function readXmlOpenTag(xml, start, stack, hasRoot) {
+  if (stack.length >= MAX_XML_DEPTH) return null;
   const nameToken = readXmlName(xml, start);
   if (nameToken === null) return null;
   const expected = stack.length === 0 ? "hierarchy" : "node";
@@ -436,34 +460,68 @@ function parseStrictUiTreeXml(xml) {
   return root !== null && stack.length === 0 ? root : null;
 }
 
-function collectIntakeNodes(children, state) {
-  const out = [];
-  for (const child of children) {
-    const nested = collectIntakeNodes(child.children, state);
-    if (child.attrs.get("package") === "dev.pickforge.examples.intake") {
-      const resId = child.attrs.get("resource-id");
-      if (resId) {
-        state.intakeIds.add(resId);
-        if (child.attrs.get("clickable") === "true") state.clickableIntakeIds.add(resId);
-      }
-      out.push({ attrs: child.attrs, children: nested });
-    } else {
-      out.push(...nested);
-    }
-  }
-  return out;
+function recordIntakeNodeIdentity(node, state) {
+  const resId = node.attrs.get("resource-id");
+  if (!resId) return;
+  state.intakeIds.add(resId);
+  if (node.attrs.get("clickable") === "true") state.clickableIntakeIds.add(resId);
 }
 
-function serializeNodes(nodes) {
-  return nodes
-    .map((node) => {
-      const attrs = [...node.attrs.entries()]
-        .map(([k, v]) => ` ${k}="${encodeXmlAttr(v)}"`)
-        .join("");
-      if (node.children.length === 0) return `<node${attrs} />`;
-      return `<node${attrs}>${serializeNodes(node.children)}</node>`;
-    })
-    .join("");
+/**
+ * Filter the validated tree to `dev.pickforge.examples.intake` iteratively.
+ * Intake nodes directly under excluded foreign nodes are promoted to top-level
+ * roots under `<hierarchy>` instead of spliced into an enclosing intake parent,
+ * preserving clickable/package boundaries for label inheritance.
+ */
+function collectIntakeNodes(rootChildren, state) {
+  const roots = [];
+  const stack = [];
+  for (let i = rootChildren.length - 1; i >= 0; i -= 1) {
+    stack.push({ node: rootChildren[i], parentTarget: roots });
+  }
+  while (stack.length > 0) {
+    const { node, parentTarget } = stack.pop();
+    const isIntake = node.attrs.get("package") === "dev.pickforge.examples.intake";
+    let childTarget = roots;
+    if (isIntake) {
+      recordIntakeNodeIdentity(node, state);
+      const copy = { attrs: node.attrs, children: [] };
+      parentTarget.push(copy);
+      childTarget = copy.children;
+    }
+    for (let i = node.children.length - 1; i >= 0; i -= 1) {
+      stack.push({ node: node.children[i], parentTarget: childTarget });
+    }
+  }
+  return roots;
+}
+
+function serializeNodes(rootNodes) {
+  const parts = [];
+  const stack = [];
+  for (let i = rootNodes.length - 1; i >= 0; i -= 1) {
+    stack.push({ kind: "open", node: rootNodes[i] });
+  }
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (item.kind === "close") {
+      parts.push("</node>");
+      continue;
+    }
+    const attrs = [...item.node.attrs.entries()]
+      .map(([k, v]) => ` ${k}="${encodeXmlAttr(v)}"`)
+      .join("");
+    if (item.node.children.length === 0) {
+      parts.push(`<node${attrs} />`);
+      continue;
+    }
+    parts.push(`<node${attrs}>`);
+    stack.push({ kind: "close" });
+    for (let i = item.node.children.length - 1; i >= 0; i -= 1) {
+      stack.push({ kind: "open", node: item.node.children[i] });
+    }
+  }
+  return parts.join("");
 }
 
 function inspectAndFilterIntakeTree(xml) {

@@ -354,4 +354,14 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   badEmptyStepPhase.ruleResults[1].phase = "step:";
   fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badEmptyStepPhase));
   expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  // Duplicate step labels (raw or colliding after redaction) must not merge evidence buckets.
+  const badDuplicateSteps = structuredClone(doc);
+  badDuplicateSteps.steps = [
+    { label: "save", summary: "First save", artifacts: [doc.before.artifacts[1]] },
+    { label: "save", summary: "Second save", artifacts: [doc.before.artifacts[0]] },
+  ];
+  badDuplicateSteps.ruleResults[1].phase = "step:save";
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badDuplicateSteps));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
 });
