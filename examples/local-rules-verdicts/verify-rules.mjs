@@ -17,7 +17,6 @@ import {
   analyzeUiTreeAccessibility,
   toAndroidAccessibilityEvidenceChecks,
 } from "../../packages/android/dist/index.js";
-import { redactSecrets } from "../../packages/core/dist/index.js";
 
 const EXAMPLE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_RULES_PATH = path.join(EXAMPLE_DIR, "rules.md");
@@ -149,18 +148,56 @@ function tryConsumeSetext(line, lineEnd, state) {
   return false;
 }
 
-function stepHeadingLine(line, offset, state) {
-  const lineEnd = offset + line.length;
+const HTML_BLOCK_OPENERS = [
+  { open: /^[ ]{0,3}<!--/, close: (s) => s.includes("-->"), openMinLen: 4 },
+  { open: /^[ ]{0,3}<\?/, close: (s) => s.includes("?>"), openMinLen: 2 },
+  { open: /^[ ]{0,3}<![A-Za-z]/, close: (s) => s.includes(">"), openMinLen: 3 },
+  { open: /^[ ]{0,3}<!\[CDATA\[/, close: (s) => s.includes("]]>"), openMinLen: 9 },
+  {
+    open: /^[ ]{0,3}<(?:pre|script|style|textarea)(?:[ \t>]|$)/i,
+    close: (s) => /<\/(?:pre|script|style|textarea)>/i.test(s),
+    openMinLen: 0,
+  },
+];
+
+function matchHtmlBlockOpener(line) {
+  for (const rule of HTML_BLOCK_OPENERS) {
+    const m = rule.open.exec(line);
+    if (m) {
+      const rest = rule.openMinLen > 0 ? line.slice(m.index + m[0].length) : line;
+      return { closesOnSameLine: rule.close(rest), close: rule.close };
+    }
+  }
+  return null;
+}
+
+function stepLiteralBlock(line, state) {
   if (state.fence !== null) {
     if (isClosingFence(line, state.fence)) state.fence = null;
-    return;
+    return true;
+  }
+  if (state.htmlClose !== null) {
+    if (state.htmlClose(line)) state.htmlClose = null;
+    return true;
   }
   const opening = parseOpeningFence(line);
   if (opening) {
     state.fence = opening;
     state.paraLines = [];
-    return;
+    return true;
   }
+  const html = matchHtmlBlockOpener(line);
+  if (html) {
+    if (!html.closesOnSameLine) state.htmlClose = html.close;
+    state.paraLines = [];
+    return true;
+  }
+  return false;
+}
+
+function stepHeadingLine(line, offset, state) {
+  const lineEnd = offset + line.length;
+  if (stepLiteralBlock(line, state)) return;
   if (tryConsumeSetext(line, lineEnd, state)) return;
   const atx = parseAtxHeading(line);
   if (atx) {
@@ -174,23 +211,26 @@ function stepHeadingLine(line, offset, state) {
     state.paraLines = [];
     return;
   }
+  if (state.headings.length === 0) {
+    const versionMatch = /^[ ]{0,3}Version:[ \t]*(.+?)[ \t]*$/.exec(line);
+    if (versionMatch) state.versions.push(versionMatch[1].trim());
+  }
   if (state.paraLines.length === 0) state.paraStart = offset;
   state.paraLines.push(line.trim());
 }
 
-function collectLevelTwoHeadings(normalizedContent) {
-  const state = { headings: [], fence: null, paraLines: [], paraStart: -1 };
+function scanMarkdownDocument(normalizedContent) {
+  const state = { headings: [], versions: [], fence: null, htmlClose: null, paraLines: [], paraStart: -1 };
   let offset = 0;
   for (const line of normalizedContent.split("\n")) {
     stepHeadingLine(line, offset, state);
     offset += line.length + 1;
   }
-  return state.headings;
+  return { headings: state.headings, versions: state.versions };
 }
 
-function parseSections(normalizedContent, rulesPath) {
+function parseSections(normalizedContent, headings, rulesPath) {
   const sections = new Map();
-  const headings = collectLevelTwoHeadings(normalizedContent);
   for (let i = 0; i < headings.length; i += 1) {
     const heading = headings[i];
     const named = /^([^:\s][^:]*?):\s+(.+)$/.exec(heading.text);
@@ -218,12 +258,15 @@ function resolveRuleSource(absoluteRulesPath, projectDir = EXAMPLE_DIR) {
 export function parseMarkdownRules(rulesPath, projectDir = EXAMPLE_DIR) {
   const absolute = path.resolve(rulesPath);
   const content = fs.readFileSync(absolute, "utf8").replace(/\r\n?/g, "\n");
-  const versionMatch = /^Version:\s*(.+)$/m.exec(content);
-  if (!versionMatch || versionMatch[1].trim() === "") {
-    throw new Error(`Rules file ${rulesPath} is missing a "Version: <version>" header line`);
+  const { headings, versions } = scanMarkdownDocument(content);
+  if (versions.length === 0 || versions[0] === "") {
+    throw new Error(`Rules file ${rulesPath} is missing a top-level "Version: <version>" header line`);
   }
-  const version = versionMatch[1].trim();
-  const sections = parseSections(content, rulesPath);
+  if (versions.length > 1) {
+    throw new Error(`Rules file ${rulesPath} defines multiple top-level "Version:" header lines`);
+  }
+  const version = versions[0];
+  const sections = parseSections(content, headings, rulesPath);
   const rules = new Map();
   const matchesImplemented = new Map();
   for (const id of REQUIRED_RULE_IDS) {
@@ -781,6 +824,19 @@ function buildLogcatRule(meta, decodedLog) {
 
 function buildContrastRule(meta) {
   const id = "R-A11Y-CONTRAST";
+  if (!meta.matchesImplemented.get(id)) {
+    return {
+      id,
+      title: meta.rules.get(id),
+      source: meta.source,
+      version: meta.version,
+      method: "uncheckable",
+      status: "unverified",
+      scope: "Local rules file",
+      evidence: [],
+      summary: `Rule definition in ${meta.source} (version ${meta.version}) differs from the implemented check in verify-rules.mjs; update the evaluator before recording a pass or failure.`,
+    };
+  }
   return {
     id,
     title: meta.rules.get(id),
@@ -898,7 +954,7 @@ function checkWithRecorderCli(absolutePath, origin, expectedSha256) {
     if (!parsed.ok) {
       return { ok: false, reason: typeof parsed.reason === "string" ? parsed.reason : "recorder rejected text artifact" };
     }
-    if (typeof parsed.sourceSha256 === "string" && parsed.sourceSha256.toLowerCase() !== expectedSha256) {
+    if (typeof parsed.sourceSha256 !== "string" || parsed.sourceSha256.toLowerCase() !== expectedSha256) {
       return { ok: false, reason: "source changed while checking with recorder" };
     }
     return { ok: true };
@@ -976,7 +1032,7 @@ function readSafeCaptureBytes(absolutePath, label, explicitTimestamp) {
   return { ok: true, buffer: read.buffer, capturedAt };
 }
 
-function readCheckedCaptureFile(filePath, label, origin, preserveXmlPasswordFlags, explicitTimestamp) {
+function readCheckedCaptureFile(filePath, label, origin, explicitTimestamp) {
   const absolutePath = path.resolve(filePath);
   const raw = readSafeCaptureBytes(absolutePath, label, explicitTimestamp);
   if (!raw.ok) return raw;
@@ -988,18 +1044,15 @@ function readCheckedCaptureFile(filePath, label, origin, preserveXmlPasswordFlag
   }
   const sourceSha256 = createHash("sha256").update(raw.buffer).digest("hex");
   const cliCheck = checkWithRecorderCli(absolutePath, origin, sourceSha256);
-  if (cliCheck !== null) {
-    if (!cliCheck.ok) {
-      return unavailableResult(raw.capturedAt, label, cliCheck.reason);
-    }
-    return { ok: true, text, sourcePath: absolutePath, sourceSha256, capturedAt: raw.capturedAt };
+  if (cliCheck === null) {
+    return unavailableResult(
+      raw.capturedAt,
+      label,
+      "compatible pickforge recorder preflight check could not run; set PICKFORGE_BIN or build/install pickforge",
+    );
   }
-  const redacted = redactSecrets(
-    text,
-    preserveXmlPasswordFlags ? { preserveXmlPasswordFlags: true } : {},
-  );
-  if (Buffer.byteLength(redacted, "utf8") > MAX_TEXT_ARTIFACT_BYTES) {
-    return unavailableResult(raw.capturedAt, label, "text artifact exceeds 4 MiB after redaction");
+  if (!cliCheck.ok) {
+    return unavailableResult(raw.capturedAt, label, cliCheck.reason);
   }
   return { ok: true, text, sourcePath: absolutePath, sourceSha256, capturedAt: raw.capturedAt };
 }
@@ -1033,8 +1086,8 @@ function resolveAfterSummary(outcome) {
 export function evaluateLocalRules(options) {
   const { scenario, uiTree, logcat, observed = {}, appBuild, capturedAt, projectDir } = options;
   const meta = parseMarkdownRules(options.rulesPath ?? DEFAULT_RULES_PATH, projectDir);
-  const decodedTree = readCheckedCaptureFile(uiTree, "UI tree", "android-ui-tree", true, capturedAt);
-  const decodedLog = readCheckedCaptureFile(logcat, "logcat", "android-logcat", false, capturedAt);
+  const decodedTree = readCheckedCaptureFile(uiTree, "UI tree", "android-ui-tree", capturedAt);
+  const decodedLog = readCheckedCaptureFile(logcat, "logcat", "android-logcat", capturedAt);
   const density = observed.density;
   const hasDensity = typeof density === "number" && Number.isFinite(density) && density > 0;
   const inspected = decodedTree.ok
@@ -1060,7 +1113,8 @@ export function evaluateLocalRules(options) {
     buildContrastRule(meta),
     ...meta.extraRules.map((extra) => buildUnsupportedRule(extra, meta)),
   ];
-  const outcome = resolveOutcome(ruleResults, meta.extraRules.length > 0);
+  const hasChangedRequiredRule = REQUIRED_RULE_IDS.some((id) => !meta.matchesImplemented.get(id));
+  const outcome = resolveOutcome(ruleResults, meta.extraRules.length > 0 || hasChangedRequiredRule);
   const treeArtifact = buildTextArtifact(decodedTree, {
     kind: "tree",
     origin: "android-ui-tree",
