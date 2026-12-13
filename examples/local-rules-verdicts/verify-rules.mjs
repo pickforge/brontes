@@ -922,7 +922,7 @@ function tryConsumeSetext(line, state) {
   if (/^[ ]{0,3}-+[ \t]*$/.test(line)) {
     const text = normalizeClause(stripClosedInlineComments(remaining));
     state.paraLines = [];
-    if (text.length > 0) state.sections.push({ headingText: text, bodyLines: [], hasCodeBlock: false });
+    state.sections.push({ headingText: text, bodyLines: [], hasCodeBlock: false });
     return true;
   }
   const visibleHeading = stripClosedInlineComments(remaining);
@@ -970,7 +970,7 @@ function stepHeadingLine(line, state) {
   if (atx) {
     flushParagraph(state);
     const visibleAtx = atx.level === 2 ? normalizeClause(stripClosedInlineComments(atx.text)) : "";
-    if (atx.level === 2 && visibleAtx.length > 0) {
+    if (atx.level === 2) {
       state.sections.push({ headingText: visibleAtx, bodyLines: [], hasCodeBlock: false });
     } else {
       pushBodyLine(state, line);
@@ -1023,7 +1023,7 @@ function parseSections(rawSections, rulesPath) {
     const entry = rawSections[i];
     const named = /^([^:\s][^:]*?):\s+([\s\S]+)$/.exec(entry.headingText);
     const id = named ? named[1].trim() : `RULE-HEADING-${i + 1}`;
-    const title = named ? named[2].trim() : entry.headingText;
+    const title = named ? named[2].trim() : entry.headingText || "(untitled heading)";
     if (sections.has(id)) {
       throw new Error(`Rules file ${rulesPath} defines duplicate rule heading "## ${id}:"`);
     }
