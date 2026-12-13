@@ -2137,6 +2137,50 @@ fn normalize_markdown(value: &str) -> String {
     }
     escaped
 }
+fn disambiguate_markdown_labels(bases: &[String]) -> Vec<String> {
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for base in bases {
+        if !base.is_empty() {
+            *counts.entry(base.as_str()).or_insert(0) += 1;
+        }
+    }
+    let mut used: std::collections::HashSet<String> = counts
+        .iter()
+        .filter(|&(_, &count)| count == 1)
+        .map(|(&base, _)| base.to_owned())
+        .collect();
+    bases
+        .iter()
+        .enumerate()
+        .map(|(index, base)| {
+            if base.is_empty() || counts.get(base.as_str()).copied().unwrap_or(0) == 1 {
+                return base.clone();
+            }
+            let mut n = index + 1;
+            loop {
+                let candidate = format!("{base} ({n})");
+                if used.insert(candidate.clone()) {
+                    return candidate;
+                }
+                n += 1;
+            }
+        })
+        .collect()
+}
+
+fn build_display_step_phases(
+    steps: &[Step],
+) -> (Vec<String>, std::collections::HashMap<String, String>) {
+    let normalized: Vec<String> = steps.iter().map(|s| normalize_markdown(&s.label)).collect();
+    let display_steps = disambiguate_markdown_labels(&normalized);
+    let display_phases = steps
+        .iter()
+        .zip(display_steps.iter())
+        .map(|(step, display)| (format!("step:{}", step.label), format!("step:{display}")))
+        .collect();
+    (display_steps, display_phases)
+}
+
 fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
     let outcome = match doc.outcome {
         Outcome::Passed => "passed",
@@ -2152,9 +2196,10 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
     render_observations(&mut out, &doc.before.observations);
     render_capture(&mut out, &doc.before.capture);
     let show_slots = !doc.rule_results.is_empty();
-    for step in doc.steps {
+    let (display_steps, display_phases) = build_display_step_phases(doc.steps);
+    for (step, display_step) in doc.steps.iter().zip(display_steps.iter()) {
         out.push_str("\n## Step: ");
-        out.push_str(&normalize_markdown(&step.label));
+        out.push_str(display_step);
         out.push_str("\n\n");
         out.push_str(&normalize_markdown(&step.summary));
         out.push('\n');
@@ -2162,12 +2207,16 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
         render_capture(&mut out, &step.capture);
         out.push_str("\n### Artifacts\n\n");
         let step_phase = format!("step:{}", step.label);
+        let display_phase = display_phases
+            .get(&step_phase)
+            .map(String::as_str)
+            .unwrap_or(&step_phase);
         render_artifacts(
             &mut out,
             step.artifacts
                 .iter()
                 .enumerate()
-                .map(|(idx, art)| (show_slots.then_some((step_phase.as_str(), idx)), art)),
+                .map(|(idx, art)| (show_slots.then_some((display_phase, idx)), art)),
         );
     }
     out.push_str("\n## After\n\n");
@@ -2198,7 +2247,7 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
             ));
         }
     }
-    render_rule_results(&mut out, doc.rule_results);
+    render_rule_results(&mut out, doc.rule_results, &display_phases);
     out.push_str("\n## Artifacts\n\n");
     render_artifacts(
         &mut out,
@@ -2233,7 +2282,7 @@ fn render_artifacts<'a>(
     }
     for (slot, artifact) in artifacts {
         let prefix = slot
-            .map(|(phase, idx)| format!("[{} #{}] ", normalize_markdown(phase), idx))
+            .map(|(phase, idx)| format!("[{phase} #{idx}] "))
             .unwrap_or_default();
         match artifact {
             Artifact::Image(image) => render_image(out, &prefix, image),

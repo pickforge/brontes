@@ -606,7 +606,21 @@ pub(super) fn resolve_rule_results(
     Ok(results)
 }
 
-pub(super) fn render_rule_results(out: &mut String, rules: &[RuleResult]) {
+fn display_phase_markdown(
+    phase: &str,
+    display_phases: &std::collections::HashMap<String, String>,
+) -> String {
+    display_phases
+        .get(phase)
+        .cloned()
+        .unwrap_or_else(|| normalize_markdown(phase))
+}
+
+pub(super) fn render_rule_results(
+    out: &mut String,
+    rules: &[RuleResult],
+    display_phases: &std::collections::HashMap<String, String>,
+) {
     if rules.is_empty() {
         return;
     }
@@ -615,7 +629,7 @@ pub(super) fn render_rule_results(out: &mut String, rules: &[RuleResult]) {
         let phase_note = rule
             .phase
             .as_deref()
-            .map(|p| format!("; phase: {}", normalize_markdown(p)))
+            .map(|p| format!("; phase: {}", display_phase_markdown(p, display_phases)))
             .unwrap_or_default();
         out.push_str(&format!(
             "- **{} — {}** ({}, {}{phase_note})\n",
@@ -647,7 +661,7 @@ pub(super) fn render_rule_results(out: &mut String, rules: &[RuleResult]) {
                 .map(|link| {
                     let slot = format!(
                         "{} #{}",
-                        normalize_markdown(&link.phase),
+                        display_phase_markdown(&link.phase, display_phases),
                         link.artifact_index
                     );
                     match &link.path {

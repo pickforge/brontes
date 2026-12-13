@@ -395,6 +395,23 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   ambiguousUnindexed.ruleResults[0].evidence = [{ label: "Tree token=[REDACTED]", status: "unavailable" }];
   fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(ambiguousUnindexed));
   expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  // Whitespace-colliding step labels (`save intake` vs `save  intake`) stay visibly distinct.
+  const wsDoc = structuredClone(doc);
+  wsDoc.steps = [
+    { label: "save intake", summary: "first", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "Intake tree", status: "unavailable", reason: "r1", capturedAt: "2026-04-14T10:00:00Z" }] },
+    { label: "save  intake", summary: "second", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "Intake tree", status: "unavailable", reason: "r2", capturedAt: "2026-04-14T10:00:01Z" }] },
+  ];
+  wsDoc.ruleResults = [
+    { ...doc.ruleResults[2], phase: "step:save  intake", evidence: [{ phase: "step:save  intake", artifactIndex: 0, label: "Intake tree", status: "unavailable" }] },
+  ];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(wsDoc));
+  const wsRun = await readRustEvidenceRun(dir);
+  expect(wsRun?.state).toBe("valid");
+  const wsReport = renderRustEvidenceReport(wsRun!).join("\n");
+  expect(wsReport).toContain("- step save intake (#1) #0: Intake tree");
+  expect(wsReport).toContain("- step save intake (#2) #0: Intake tree");
+  expect(wsReport).toContain("step:save intake (#2) #0: Intake tree (unavailable)");
   await assertCorrupt((c) => {
     c.ruleResults[0].evidence = [{ phase: "after", artifactIndex: 0, label: treeArt.label, path: treeArt.path, status: "captured" }];
   });

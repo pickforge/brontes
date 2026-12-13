@@ -1181,4 +1181,63 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
     let unavail_report = std::fs::read_to_string(&unavail_rec.report_path).unwrap();
     assert!(unavail_report.contains(r"[before #1] Tree token=\[REDACTED\]"));
     assert!(unavail_report.contains(r"Tree token=\[REDACTED\] (before #1, unavailable)"));
+
+    // 10. Distinct step names whose whitespace collapses identically in Markdown (`save intake`
+    //     vs `save  intake`) must get distinct visible phase slots in both artifact rows and
+    //     rule verdict evidence links.
+    let mut ws_collision = build_envelope(&tree_pass, &log_pass, true, true);
+    ws_collision["steps"] = serde_json::json!([
+        {
+            "label": "save intake",
+            "summary": "First save attempt.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "Intake tree", "unavailable": "first timeout", "capturedAt": "2026-10-28T16:01:00Z" }
+            ]
+        },
+        {
+            "label": "save  intake",
+            "summary": "Second save attempt.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "Intake tree", "unavailable": "second timeout", "capturedAt": "2026-10-28T16:01:01Z" }
+            ]
+        }
+    ]);
+    ws_collision["ruleResults"] = serde_json::json!([
+        {
+            "id": "R-A11Y-LABEL",
+            "title": "Every tappable control has a label",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "PatientIntakeActivity intake form",
+            "phase": "step:save  intake",
+            "evidence": ["Intake tree"],
+            "summary": "Second capture timed out."
+        }
+    ]);
+    let ws_rec = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&ws_collision).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_600),
+    )
+    .unwrap();
+    let ws_report = std::fs::read_to_string(&ws_rec.report_path).unwrap();
+    assert!(
+        ws_report.contains("[step:save intake (1) #0] Intake tree"),
+        "{ws_report}"
+    );
+    assert!(
+        ws_report.contains("[step:save intake (2) #0] Intake tree"),
+        "{ws_report}"
+    );
+    assert!(
+        ws_report.contains("phase: step:save intake (2)"),
+        "{ws_report}"
+    );
+    assert!(
+        ws_report.contains("Intake tree (step:save intake (2) #0, unavailable)"),
+        "{ws_report}"
+    );
 }

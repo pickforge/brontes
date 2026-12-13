@@ -177,21 +177,27 @@ async function readScreenshots(
 }
 
 interface PhaseRef { phase: "before" | "step" | "after"; step?: string; value: JsonObject }
+function normalizeDisplayKey(value: string): string {
+  return value.trim().replace(/\s+/g, " ");
+}
+
 function disambiguateDisplayStrings(bases: readonly string[]): string[] {
+  const keys = bases.map(normalizeDisplayKey);
   const counts = new Map<string, number>();
-  for (const base of bases) {
-    if (base === "") continue;
-    counts.set(base, (counts.get(base) ?? 0) + 1);
+  for (const key of keys) {
+    if (key === "") continue;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const used = new Set<string>();
-  for (const [base, count] of counts) {
-    if (count === 1) used.add(base);
+  for (const [key, count] of counts) {
+    if (count === 1) used.add(key);
   }
   return bases.map((base, index) => {
-    if (base === "" || (counts.get(base) ?? 0) === 1) return base;
+    const key = keys[index]!;
+    if (key === "" || (counts.get(key) ?? 0) === 1) return base;
     let n = index + 1;
-    while (used.has(`${base} (#${n})`)) n += 1;
-    const unique = `${base} (#${n})`;
+    while (used.has(`${key} (#${n})`)) n += 1;
+    const unique = `${key} (#${n})`;
     used.add(unique);
     return unique;
   });
