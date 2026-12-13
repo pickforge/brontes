@@ -74,11 +74,12 @@ Use `./node_modules/.bin/ng` directly if your harness runs without `npx` on `PAT
    - Capture and inspect an inline PNG screenshot through `pickforge-lab-browser` so the screenshot is recorded in the active browser evidence run.
 4. **Iterate and re-verify**:
    - Edit Angular components or templates.
-   - Call `devserver_wait_for_build` and check both `status: "success"` and clean rebuild logs (or call `run_target` to run unit/lint targets).
-   - Re-check the running app and capture a fresh inline PNG screenshot through `pickforge-lab-browser` to confirm runtime behavior and zero client errors.
+   - Keep polling `devserver_wait_for_build` until the logs show a completed, successful rebuild for that edit (if the file watcher takes longer than a second to pick up the edit, an immediate call can return the previous build's `status: "success"` and logs). Run unit and lint targets separately with `run_target`.
+   - Re-check the running app in the Pickforge browser session to confirm the edit is live with zero client errors, and capture a fresh inline PNG screenshot through `pickforge-lab-browser`.
 5. **Record evidence and finalize**:
-   - Call `artifact_list` on `pickforge-lab` and find the run whose `sessionId` matches your browser session (calling `artifact_report` without `runId` defaults to the most recent run, which can be a newer unrelated session).
-   - Call `artifact_report` with that `runId` to read the run-relative path of the recorded PNG screenshot.
+   - Keep the browser session ID returned when you created the session.
+   - Call `artifact_list` on `pickforge-lab` to get candidate Lab run IDs (the list omits session IDs).
+   - Call `artifact_report` with a candidate `runId` and confirm its `manifest.sessionId` matches your browser session before reading the run-relative path of the recorded PNG screenshot.
    - Call `evidence_outcome` with `{ runId, scenario, status: "pass" | "fail" | "partial" | "blocked", inspectedScreenshots: ["<run-relative-png-path>"] }` (recording `status: "pass"` requires at least one recorded successful interaction and an inspected screenshot from that same run), or record standalone evidence with `pickforge evidence record`.
 6. **Clean up**:
    - Call `devserver_stop` so `ng serve` does not linger.
