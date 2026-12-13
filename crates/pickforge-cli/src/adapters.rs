@@ -169,30 +169,44 @@ impl IntegrationPack {
                 ],
             }],
             required_tools: vec!["dart".into()],
-            workflows: vec![WorkflowSpec {
-                name: "pickforge-flutter".into(),
-                content: include_bytes!("../assets/skills/pickforge-flutter/SKILL.md").to_vec(),
-                ownership_marker: "<!-- pickforge-managed: pickforge-flutter -->".into(),
-                targets: default_workflow_targets(),
-            }],
+            workflows: vec![
+                WorkflowSpec {
+                    name: "pickforge-flutter".into(),
+                    content: include_bytes!("../assets/skills/pickforge-flutter/SKILL.md").to_vec(),
+                    ownership_marker: "<!-- pickforge-managed: pickforge-flutter -->".into(),
+                    targets: default_workflow_targets(),
+                },
+                Self::rules_workflow(),
+            ],
         }
     }
 
-    /// Native Android pack: requires Google's `android` CLI and installs one
-    /// short workflow skill that pairs `android` / `android skills` with
-    /// Pickforge Lab and evidence recording.
+    /// Native Android pack: requires Google's `android` CLI and installs the
+    /// native Android workflow skill alongside the local-rules verdict skill.
     pub fn android() -> Self {
         Self {
             name: "pickforge-android".into(),
             version: 1,
             mcp_servers: Vec::new(),
             required_tools: vec!["android".into()],
-            workflows: vec![WorkflowSpec {
-                name: "pickforge-android".into(),
-                content: include_bytes!("../assets/skills/pickforge-android/SKILL.md").to_vec(),
-                ownership_marker: "<!-- pickforge-managed: pickforge-android -->".into(),
-                targets: default_workflow_targets(),
-            }],
+            workflows: vec![
+                WorkflowSpec {
+                    name: "pickforge-android".into(),
+                    content: include_bytes!("../assets/skills/pickforge-android/SKILL.md").to_vec(),
+                    ownership_marker: "<!-- pickforge-managed: pickforge-android -->".into(),
+                    targets: default_workflow_targets(),
+                },
+                Self::rules_workflow(),
+            ],
+        }
+    }
+
+    fn rules_workflow() -> WorkflowSpec {
+        WorkflowSpec {
+            name: "pickforge-rules".into(),
+            content: include_bytes!("../assets/skills/pickforge-rules/SKILL.md").to_vec(),
+            ownership_marker: "<!-- pickforge-managed: pickforge-rules -->".into(),
+            targets: default_workflow_targets(),
         }
     }
 

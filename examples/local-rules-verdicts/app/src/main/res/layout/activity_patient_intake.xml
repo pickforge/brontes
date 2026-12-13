@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/intake_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Synthetic Patient Intake"
+            android:textSize="20sp" />
+
+        <!-- Seeded failures for R-A11Y-LABEL and R-A11Y-TARGET-48DP:
+             missing android:contentDescription and only 36dp x 36dp.
+             Fix by adding android:contentDescription="Add clinical note"
+             and raising width/height to at least 48dp. -->
+        <ImageButton
+            android:id="@+id/btn_quick_note"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:src="@android:drawable/ic_menu_edit" />
+    </LinearLayout>
+
+    <EditText
+        android:id="@+id/edit_patient_name"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:layout_marginTop="12dp"
+        android:hint="Synthetic patient name" />
+
+    <Button
+        android:id="@+id/btn_save_intake"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:layout_marginTop="16dp"
+        android:text="Save intake" />
+</LinearLayout>

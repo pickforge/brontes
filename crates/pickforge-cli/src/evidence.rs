@@ -16,8 +16,13 @@ use time::{format_description, OffsetDateTime};
 use crate::{adapters::Harness, init::INIT_SCHEMA_VERSION, project, state, Environment};
 
 mod capture;
+mod rules;
 mod text_redaction;
 use capture::{capture_from, captured_at, redact_capture, render_capture, Capture, CaptureInput};
+use rules::{
+    render_rule_results, resolve_rule_results, sanitize_rule_inputs,
+    validate_redacted_rule_references, validate_rule_inputs, RuleResult, RuleResultInput,
+};
 
 // Version 3 adds ordered intermediate steps and optional check-to-step references. Version 4
 // adds a capture record on every state and UI tree, log and report artifacts. Versions 1 to 3
@@ -67,6 +72,8 @@ pub struct EvidenceInput {
     source_changes: Vec<String>,
     #[serde(default)]
     checks: Vec<CheckInput>,
+    #[serde(default)]
+    rule_results: Vec<RuleResultInput>,
     #[serde(default)]
     limitations: Vec<String>,
 }
@@ -199,6 +206,8 @@ struct EvidenceDocument<'a> {
     after: &'a Phase,
     source_changes: &'a [String],
     checks: &'a [CheckInput],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rule_results: &'a Vec<RuleResult>,
     limitations: &'a [String],
 }
 
@@ -771,6 +780,7 @@ fn validate_step_references(input: &EvidenceInput) -> Result<(), EvidenceError> 
             }
         }
     }
+    validate_rule_inputs(&input.rule_results, &labels)?;
     Ok(())
 }
 fn validate_redacted_step_references(input: &EvidenceInput) -> Result<(), EvidenceError> {
@@ -787,6 +797,7 @@ fn validate_redacted_step_references(input: &EvidenceInput) -> Result<(), Eviden
             }
         }
     }
+    validate_redacted_rule_references(&input.rule_results, &labels)?;
     Ok(())
 }
 fn is_bidi_control(character: char) -> bool {
@@ -871,6 +882,7 @@ fn sanitize_input(input: &mut EvidenceInput) {
             *step = redact_secrets(step);
         }
     }
+    sanitize_rule_inputs(&mut input.rule_results);
     for value in &mut input.limitations {
         *value = redact_secrets(value);
     }
@@ -1465,6 +1477,7 @@ fn build_run(
         steps.push(store.step(step, index)?);
     }
     let after = store.phase(input.after, "after")?;
+    let rule_results = resolve_rule_results(input.rule_results, &before, &steps, &after)?;
     let doc = EvidenceDocument {
         schema_version: EVIDENCE_SCHEMA_VERSION,
         run_id,
@@ -1478,6 +1491,7 @@ fn build_run(
         after: &after,
         source_changes: &input.source_changes,
         checks: &input.checks,
+        rule_results: &rule_results,
         limitations: &input.limitations,
     };
     let mut json = serde_json::to_vec_pretty(&doc).expect("typed evidence serializes");
@@ -2000,6 +2014,7 @@ fn render_report(doc: &EvidenceDocument<'_>, pack_name: &str) -> String {
             ));
         }
     }
+    render_rule_results(&mut out, doc.rule_results);
     out.push_str("\n## Artifacts\n\n");
     render_artifacts(
         &mut out,

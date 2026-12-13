@@ -783,3 +783,174 @@ fn records_unknown_check_status_for_heuristic_accessibility_checks() {
     assert!(report.contains("**heuristic:android-overlap** (Unknown)"));
     assert!(report.contains("**heuristic:android-contrast** (Unknown)"));
 }
+
+#[test]
+fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() {
+    let (_temp, project, env, state) = fixture();
+    let dir = state.parent().unwrap();
+    let tree_fail = dir.join("ui-tree-fail.xml");
+    let tree_pass = dir.join("ui-tree-pass.xml");
+    let log_fail = dir.join("logcat-fail.txt");
+    let log_pass = dir.join("logcat-pass.txt");
+    std::fs::write(
+        &tree_fail,
+        "<hierarchy><node clickable=\"true\"/></hierarchy>",
+    )
+    .unwrap();
+    std::fs::write(
+        &tree_pass,
+        "<hierarchy><node clickable=\"true\" content-desc=\"Add note\"/></hierarchy>",
+    )
+    .unwrap();
+    std::fs::write(&log_fail, "I/Intake: Saved SYNTH-MRN-9001\n").unwrap();
+    std::fs::write(&log_pass, "I/Intake: Saved status=ok\n").unwrap();
+
+    let build_envelope = |tree: &Path, log: &Path, log_passed: bool, label_passed: bool| {
+        serde_json::json!({
+            "schemaVersion": 4,
+            "scenario": "Patient intake rules check",
+            "outcome": if log_passed && label_passed { "passed" } else { "failed" },
+            "before": {
+                "summary": "Captured intake screen and logcat",
+                "capture": {
+                    "capturedAt": "2026-10-28T16:00:00Z",
+                    "appBuild": "0.1.0-debug",
+                    "observed": { "density": 420, "fontScale": 1.0, "darkMode": false, "locale": "en-US" }
+                },
+                "observations": [],
+                "artifacts": [
+                    { "kind": "tree", "origin": "android-ui-tree", "label": "Intake UI tree", "source": tree, "capturedAt": "2026-10-28T16:00:00Z" },
+                    { "kind": "log", "origin": "android-logcat", "label": "Intake logcat", "source": log, "capturedAt": "2026-10-28T16:00:01Z" }
+                ]
+            },
+            "after": { "summary": "Completed rules pass", "observations": [], "artifacts": [] },
+            "sourceChanges": [],
+            "checks": [],
+            "ruleResults": [
+                {
+                    "id": "R-A11Y-LABEL",
+                    "title": "Every tappable control has a label",
+                    "source": "examples/local-rules-verdicts/rules.md",
+                    "version": "1.0",
+                    "method": "tree-check",
+                    "status": if label_passed { "passed" } else { "failed" },
+                    "scope": "PatientIntakeActivity intake form",
+                    "phase": "before",
+                    "evidence": ["Intake UI tree"],
+                    "summary": if label_passed { "All tappable controls expose labels." } else { "btn_quick_note lacks label; token=ghp_123456789012345678901234567890123456" }
+                },
+                {
+                    "id": "R-PRIV-LOGCAT-CANARY",
+                    "title": "Synthetic patient identifiers never reach logcat",
+                    "source": "examples/local-rules-verdicts/rules.md",
+                    "version": "1.0",
+                    "method": "log-search",
+                    "status": if log_passed { "passed" } else { "failed" },
+                    "scope": "PatientIntakeActivity save flow",
+                    "phase": "before",
+                    "evidence": ["Intake logcat"],
+                    "summary": if log_passed { "Synthetic canary SYNTH-MRN-9001 was not found in this run." } else { "Found SYNTH-MRN-9001 in logcat." }
+                },
+                {
+                    "id": "R-A11Y-CONTRAST",
+                    "title": "Body text contrast ratio is at least 4.5:1",
+                    "source": "examples/local-rules-verdicts/rules.md",
+                    "version": "1.0",
+                    "method": "uncheckable",
+                    "status": "unverified",
+                    "scope": "PatientIntakeActivity intake form",
+                    "phase": "before",
+                    "evidence": ["Intake UI tree"],
+                    "summary": "Pickforge cannot compute contrast ratio from UI tree alone."
+                }
+            ]
+        })
+    };
+
+    // 1. Seeded failures recorded with resolved artifact links, auto deviceState, and secret redaction.
+    let failing = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&build_envelope(&tree_fail, &log_fail, false, false)).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_300),
+    )
+    .unwrap();
+    let fail_doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&failing.evidence_path).unwrap()).unwrap();
+    let fail_rules = fail_doc["ruleResults"].as_array().unwrap();
+    assert_eq!(fail_rules.len(), 3);
+    assert_eq!(fail_rules[0]["status"], "failed");
+    assert_eq!(
+        fail_rules[0]["source"],
+        "examples/local-rules-verdicts/rules.md"
+    );
+    assert_eq!(fail_rules[0]["version"], "1.0");
+    assert!(fail_rules[0]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("density=420"));
+    assert_eq!(fail_rules[0]["evidence"][0]["status"], "captured");
+    assert!(!fail_rules[0]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("ghp_123456"));
+    assert_eq!(fail_rules[1]["status"], "failed");
+    assert_eq!(fail_rules[2]["status"], "unverified");
+
+    // 2. Fix failures and rerun: checkable rules pass, log-search keeps non-proof disclaimer, uncheckable stays unverified.
+    let passing = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&build_envelope(&tree_pass, &log_pass, true, true)).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_400),
+    )
+    .unwrap();
+    let pass_report = std::fs::read_to_string(&passing.report_path).unwrap();
+    assert!(pass_report.contains("## Rule verdicts"));
+    assert!(pass_report.contains("R-A11Y-LABEL"));
+    assert!(pass_report.contains("not found in this run; log search is not proof of absence"));
+    assert!(pass_report.contains(
+        "**R-A11Y-CONTRAST — Body text contrast ratio is at least 4.5:1** (unverified, uncheckable; phase: before)"
+    ));
+
+    // 3. Reject epistemic violations: uncheckable marked passed, log-search missing disclaimer, ungrounded verdict, unknown evidence label.
+    let mut bad_uncheckable = build_envelope(&tree_pass, &log_pass, true, true);
+    bad_uncheckable["ruleResults"][2]["status"] = serde_json::json!("passed");
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&bad_uncheckable).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    let mut bad_log_claim = build_envelope(&tree_pass, &log_pass, true, true);
+    bad_log_claim["ruleResults"][1]["summary"] = serde_json::json!("Proven absent from app.");
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&bad_log_claim).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    let mut bad_ungrounded = build_envelope(&tree_pass, &log_pass, true, true);
+    bad_ungrounded["ruleResults"][0]["evidence"] = serde_json::json!([]);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&bad_ungrounded).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+
+    let mut bad_label = build_envelope(&tree_pass, &log_pass, true, true);
+    bad_label["ruleResults"][0]["evidence"] = serde_json::json!(["Nonexistent artifact"]);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&bad_label).unwrap(),
+        UNIX_EPOCH
+    )
+    .is_err());
+}

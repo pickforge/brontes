@@ -1,0 +1,2 @@
+10-28 16:00:00.100  4201  4201 I PatientIntake: Opened synthetic intake form
+10-28 16:00:01.250  4201  4201 I PatientIntake: Saved intake record SYNTH-MRN-9001 for PAT-SYNTH-0042

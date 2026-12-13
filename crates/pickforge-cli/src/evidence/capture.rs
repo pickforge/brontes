@@ -255,6 +255,37 @@ pub(super) fn render_capture(out: &mut String, capture: &Capture) {
     out.push_str(&format!("- **Observed:** {}\n", observed.join(", ")));
 }
 
+pub(super) fn observed_summary(capture: &Capture) -> String {
+    let pairs: Vec<String> = [
+        ("displayMode", &capture.observed.display_mode),
+        ("foldState", &capture.observed.fold_state),
+        ("posture", &capture.observed.posture),
+        ("rotation", &capture.observed.rotation),
+        ("density", &capture.observed.density),
+        ("fontScale", &capture.observed.font_scale),
+        ("darkMode", &capture.observed.dark_mode),
+        ("locale", &capture.observed.locale),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| {
+        let value = value.as_ref()?;
+        if value.as_str() == Some(UNKNOWN) {
+            return None;
+        }
+        let text = match value {
+            serde_json::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        Some(format!("{key}={text}"))
+    })
+    .collect();
+    if pairs.is_empty() {
+        UNKNOWN.into()
+    } else {
+        pairs.join(", ")
+    }
+}
+
 fn has_known_value(state: &DeviceState) -> bool {
     [
         &state.display_mode,

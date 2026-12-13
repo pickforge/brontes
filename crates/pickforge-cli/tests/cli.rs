@@ -355,11 +355,15 @@ fn init_never_executes_dart_and_keeps_the_project_clean() {
     let value: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
     assert_eq!(value["plan"]["pack"]["name"], "pickforge-flutter");
     assert_eq!(value["plan"]["harnesses"], serde_json::json!(["codex"]));
-    assert_eq!(value["plan"]["actions"].as_array().unwrap().len(), 3);
+    assert_eq!(value["plan"]["actions"].as_array().unwrap().len(), 4);
     assert!(temp.path().join("home/.codex/config.toml").is_file());
     assert!(temp
         .path()
         .join("home/.agents/skills/pickforge-flutter/SKILL.md")
+        .is_file());
+    assert!(temp
+        .path()
+        .join("home/.agents/skills/pickforge-rules/SKILL.md")
         .is_file());
     assert!(!temp.path().join("home/.claude.json").exists());
     assert!(!temp.path().join("home/.claude/skills").exists());
@@ -625,10 +629,14 @@ fn native_android_pack_detects_requires_android_cli_installs_skill_and_records_e
         .success();
     let init_json: serde_json::Value = serde_json::from_slice(&init.get_output().stdout).unwrap();
     assert_eq!(init_json["plan"]["pack"]["name"], "pickforge-android");
-    assert_eq!(init_json["plan"]["actions"].as_array().unwrap().len(), 2);
+    assert_eq!(init_json["plan"]["actions"].as_array().unwrap().len(), 3);
     assert!(temp
         .path()
         .join("home/.agents/skills/pickforge-android/SKILL.md")
+        .is_file());
+    assert!(temp
+        .path()
+        .join("home/.agents/skills/pickforge-rules/SKILL.md")
         .is_file());
     assert!(!temp.path().join("home/.codex/config.toml").exists());
 

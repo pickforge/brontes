@@ -287,21 +287,26 @@ fn flutter_pack_plans_owned_harness_configs_and_deduplicated_workflows_in_order(
     let plan = plan_init(&request, &env).unwrap();
     assert_eq!(plan.report.pack.name, "pickforge-flutter");
     assert_eq!(plan.report.pack.version, 2);
-    assert_eq!(plan.report.actions.len(), 6);
+    assert_eq!(plan.report.actions.len(), 8);
     assert!(plan.report.actions[0].target.ends_with(".claude.json"));
     assert!(plan.report.actions[1].target.ends_with("config.toml"));
     assert!(plan.report.actions[2].target.ends_with("mcp.json"));
     assert!(Path::new(&plan.report.actions[3].target)
         .ends_with(Path::new(".claude/skills/pickforge-flutter/SKILL.md")));
     assert!(Path::new(&plan.report.actions[4].target)
+        .ends_with(Path::new(".claude/skills/pickforge-rules/SKILL.md")));
+    assert!(Path::new(&plan.report.actions[5].target)
         .ends_with(Path::new(".agents/skills/pickforge-flutter/SKILL.md")));
-    assert!(plan.report.actions[5].target.ends_with("project.json"));
+    assert!(Path::new(&plan.report.actions[6].target)
+        .ends_with(Path::new(".agents/skills/pickforge-rules/SKILL.md")));
+    assert!(plan.report.actions[7].target.ends_with("project.json"));
     assert!(plan.report.actions[2].warning.is_some());
     assert!(!temp.path().join("home").exists());
     assert_eq!(std::fs::read(project.join("pubspec.yaml")).unwrap(), before);
 
     assert!(apply_init(&plan, "flutter").changed);
     let asset = include_bytes!("../assets/skills/pickforge-flutter/SKILL.md");
+    let rules_asset = include_bytes!("../assets/skills/pickforge-rules/SKILL.md");
     assert_eq!(
         std::fs::read(
             temp.path()
@@ -317,6 +322,22 @@ fn flutter_pack_plans_owned_harness_configs_and_deduplicated_workflows_in_order(
         )
         .unwrap(),
         asset
+    );
+    assert_eq!(
+        std::fs::read(
+            temp.path()
+                .join("home/.claude/skills/pickforge-rules/SKILL.md")
+        )
+        .unwrap(),
+        rules_asset
+    );
+    assert_eq!(
+        std::fs::read(
+            temp.path()
+                .join("home/.agents/skills/pickforge-rules/SKILL.md")
+        )
+        .unwrap(),
+        rules_asset
     );
     let claude: serde_json::Value =
         serde_json::from_slice(&std::fs::read(temp.path().join("home/.claude.json")).unwrap())
@@ -497,12 +518,13 @@ fn physically_shared_workflow_roots_are_planned_and_written_once() {
         .iter()
         .filter(|action| action.summary.contains("workflow"))
         .count();
-    assert_eq!(workflow_actions, 1);
+    assert_eq!(workflow_actions, 2);
     assert_eq!(
         apply_init(&plan, "shared-root").outcome,
         ApplyState::Success
     );
     assert!(claude_skills.join("pickforge-flutter/SKILL.md").is_file());
+    assert!(claude_skills.join("pickforge-rules/SKILL.md").is_file());
 }
 
 #[cfg(unix)]

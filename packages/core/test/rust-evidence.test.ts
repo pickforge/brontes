@@ -195,3 +195,68 @@ it("shows a deleted screenshot as missing in the run object and the report (#390
   const listed = (await listArtifactRuns(await openRunCatalog(project, env))).find(item => item.runId === run!.runId);
   expect(listed?.artifacts).toBe(4);
 });
+
+it("reads and renders schema v4 ruleResults with missing-artifact checks and log-search qualifiers (#353)", async () => {
+  const { rustDir } = await mixedRuns(project);
+  const dir = copyRustFixture(path.dirname(rustDir), "v4");
+  const doc = JSON.parse(fs.readFileSync(path.join(dir, "evidence.json"), "utf8"));
+  const treePath = doc.before.artifacts[0].path as string;
+  const logPath = doc.before.artifacts[1].path as string;
+  doc.ruleResults = [
+    {
+      id: "R-A11Y-LABEL",
+      title: "Every tappable control has a label",
+      source: "examples/local-rules-verdicts/rules.md",
+      version: "1.0",
+      method: "tree-check",
+      status: "failed",
+      scope: "PatientIntakeActivity intake form",
+      deviceState: "density=420, fontScale=1.0",
+      evidence: [
+        { label: "UI tree", path: treePath, status: "captured" },
+        { label: "Deleted log", path: "artifacts/gone.txt", status: "captured" },
+      ],
+      summary: `btn_quick_note lacks label (${plantedSecret})`,
+      findingNote: "Missing content-desc on btn_quick_note",
+    },
+    {
+      id: "R-PRIV-LOGCAT-CANARY",
+      title: "Synthetic patient identifiers never reach logcat",
+      source: "examples/local-rules-verdicts/rules.md",
+      version: "1.0",
+      method: "log-search",
+      status: "passed",
+      scope: "PatientIntakeActivity save flow",
+      deviceState: "density=420",
+      evidence: [
+        { label: "Logcat", path: logPath, status: "captured" },
+      ],
+      summary: "Synthetic canary SYNTH-MRN-9001 was not found in this run.",
+    },
+    {
+      id: "R-A11Y-CONTRAST",
+      title: "Body text contrast ratio is at least 4.5:1",
+      source: "examples/local-rules-verdicts/rules.md",
+      version: "1.0",
+      method: "uncheckable",
+      status: "unverified",
+      scope: "PatientIntakeActivity intake form",
+      deviceState: "density=420",
+      evidence: [],
+      summary: "Cannot measure contrast ratio from UI tree alone.",
+    },
+  ];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(doc));
+  const run = await readRustEvidenceRun(dir);
+  expect(run?.state).toBe("valid");
+  expect(run!.ruleResults).toHaveLength(3);
+  expect(run!.ruleResults[0]!.evidence[0]!.status).toBe("captured");
+  expect(run!.ruleResults[0]!.evidence[1]!.status).toBe("missing");
+  expect(JSON.stringify(run)).not.toContain(plantedSecret);
+  const report = renderRustEvidenceReport(run!).join("\n");
+  expect(report).toContain("Rules:");
+  expect(report).toContain("- R-A11Y-LABEL (Every tappable control has a label): failed [tree-check]");
+  expect(report).toContain("Deleted log (missing)");
+  expect(report).toContain("passed (not found in this run; log search is not proof of absence) [log-search]");
+  expect(report).toContain("- R-A11Y-CONTRAST (Body text contrast ratio is at least 4.5:1): unverified [uncheckable]");
+});

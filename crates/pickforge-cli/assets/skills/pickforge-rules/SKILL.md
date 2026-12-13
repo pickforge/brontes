@@ -1,0 +1,133 @@
+---
+name: pickforge-rules
+description: >-
+  Read plain-Markdown product or compliance rules, map each rule to a Pickforge
+  UI-tree check, log search, screenshot review, or unverified verdict, and
+  record rule results tied to runtime evidence.
+---
+
+<!-- pickforge-managed: pickforge-rules -->
+
+# Pickforge local rules to verdicts workflow
+
+Use this workflow when verifying a running app against rules written in a local
+Markdown file (or returned as plain Markdown by a knowledge-context MCP server).
+Rules stay plain Markdown — never invent a policy language or schema wrapper
+for the rules file itself.
+
+## 1. Read the Markdown rules and capture provenance
+
+Before running the app, record for every rule in scope:
+- Rule `id` and `title` directly from the Markdown file.
+- `source`: the project-relative path (for example `rules.md`) or source URI.
+- `version`: the rule document version, revision, or commit identifier.
+- `scope`: the exact screen, flow, or user journey being tested.
+- Synthetic test data only: never use real patient, customer, or production
+  records. Use synthetic identifiers and log canaries (for example
+  `PAT-SYNTH-0042` or `SYNTH-MRN-9001`).
+
+## 2. Map every rule to one explicit check method
+
+Classify each rule into exactly one method:
+
+| Method | Use when | Required evidence | Verdict discipline |
+| --- | --- | --- | --- |
+| `tree-check` | Inspecting UI semantics, labels, roles, or touch-target bounds (`pickforge-lab android ui-tree` + `analyzeUiTreeAccessibility`, or DevTools accessibility tree). | Captured UI tree (`android-ui-tree` / `devtools-accessibility`) and observed `density` for `dp` calculations. | `passed` or `failed` with exact node findings; `unverified` if the tree or density is unavailable. |
+| `log-search` | Checking runtime logs (`pickforge-lab android logcat` or `devtools-console`) for forbidden synthetic canaries or leaks. | Captured log artifact (`android-logcat` / `devtools-console`). | `failed` if any canary matches; `passed` ONLY with `"not found in this run"` in the summary (never claim proof of absence). |
+| `screenshot-review` | Visual layout, overlap, clipping, or rendered state inspected from a real screenshot (`pickforge-lab android screenshot` / `desktop screenshot`). | Captured screenshot artifact reviewed by the agent. | `passed` or `failed` citing what was visually observed. |
+| `uncheckable` | Pickforge cannot verify the rule from available runtime artifacts (for example color contrast ratio without pixel sampling, encryption at rest, or server-side retention). | Optional supporting context; never fabricate artifacts. | ALWAYS `unverified` — NEVER mark an uncheckable rule `passed`. |
+
+## 3. Standard Android rule checks
+
+For the three core local rules on Android:
+1. **Every tappable control has a label** (`tree-check`): capture
+   `pickforge-lab android ui-tree` and run `analyzeUiTreeAccessibility`
+   (`heuristic:android-unlabeled-clickable`). Any clickable node without `text`,
+   `content-desc`, or `hint` fails the rule.
+2. **Tap targets are at least 48dp** (`tree-check`): record observed `density`
+   from `wm density` and run `analyzeUiTreeAccessibility`
+   (`heuristic:android-small-touch-target`, using `dp = px * 160 / density`). Any
+   clickable node narrower or shorter than `48dp` fails the rule. If density is
+   unavailable, mark the rule `unverified`.
+3. **Synthetic patient identifiers never reach logcat** (`log-search`): drive the
+   flow with synthetic canary identifiers, capture `pickforge-lab android logcat`,
+   and search for the exact canary tokens. If found, mark `failed`; if none
+   match, mark `passed` and state `"not found in this run"` (never claim proof of
+   absence across untested code paths).
+
+## 4. Fix and re-verify
+
+When a seeded or discovered failure is fixed:
+1. Make the smallest source-only fix, rebuild/reinstall the app, and rerun the
+   exact same scenario in the same device state.
+2. Capture fresh artifacts and record a new evidence run so both the failing run
+   and the passing rerun keep full provenance and artifact links.
+
+## 5. Record rule verdicts with `pickforge evidence record`
+
+Pass `ruleResults` inside the schema v4 evidence envelope:
+
+```sh
+pickforge evidence record --project-dir "$PWD" --input - <<'JSON'
+{
+  "schemaVersion": 4,
+  "scenario": "Patient intake rules check",
+  "outcome": "failed",
+  "before": {
+    "summary": "Captured patient intake screen and logcat with synthetic canary SYNTH-MRN-9001.",
+    "capture": {
+      "capturedAt": "2026-10-28T16:00:00Z",
+      "appBuild": "0.1.0-debug",
+      "observed": { "density": 420, "fontScale": 1.0, "darkMode": false, "locale": "en-US" }
+    },
+    "observations": [],
+    "artifacts": [
+      { "kind": "tree", "origin": "android-ui-tree", "label": "Intake UI tree", "source": "/abs/ui-tree.xml", "capturedAt": "2026-10-28T16:00:00Z" },
+      { "kind": "log", "origin": "android-logcat", "label": "Intake logcat", "source": "/abs/logcat.txt", "capturedAt": "2026-10-28T16:00:01Z" }
+    ]
+  },
+  "after": { "summary": "Completed intake rules pass.", "observations": [], "artifacts": [] },
+  "sourceChanges": [],
+  "checks": [],
+  "ruleResults": [
+    {
+      "id": "R-A11Y-LABEL",
+      "title": "Every tappable control has a label",
+      "source": "rules.md",
+      "version": "1.0",
+      "method": "tree-check",
+      "status": "failed",
+      "scope": "PatientIntakeActivity intake form",
+      "phase": "before",
+      "evidence": ["Intake UI tree"],
+      "summary": "Unlabeled clickable ImageButton btn_quick_note has empty text, content-desc, and hint."
+    },
+    {
+      "id": "R-PRIV-LOGCAT-CANARY",
+      "title": "Synthetic patient identifiers never reach logcat",
+      "source": "rules.md",
+      "version": "1.0",
+      "method": "log-search",
+      "status": "passed",
+      "scope": "PatientIntakeActivity submit flow",
+      "phase": "before",
+      "evidence": ["Intake logcat"],
+      "summary": "Synthetic canary SYNTH-MRN-9001 was not found in this run."
+    },
+    {
+      "id": "R-A11Y-CONTRAST",
+      "title": "Text contrast ratio is at least 4.5:1",
+      "source": "rules.md",
+      "version": "1.0",
+      "method": "uncheckable",
+      "status": "unverified",
+      "scope": "PatientIntakeActivity intake form",
+      "phase": "before",
+      "evidence": [],
+      "summary": "Pickforge UI tree cannot measure rendered foreground/background color contrast; verify with Android Accessibility Scanner or ATF."
+    }
+  ],
+  "limitations": []
+}
+JSON
+```

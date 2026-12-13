@@ -38,6 +38,25 @@ export interface RustEvidenceArtifact {
   bytes?: number;
   reason?: string;
 }
+export interface RustEvidenceRuleLink {
+  label: string;
+  path?: string;
+  status: "captured" | "unavailable" | "missing";
+}
+export interface RustEvidenceRuleResult {
+  id: string;
+  title: string;
+  source: string;
+  version: string;
+  method: "tree-check" | "log-search" | "screenshot-review" | "uncheckable";
+  status: "passed" | "failed" | "unverified";
+  scope: string;
+  phase?: string;
+  deviceState: string;
+  evidence: RustEvidenceRuleLink[];
+  summary: string;
+  findingNote?: string;
+}
 export interface RustEvidenceRun {
   source: "rust";
   state: "valid" | "corrupt";
@@ -54,6 +73,7 @@ export interface RustEvidenceRun {
   missingScreenshots: string[];
   captures: RustEvidenceCapture[];
   artifacts: RustEvidenceArtifact[];
+  ruleResults: RustEvidenceRuleResult[];
   dir: string;
   reportPath: string;
 }
@@ -212,6 +232,42 @@ async function textArtifacts(dir: DirHandle, doc: JsonObject): Promise<RustEvide
   return artifacts;
 }
 
+async function ruleLink(dir: DirHandle, raw: unknown): Promise<RustEvidenceRuleLink> {
+  const link = object(raw);
+  const label = text(link.label);
+  if (link.status === "unavailable") return { label, status: "unavailable" };
+  if (typeof link.path !== "string") return { label, status: "missing" };
+  const found = link.status === "captured" && await artifactExists(dir, link.path);
+  return { label, path: text(link.path), status: found ? "captured" : "missing" };
+}
+
+async function ruleResults(dir: DirHandle, doc: JsonObject): Promise<RustEvidenceRuleResult[]> {
+  const results: RustEvidenceRuleResult[] = [];
+  for (const raw of array(doc.ruleResults)) {
+    const item = object(raw);
+    const method = item.method;
+    const status = item.status;
+    if (
+      typeof method !== "string" ||
+      !["tree-check", "log-search", "screenshot-review", "uncheckable"].includes(method) ||
+      typeof status !== "string" ||
+      !["passed", "failed", "unverified"].includes(status)
+    ) continue;
+    const links: RustEvidenceRuleLink[] = [];
+    for (const ev of array(item.evidence)) links.push(await ruleLink(dir, ev));
+    results.push({
+      id: text(item.id), title: text(item.title), source: text(item.source),
+      version: text(item.version), method: method as RustEvidenceRuleResult["method"],
+      status: status as RustEvidenceRuleResult["status"], scope: text(item.scope),
+      ...(typeof item.phase === "string" && item.phase !== "" ? { phase: text(item.phase) } : {}),
+      deviceState: typeof item.deviceState === "string" && item.deviceState !== "" ? text(item.deviceState) : "unknown",
+      evidence: links, summary: text(item.summary),
+      ...(typeof item.findingNote === "string" && item.findingNote !== "" ? { findingNote: text(item.findingNote) } : {}),
+    });
+  }
+  return results;
+}
+
 function validIdentity(doc: JsonObject, runId: string): boolean {
   if (typeof doc.schemaVersion !== "number" || ![1, 2, 3, 4].includes(doc.schemaVersion)) return false;
   if (doc.runId !== runId) return false;
@@ -232,7 +288,7 @@ async function readEvidenceIn(dir: DirHandle): Promise<RustEvidenceRun | undefin
   const result: RustEvidenceRun = {
     source: "rust", state: "corrupt", runId: text(runId), projectId: "", createdAt: "",
     scenario: "", outcome: "corrupt", stepCount: 0, checks: [], limitations: [],
-    screenshots: [], missingScreenshots: [], captures: [], artifacts: [], dir: text(dir.dir),
+    screenshots: [], missingScreenshots: [], captures: [], artifacts: [], ruleResults: [], dir: text(dir.dir),
     reportPath: report?.isFile() === true && !report.isSymbolicLink() ? text(path.join(dir.dir, "report.md")) : "",
   };
   try {
@@ -250,6 +306,7 @@ async function readEvidenceIn(dir: DirHandle): Promise<RustEvidenceRun | undefin
       ...(await readScreenshots(dir, doc)),
       captures: captures(doc),
       artifacts: await textArtifacts(dir, doc),
+      ruleResults: await ruleResults(dir, doc),
     };
   } catch {
     return result;
@@ -338,6 +395,21 @@ export function renderRustEvidenceReport(run: RustEvidenceRun): string[] {
     ...run.missingScreenshots.map(name => `- missing ${name}`.trimEnd()),
     ...(run.captures.length === 0 ? [] : ["Captures:", ...run.captures.flatMap(captureLines)]),
     ...(run.artifacts.length === 0 ? [] : ["Artifacts:", ...run.artifacts.map(artifactLine)]),
+    ...(run.ruleResults.length === 0 ? [] : ["Rules:", ...run.ruleResults.flatMap(ruleLines)]),
+  ];
+}
+
+function ruleLines(rule: RustEvidenceRuleResult): string[] {
+  const verdict = rule.method === "log-search" && rule.status === "passed"
+    ? `${rule.status} (not found in this run; log search is not proof of absence)`
+    : rule.status;
+  const links = rule.evidence.map(ev => ev.status === "captured" && ev.path !== undefined ? `${ev.label} (${ev.path})` : `${ev.label} (${ev.status})`).join(", ");
+  return [
+    `- ${rule.id} (${rule.title}): ${verdict} [${rule.method}]`,
+    `  rule: ${rule.source} v${rule.version}; scope: ${rule.scope}; device state: ${rule.deviceState}`,
+    `  evidence: ${links === "" ? "none" : links}`,
+    `  summary: ${rule.summary}`,
+    ...(rule.findingNote === undefined ? [] : [`  finding: ${rule.findingNote}`]),
   ];
 }
 
