@@ -23,6 +23,7 @@ import {
   type HumanLease,
   type SessionRecord,
 } from "@pickforge/lab-core";
+import { interruptDesktopRecording } from "./recording.js";
 import { releaseStuckInput } from "./stuck-input.js";
 import { screenshot } from "./screenshot.js";
 import {
@@ -416,6 +417,8 @@ export async function startHumanTakeover(
     const { record, desktop } = await requireRunningDesktopSession(id, registryEnv);
     const lease = await acquireTakeoverLease(id, record, registryEnv, opts);
     opts.onLeaseAcquired?.({ sessionId: id, leaseId: lease.leaseId, heartbeatMs: lease.heartbeatMs });
+    // Recording stops before the person gets input, and needs an explicit restart (#365).
+    await interruptDesktopRecording(id, registryEnv, "takeover").catch(() => false);
 
     if (opts.transport === "viewer") {
       return startViewerInput(viewerHandle(id, desktop.display, record.projectDir, lease), opts, registryEnv);

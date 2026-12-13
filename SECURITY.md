@@ -72,7 +72,9 @@ are redacted or omitted before persistence.
 requested desktop, Android, or DevTools screenshot stores the screen exactly as
 displayed and may therefore contain passwords, tokens, personal data, or other
 secrets. Pickforge never takes an implicit screenshot for typing/fill actions.
-Do not explicitly capture a sensitive screen. Files are ordinary local files,
+Do not explicitly capture a sensitive screen. Desktop video
+(`desktop record start`, MCP `desktop_record_start`) cannot be redacted either,
+so never record a screen that shows secrets. Files are ordinary local files,
 not encrypted storage; anyone who can read the project directory can read its
 evidence.
 

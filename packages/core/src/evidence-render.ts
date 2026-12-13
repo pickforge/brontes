@@ -249,6 +249,8 @@ export function renderRunReport(
         `- Artifacts: ${record.artifacts.map(safeText).join(", ")}`,
       );
     }
+    const video = actionVideo(record);
+    if (video !== undefined) lines.push(`- Video: ${safeText(video.path)} (${video.ending})`);
     lines.push(...formatTextArtifactLines(record.textArtifacts));
     if (record.error !== undefined) {
       lines.push(`- Error: ${safeText(record.error)}`);
@@ -293,6 +295,27 @@ function escapeHtml(value: unknown): string {
  * metadata, not steps, so they are partitioned out before step numbering.
  */
 type TimelineRecord = Exclude<EvidenceRecord, EvidenceOutcomeRecord>;
+
+function videoEnding(video: NonNullable<EvidenceAction["video"]>): string {
+  switch (video.endedBy) {
+    case "duration-cap": return `the duration cap (${Number(video.maxSeconds)} s) ended it`;
+    case "size-cap": return `the size cap (${Math.round(Number(video.maxBytes) / (1024 * 1024))} MiB) ended it`;
+    case "takeover": return "stopped before human control";
+    case "session-ended": return "the session ended";
+    case "exited": return "ffmpeg exited early";
+    default: return "stopped on request";
+  }
+}
+
+/** A recorded video, only when its path is a safe run video the action lists (#365). */
+function actionVideo(record: TimelineRecord): { path: string; ending: string } | undefined {
+  const video = isTruncationRecord(record) ? undefined : record.video;
+  if (typeof video !== "object" || video === null) return undefined;
+  const safe = typeof video.path === "string" && /^videos\/[A-Za-z0-9._-]+\.mp4$/.test(video.path) && !video.path.includes("..");
+  return safe && (record as EvidenceAction).artifacts?.includes(video.path) === true
+    ? { path: video.path, ending: videoEnding(video) }
+    : undefined;
+}
 
 function timelineRecords(records: readonly EvidenceRecord[]): TimelineRecord[] {
   const timeline = records.filter(
@@ -978,11 +1001,14 @@ function renderStep(
   if (textSummaries.length > 0) {
     metadata.push(renderMetadata("Text artifacts", textSummaries.join("; ")));
   }
+  const video = actionVideo(record);
+  if (video !== undefined) metadata.push(renderMetadata("Video", video.ending));
   const mine = captures.filter((capture) => capture.step === step);
   const shots =
     mine.length === 0
       ? ""
       : `<p class="shots">${mine.map((capture) => `<a href="#${capture.id}">${escapeHtml(capture.path)}</a>`).join("")}</p>`;
+  const videoLink = video === undefined ? "" : `<p class="shots"><a href="${escapeHtml(video.path)}">${escapeHtml(video.path)}</a></p>`;
   const scenarios = [...new Set(mine.flatMap((capture) => capture.scenarios))].sort(
     (left, right) => left - right,
   );
@@ -996,7 +1022,7 @@ function renderStep(
   ]);
   return `<article class="step status-${escapeHtml(record.status)}"${filterAttributes(actionLens(record, fallback), scenarios)} data-search="${search}">
 <header><span class="step-number">Step ${step}</span><h2>${escapeHtml(actionTitle(record))}</h2></header>
-<dl>${metadata.join("")}</dl>${shots}
+<dl>${metadata.join("")}</dl>${shots}${videoLink}
 </article>`;
 }
 

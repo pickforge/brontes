@@ -171,6 +171,21 @@ export {
   type UnstoppedVncIdentity,
 } from "./session.js";
 
+export {
+  buildRecordingArgs,
+  DEFAULT_RECORDING_MIB,
+  DEFAULT_RECORDING_SECONDS,
+  interruptDesktopRecording,
+  MAX_RECORDING_MIB,
+  MAX_RECORDING_SECONDS,
+  startDesktopRecording,
+  stopDesktopRecording,
+  type DesktopRecordingStarted,
+  type DesktopRecordingStopped,
+  type StartDesktopRecordingOptions,
+  type StopDesktopRecordingOptions,
+} from "./recording.js";
+
 export { findOnPath } from "./util.js";
 export { DesktopTextPreparationError } from "./x11-wire.js";
 

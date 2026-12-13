@@ -132,6 +132,11 @@ function invalidSessionIdError(id: string): Error {
   );
 }
 
+/** Throws unless `id` is a well-formed session id, before it reaches any path. */
+export function assertValidSessionId(id: string): void {
+  if (!isValidSessionId(id)) throw invalidSessionIdError(id);
+}
+
 // 8 random bytes, so a new session practically never draws an id freed by
 // prune and a stalled caller cannot act on a new session by its old id (#413).
 function newSessionId(type: SessionType): string {
