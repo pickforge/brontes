@@ -99,7 +99,9 @@ async function prepareWire(
   }
   wire.boundGrab(preparationDeadline);
   wire.send(request(36));
-  const grabbed = await readKeymap(wire, opcode, min, max, freePlan.keymap);
+  const grabbed = await readKeymap(wire, opcode, min, max, freePlan.keymap, () => {
+    priorFree.current = undefined;
+  });
   const bindings = grabbed === freePlan.keymap ? freePlan.bindings : planBindings(grabbed.keyboard, desired, family, points, () => wire.check());
   if (bindings.length > 0) priorFree.current = undefined;
   for (const binding of bindings) changeBinding(wire, binding);

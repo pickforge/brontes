@@ -136,7 +136,14 @@ function sameReply(a: Buffer, b: Buffer): boolean {
  * so a plan made from `previous` also holds for this read. Pipelines all three
  * independent keymap reads into one round trip and skips parsing on match.
  */
-export async function readKeymap(wire: X11Wire, opcode: number, min: number, max: number, previous?: KeymapRead): Promise<KeymapRead> {
+export async function readKeymap(
+  wire: X11Wire,
+  opcode: number,
+  min: number,
+  max: number,
+  previous?: KeymapRead,
+  onMismatch?: () => void,
+): Promise<KeymapRead> {
   const core = request(101, 8);
   core[4] = min;
   core[5] = max - min + 1;
@@ -147,6 +154,7 @@ export async function readKeymap(wire: X11Wire, opcode: number, min: number, max
   const replies: KeymapRead["replies"] = [modifierReply!, coreReply!, xkbReply!];
   if (previous && previous.keyboard.min === min && previous.keyboard.max === max
     && replies.every((reply, i) => sameReply(reply, previous.replies[i]))) return previous;
+  if (previous) onMismatch?.();
   const { modifiers, modifierMask } = parseModifiers(replies[0]);
   if ([...modifiers.keys()].some((code) => code < min || code > max)) throw typingFailure();
   const rows = parseCoreMap(replies[1], max - min + 1);

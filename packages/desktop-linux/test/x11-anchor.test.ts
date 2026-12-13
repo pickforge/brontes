@@ -228,6 +228,38 @@ it("reuses the unmutated free plan across an expired-grab retry without reparsin
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it("discards a stale free plan immediately when the grabbed reread differs and expires during replanning", async () => {
+  const phases: string[] = [];
+  let changed = false;
+  let expiredOnce = false;
+  vi.mocked(usableCodepoints).mockImplementation((...args) => {
+    phases.push(server.grab ? "grabbed" : "free");
+    if (server.grab && !expiredOnce) {
+      expiredOnce = true;
+      now += 300;
+    }
+    return keymap.usableCodepoints(...args);
+  });
+  server.fault = (opcode, reply) => {
+    if (opcode === 135 && reply.length > 32 && !server.grab && !changed) {
+      changed = true;
+      server.rows.set(255, [0x1234]);
+    }
+    return reply;
+  };
+  const pending = prepare();
+  while (!expiredOnce) await new Promise<void>((resolve) => setImmediate(resolve));
+  now += 100;
+  await vi.advanceTimersByTimeAsync(100);
+  const anchor = await pending;
+  expect(server.connections).toBe(2);
+  expect(phases).toEqual(["free", "grabbed", "free", "grabbed"]);
+  expect(server.changes).toEqual([254, 253]);
+  expect(server.rows.get(255)).toEqual([0x1234]);
+  anchor.close();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it.each([
   ["single reply", 98, false],
   ["middle batch reply", 101, false],
