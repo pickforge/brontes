@@ -239,8 +239,9 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
       uniqueId: "local:0",
       deviceSize: 3,
       extraDevices: [
-        '    DisplayDeviceInfo{"ScreenRecord": uniqueId="virtual:1", 640 x 480, type VIRTUAL, state ON}',
+        '    DisplayDeviceInfo{"ScreenRecord": uniqueId="virtual:com.example,10342,Recorder,0", 640 x 480, type VIRTUAL, state ON}',
         "      mAdapter=VirtualDisplayAdapter",
+        "      mUniqueId=virtual:com.example,10342,Recorder,0",
         '    DisplayDeviceInfo{"Overlay": uniqueId="overlay:1", 320 x 240, type OVERLAY, state ON}',
         "      mAdapter=OverlayDisplayAdapter",
       ].join("\n"),
@@ -388,6 +389,37 @@ describe("parseVerifiedAndroidDisplayMapping (#230)", () => {
       }),
       "Physical size: 1080x2400",
       logicalDisplaysDump(),
+    ],
+    [
+      "empty trusted mRotation= beside valid frame rotation",
+      [
+        "WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)",
+        "  Display: mDisplayId=0 (organized)",
+        "    cur=1080x2400",
+        "  DisplayFrames w=1080 h=2400 r=0",
+        "  DisplayRotation",
+        "    mRotation=",
+      ].join("\n"),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump({ overrideReal: "1080 x 2400", rotation: 0 }),
+    ],
+    [
+      "empty trusted SurfaceOrientation: alongside valid rotation",
+      displayDump({ extra: "  DisplayRotation\n    SurfaceOrientation: " }),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump(),
+    ],
+    [
+      "empty trusted cur= alongside valid DisplayInfo size",
+      displayDump({ extra: "    cur=" }),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump(),
+    ],
+    [
+      "empty trusted mDisplayId= or mIsEnabled= in logical display",
+      displayDump(),
+      "Physical size: 1080x2400",
+      logicalDisplaysDump().replace("mIsEnabled=true", "mIsEnabled="),
     ],
     [
       "conflicting duplicate Physical size lines in wm size",

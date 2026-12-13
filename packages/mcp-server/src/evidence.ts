@@ -456,15 +456,15 @@ async function handleCappedSuccess<T extends ToolReport, S>(
     await removeWrittenTextArtifacts(options.tool, run, attempt.record.textArtifacts);
     next = downgradeEvidenceArtifactInResult(next, "Evidence run cap reached");
   }
-  if (hasCaptures) {
-    await removeWrittenCaptures(options.tool, run, attempt.record.captures);
-  }
   if (options.onRecordingFailure !== undefined) {
     const failed = options.onRecordingFailure(next, "capped");
     // Capped means the caller record was dropped. The ordinary bounded
     // metadata path can retain the input's partial effect, without artifacts.
     await recordFailure(attempt, new Error(failed.errors?.join("; ")), false);
     return failed;
+  }
+  if (hasCaptures) {
+    await removeWrittenCaptures(options.tool, run, attempt.record.captures);
   }
   if (hasText || hasCaptures) {
     const { artifacts: _a, captures: _c, ...base } = action;

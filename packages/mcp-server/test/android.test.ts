@@ -1269,7 +1269,7 @@ process.exit(0);
       expect(html).not.toContain("Touch: tap at 15, 25");
 
       // 6. Crossing the 100 MiB run cap with paired captures removes dropped PNGs and keeps tap metadata
-      // on both success and failure.
+      // on both success (existing run) and failure (fresh run so the before capture executes and is removed).
       const { EVIDENCE_MAX_BYTES } = await import("@pickforge/lab-core");
       const filler = path.join(runDir, "logs", "cap-filler.bin");
       fs.mkdirSync(path.dirname(filler), { recursive: true });
@@ -1287,18 +1287,9 @@ process.exit(0);
         }),
       );
       expect(cappedOk.ok).toBe(true);
-
-      fs.writeFileSync(modeFile, "tap-fail");
-      const cappedErr = await tapLab.client.callTool({
-        name: "android_tap",
-        arguments: { session: tapSessionId, x: 62, y: 72 },
-      });
-      expect((cappedErr as { isError?: boolean }).isError).toBe(true);
-      expect(parseToolJson(cappedErr).errors.join("\n")).toContain("tap rejected");
-
       expect(new Set(fs.readdirSync(screenshotsDir))).toEqual(shotsBeforeCap);
       const allAfterCap = (await readActions(runDir)).filter((r): r is EvidenceAction => "tool" in r);
-      expect(allAfterCap).toHaveLength(7);
+      expect(allAfterCap).toHaveLength(6);
       expect(allAfterCap[5]).toMatchObject({
         tool: "android_tap",
         status: "ok",
@@ -1306,14 +1297,46 @@ process.exit(0);
       });
       expect(allAfterCap[5]!.artifacts).toBeUndefined();
       expect(allAfterCap[5]!.captures).toBeUndefined();
-      expect(allAfterCap[6]).toMatchObject({
+
+      // Fresh session/run for capped failure so before capture runs, crosses cap, and gets cleaned up.
+      const failCapSessionId = writeAndroidSessionRecord(tapDirs.home, tapDirs.projectDir);
+      const { beginEvidenceRun } = await import("@pickforge/lab-core");
+      const failCapRun = (
+        await beginEvidenceRun(
+          tapDirs.projectDir,
+          failCapSessionId,
+          { slug: "computer-use" },
+          { PICKFORGE_HOME: tapDirs.home, PICKFORGE_STORAGE_MODE: "project-local" },
+        )
+      ).run;
+      const failFiller = path.join(failCapRun.dir, "logs", "cap-filler.bin");
+      fs.mkdirSync(path.dirname(failFiller), { recursive: true });
+      const failFd = fs.openSync(failFiller, "w");
+      fs.ftruncateSync(failFd, EVIDENCE_MAX_BYTES - 16);
+      fs.closeSync(failFd);
+
+      const screencapCountBefore = adbLogLines(tapAdbLog).filter((l) => l.includes("screencap -p")).length;
+      fs.writeFileSync(modeFile, "tap-fail");
+      const cappedErr = await tapLab.client.callTool({
+        name: "android_tap",
+        arguments: { session: failCapSessionId, x: 62, y: 72 },
+      });
+      expect((cappedErr as { isError?: boolean }).isError).toBe(true);
+      expect(parseToolJson(cappedErr).errors.join("\n")).toContain("tap rejected");
+      const screencapCountAfter = adbLogLines(tapAdbLog).filter((l) => l.includes("screencap -p")).length;
+      expect(screencapCountAfter).toBe(screencapCountBefore + 1);
+      const failShotsDir = path.join(failCapRun.dir, "screenshots");
+      expect(fs.existsSync(failShotsDir) ? fs.readdirSync(failShotsDir) : []).toEqual([]);
+      const failCapRecords = (await readActions(failCapRun.dir)).filter((r): r is EvidenceAction => "tool" in r);
+      expect(failCapRecords).toHaveLength(1);
+      expect(failCapRecords[0]).toMatchObject({
         tool: "android_tap",
         status: "error",
         inputState: "attempted",
         target: { x: 62, y: 72, coordinateSpace: "android-logical" },
       });
-      expect(allAfterCap[6]!.artifacts).toBeUndefined();
-      expect(allAfterCap[6]!.captures).toBeUndefined();
+      expect(failCapRecords[0]!.artifacts).toBeUndefined();
+      expect(failCapRecords[0]!.captures).toBeUndefined();
     } finally {
       await tapLab.close();
       removeLabDirs(tapDirs);

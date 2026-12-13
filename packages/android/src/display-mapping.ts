@@ -290,12 +290,12 @@ function parseLabeledDisplayInfo(text: string, label: string): ParsedDisplayInfo
 }
 
 function collectLineRotations(line: string, out: RotationDegrees[]): boolean {
-  for (const m of line.matchAll(/\bmCurrentRotation=([^\s,;]+)/gi)) {
+  for (const m of line.matchAll(/\bmCurrentRotation=([^\s,;]*)/gi)) {
     const deg = parseRotationToken(m[1]!);
     if (deg === undefined) return false;
     out.push(deg);
   }
-  for (const m of line.matchAll(/\bSurfaceOrientation:\s*([^\s,;]+)/gi)) {
+  for (const m of line.matchAll(/\bSurfaceOrientation:[ \t]*([^\s,;]*)/gi)) {
     const idx = /^([0-3])$/.exec(m[1]!);
     const deg = idx === null ? undefined : rotationFromIndex(Number(idx[1]));
     if (deg === undefined) return false;
@@ -341,7 +341,7 @@ function addDisplayInfoEvidence(
 }
 
 function parseRotationSectionLine(line: string, evidence: DisplayEvidence): void {
-  for (const m of line.matchAll(/\bmRotation=([^\s,;]+)/gi)) {
+  for (const m of line.matchAll(/\bmRotation=([^\s,;]*)/gi)) {
     const deg = parseRotationToken(m[1]!);
     if (deg === undefined) evidence.conflict = true;
     else evidence.rotations.push(deg);
@@ -359,7 +359,7 @@ function parseWindowHeaderLine(
   if (info !== undefined) {
     addDisplayInfoEvidence(evidence, info, displayId, true);
   }
-  for (const cur of line.matchAll(/\bcur=([^\s,;]+)/gi)) {
+  for (const cur of line.matchAll(/\bcur=([^\s,;]*)/gi)) {
     const extent = parseStrictExtentToken(cur[1]!);
     if (extent === undefined) evidence.conflict = true;
     else evidence.sizes.push(extent);
@@ -438,7 +438,7 @@ function extractUniqueSectionHeader(
 
 function parseLogicalEnabledState(text: string): { disabled: boolean; conflict: boolean } {
   let enabled: boolean | undefined;
-  for (const m of text.matchAll(/\bmIsEnabled=([^\s,;]+)/g)) {
+  for (const m of text.matchAll(/\bmIsEnabled=([^\s,;]*)/g)) {
     const raw = m[1]!;
     if (raw !== "true" && raw !== "false") return { disabled: false, conflict: true };
     const next = raw === "true";
@@ -452,7 +452,7 @@ function parseLogicalEnabledState(text: string): { disabled: boolean; conflict: 
 function parseLogicalDisplayBlock(block: { displayId: number; lines: string[] }): LogicalDisplayRecord {
   const text = block.lines.join("\n");
   let conflict = false;
-  for (const m of text.matchAll(/\bmDisplayId=([^\s,;]+)/g)) {
+  for (const m of text.matchAll(/\bmDisplayId=([^\s,;]*)/g)) {
     if (!/^\d+$/.test(m[1]!) || Number(m[1]) !== block.displayId) conflict = true;
   }
   const enabledState = parseLogicalEnabledState(text);
@@ -580,8 +580,13 @@ function parseDisplayDeviceBlock(headerLine: string, detailLines: string[]): Dis
     applyDisplayDeviceSegment(record, segment);
   }
   const detail = detailLines.join("\n");
-  for (const m of detail.matchAll(/\bmUniqueId=([^\s,;]+)/g)) {
-    const assigned = assignUnique(record.uniqueId, m[1]!);
+  for (const m of detail.matchAll(/^[ \t]*mUniqueId=([^\r\n]*)$/gm)) {
+    const raw = m[1]!.trim();
+    if (raw === "") {
+      record.conflict = true;
+      continue;
+    }
+    const assigned = assignUnique(record.uniqueId, raw);
     record.uniqueId = assigned.value;
     record.conflict ||= assigned.conflict;
   }
