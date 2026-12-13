@@ -228,9 +228,13 @@ it("reuses the unmutated free plan across an expired-grab retry without reparsin
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("rejects an out-of-order sequence number in a pipelined keymap reply batch", async () => {
+it.each([
+  ["single reply", 98, false],
+  ["middle batch reply", 101, false],
+  ["final batch reply", 135, true],
+])("rejects an out-of-order sequence number on a %s", async (_label, targetOpcode, xkbMapOnly) => {
   server.fault = (opcode, reply) => {
-    if (opcode === 101) {
+    if (opcode === targetOpcode && (!xkbMapOnly || reply.length > 32)) {
       const bad = Buffer.from(reply);
       bad.writeUInt16LE((bad.readUInt16LE(2) + 1) & 0xffff, 2);
       return bad;

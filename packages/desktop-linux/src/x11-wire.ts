@@ -172,9 +172,10 @@ export class X11Wire {
   }
 
   private deliver(packet: Buffer): void {
-    const pending = this.pending.shift();
+    const pending = this.pending[0];
     if (!pending) throw typingFailure();
     if (!this.setup && packet.readUInt16LE(2) !== pending.sequence) throw typingFailure();
+    this.pending.shift();
     this.setup = false;
     if (pending.sequence === this.ungrabSync && packet.length === 32) this.grabState = "synced";
     pending.resolve(packet);
