@@ -617,15 +617,44 @@ describe("pickforge-lab android (fake adb)", () => {
     const report = parseJson(strict);
     expect(report.ok).toBe(true);
     expect(report.strictLabels).toBe(true);
+    expect(report.sourceSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(report.counts).toEqual({
       smallTouchTarget: 0,
       unlabeledClickable: 3,
       unmeasuredBounds: 0,
     });
-    const truncatedFile = path.join(tmpDir, "truncated.xml");
-    fs.writeFileSync(truncatedFile, '<?xml version="1.0"?><hierarchy rotation="0"><node text="x"/>');
-    const truncated = await runCli(["android", "a11y-check", truncatedFile, "--json"], env);
-    expect(truncated.code).toBe(1);
-    expect(parseJson(truncated).errors.join("\n")).toMatch(/truncated/i);
-  }, cliSpawnTimeout(2));
+
+    const unclosedFile = path.join(tmpDir, "unclosed-node.xml");
+    fs.writeFileSync(
+      unclosedFile,
+      '<?xml version="1.0"?><hierarchy rotation="0"><node class="android.widget.Button" clickable="true" text="Save" bounds="[0,0][200,200]"></hierarchy>',
+    );
+    const unclosed = await runCli(["android", "a11y-check", unclosedFile, "--strict-labels", "--json"], env);
+    expect(unclosed.code).toBe(1);
+    expect(parseJson(unclosed).errors.join("\n")).toMatch(/malformed or truncated/i);
+
+    const commentFile = path.join(tmpDir, "commented-only.xml");
+    fs.writeFileSync(
+      commentFile,
+      '<?xml version="1.0"?><hierarchy rotation="0"><!-- <node class="android.widget.Button" clickable="true" text="Save" bounds="[0,0][200,200]" /> --></hierarchy>',
+    );
+    const commented = await runCli(["android", "a11y-check", commentFile, "--density", "320", "--strict-labels", "--json"], env);
+    expect(commented.code).toBe(0);
+    const commentedReport = parseJson(commented);
+    expect(commentedReport.clickableNodes).toBe(0);
+    expect((commentedReport.checks as Array<{ status: string }>).every((c) => c.status === "unknown")).toBe(true);
+
+    const badUtf8File = path.join(tmpDir, "bad-utf8.xml");
+    fs.writeFileSync(
+      badUtf8File,
+      Buffer.concat([
+        Buffer.from('<?xml version="1.0"?><hierarchy rotation="0"><node class="android.widget.Button" clickable="true" text="'),
+        Buffer.from([0xff, 0xfe]),
+        Buffer.from('" bounds="[0,0][200,200]" /></hierarchy>'),
+      ]),
+    );
+    const badUtf8 = await runCli(["android", "a11y-check", badUtf8File, "--strict-labels", "--json"], env);
+    expect(badUtf8.code).toBe(1);
+    expect(parseJson(badUtf8).errors.join("\n")).toMatch(/valid UTF-8/i);
+  }, cliSpawnTimeout(4));
 });

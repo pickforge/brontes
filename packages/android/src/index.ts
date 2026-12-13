@@ -172,6 +172,8 @@ export {
   type UiBounds,
 } from "./a11y-heuristics.js";
 
+export { parseStrictUiHierarchy } from "./strict-ui-tree.js";
+
 export {
   DEFAULT_LMK_QUIET_S,
   DEFAULT_READY_POLL_MS,

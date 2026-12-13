@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import {
-  analyzeUiTreeAccessibility,
+  analyzeUiHierarchyAccessibility,
   applyDeviceStateChange,
   assertUiTreeMaxChars,
   back,
@@ -21,6 +22,7 @@ import {
   logcat,
   maybeWaitForGuestReady,
   mutateAndroidSessionDeviceState,
+  parseStrictUiHierarchy,
   resetAndroidSessionDeviceState,
   resetDeviceState,
   ROTATION_DEGREES,
@@ -627,7 +629,7 @@ export interface AndroidA11yCheckOptions extends BaseCliOptions {
 
 const MAX_A11Y_XML_BYTES = 4 * 1024 * 1024;
 
-function readSavedUiTreeXml(xmlPath: string): { path: string; xml: string } {
+function readSavedUiTreeBytes(xmlPath: string): { path: string; bytes: Buffer; sourceSha256: string } {
   const resolved = path.resolve(xmlPath);
   const flags =
     fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
@@ -652,14 +654,28 @@ function readSavedUiTreeXml(xmlPath: string): { path: string; xml: string } {
       }
       chunks.push(Buffer.from(buf.subarray(0, n)));
     }
-    const xml = Buffer.concat(chunks, total).toString("utf8");
-    if (!/<\/hierarchy>\s*$/.test(xml)) {
-      throw new Error(`UI tree XML appears truncated (missing </hierarchy>): ${resolved}`);
-    }
-    return { path: resolved, xml };
+    const bytes = Buffer.concat(chunks, total);
+    const sourceSha256 = createHash("sha256").update(bytes).digest("hex");
+    return { path: resolved, bytes, sourceSha256 };
   } finally {
     fs.closeSync(fd);
   }
+}
+
+function decodeStrictUiTree(bytes: Buffer, resolvedPath: string) {
+  let xml: string;
+  try {
+    xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(`UI tree XML is not valid UTF-8: ${resolvedPath}`);
+  }
+  const hierarchy = parseStrictUiHierarchy(xml);
+  if (hierarchy === null) {
+    throw new Error(
+      `UI tree XML is malformed or truncated (expected complete <hierarchy>...</hierarchy>): ${resolvedPath}`,
+    );
+  }
+  return hierarchy;
 }
 
 export async function runAndroidA11yCheck(
@@ -673,8 +689,9 @@ export async function runAndroidA11yCheck(
       throw new Error("--density must be a positive integer");
     }
     const strictLabels = opts.strictLabels === true;
-    const saved = readSavedUiTreeXml(xmlPath);
-    const report = analyzeUiTreeAccessibility(saved.xml, {
+    const saved = readSavedUiTreeBytes(xmlPath);
+    const hierarchy = decodeStrictUiTree(saved.bytes, saved.path);
+    const report = analyzeUiHierarchyAccessibility(hierarchy, {
       ...(density === undefined ? {} : { density }),
       redact: redactSecrets,
       requireOwnUsableLabel: strictLabels,
@@ -682,11 +699,12 @@ export async function runAndroidA11yCheck(
     return {
       data: {
         path: saved.path,
+        sourceSha256: saved.sourceSha256,
         strictLabels,
         ...report,
       },
       lines: [
-        `checked ${saved.path} (${report.clickableNodes} clickable, strictLabels=${strictLabels})`,
+        `checked ${saved.path} (${report.clickableNodes} clickable, strictLabels=${strictLabels}, sha256=${saved.sourceSha256})`,
         ...report.checks.map((c) => `${c.name}: ${c.status} — ${c.summary}`),
       ],
     };

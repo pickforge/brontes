@@ -47,11 +47,13 @@ For the three core local rules on Android:
    (`</hierarchy>`); if truncated, retry with a higher `--max-chars` limit, and
    if the tree is still incomplete mark the rule `unverified` (never `passed`).
    Run `pickforge-lab android a11y-check /absolute/path.xml --density <dpi> --strict-labels --json`
-   (`heuristic:android-unlabeled-clickable`) on that saved XML file and link the
-   same file as the evidence artifact. Every clickable node must carry its own
-   visible, non-control `text`, `content-desc`, or `hint` (invisible characters
-   such as U+200B, blank Braille U+2800, and text on non-clickable child nodes
-   do not pass).
+   (`heuristic:android-unlabeled-clickable`) on that saved XML file, link the
+   same file as the evidence artifact, and pass the returned `sourceSha256` on
+   that artifact when calling `pickforge evidence record` so the recorded verdict
+   is bound to the exact bytes that were checked. Every clickable node must carry
+   its own visible, non-control `text`, `content-desc`, or `hint` (invisible
+   characters such as U+200B, blank Braille U+2800, and text on non-clickable
+   child nodes do not pass).
 2. **Tap targets are at least 48dp** (`tree-check`): record observed `density`
    from `wm density` and inspect `heuristic:android-small-touch-target` (using
    `dp = px * 160 / density`) from the same `pickforge-lab android a11y-check /absolute/path.xml --density <dpi> --strict-labels --json`
@@ -106,7 +108,7 @@ pickforge evidence record --project-dir "$PWD" --input - <<'JSON'
     },
     "observations": [],
     "artifacts": [
-      { "kind": "tree", "origin": "android-ui-tree", "label": "Intake UI tree", "source": "/abs/ui-tree.xml", "capturedAt": "2026-10-28T16:00:00Z" },
+      { "kind": "tree", "origin": "android-ui-tree", "label": "Intake UI tree", "source": "/abs/ui-tree.xml", "sourceSha256": "<sourceSha256 from pickforge-lab android a11y-check>", "capturedAt": "2026-10-28T16:00:00Z" },
       { "kind": "log", "origin": "android-logcat", "label": "Intake logcat", "source": "/abs/logcat.txt", "capturedAt": "2026-10-28T16:00:01Z" }
     ]
   },
