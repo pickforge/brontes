@@ -75,7 +75,11 @@ it("records after the ownership check, links the video in evidence, and refuses 
   await expect(startDesktopRecording({ sessionId, env })).rejects.toThrow(/already has a recording/);
 
   const pid = recorderPid();
-  const stopped = await stop();
+  // Stop from a subdirectory still uses the session's own evidence run.
+  const subdir = path.join(root, "nested");
+  fs.mkdirSync(subdir, { recursive: true });
+  const stopped = await stopDesktopRecording({ sessionId, projectDir: subdir, env, source: "test" });
+  expect(stopped.runDir).toBe((await core.beginEvidenceRun(root, sessionId, { slug: "computer-use" }, env)).run.dir);
   expect(core.isPidAlive(pid)).toBe(false);
   expect(stopped).toMatchObject({ endedBy: "request", bytes: 1024, warnings: [] });
   expect(fs.statSync(stopped.path).size).toBe(1024);

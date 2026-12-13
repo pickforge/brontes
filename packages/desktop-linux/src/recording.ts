@@ -247,10 +247,13 @@ interface VideoOutcome {
 async function storeVideo(
   opts: StopDesktopRecordingOptions, env: EnvLike, state: RecordingState, video: string, outcome: VideoOutcome,
 ): Promise<{ path: string; runId: string; runDir: string }> {
-  const { sessionId, projectDir } = opts;
+  const { sessionId } = opts;
   const { endedBy, warnings } = outcome;
+  const record = await getSession(sessionId, env).catch(() => undefined);
+  // The session's own project holds its evidence run, whatever directory stop runs from.
+  const projectDir = record?.projectDir ?? opts.projectDir;
   // An ended session's evidence run is already finalized; a new one would never be.
-  const running = (await getSession(sessionId, env).catch(() => undefined))?.status === "running";
+  const running = record?.status === "running";
   const evidence = running && isEvidenceEnabled(await loadConfig(projectDir, env));
   let active = evidence ? (await beginEvidenceRun(projectDir, sessionId, { slug: "computer-use" }, env)).run : undefined;
   // The journal refuses an artifact action once a run reaches its cap, so a video that would cross it goes elsewhere.
