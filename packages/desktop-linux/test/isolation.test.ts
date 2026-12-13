@@ -31,12 +31,15 @@ function resolveBunBinary(): string {
   if (/[\\/]bun$/.test(process.execPath)) return process.execPath;
   const probe = spawnSync("bun", ["-e", "process.stdout.write(process.execPath)"], {
     encoding: "utf8",
+    timeout: 5_000,
   });
   const resolved = probe.status === 0 ? probe.stdout.trim() : "";
-  return resolved !== "" ? resolved : "bun";
+  if (resolved !== "") return resolved;
+  const detail = probe.error
+    ? String(probe.error)
+    : `status=${String(probe.status)} signal=${String(probe.signal)} stderr=${probe.stderr.trim()}`;
+  throw new Error(`Failed to resolve bun executable: ${detail}`);
 }
-
-const BUN = resolveBunBinary();
 const destroyInsideWorker = fileURLToPath(
   new URL("./workers/destroy-inside-worker.ts", import.meta.url),
 );
@@ -276,7 +279,7 @@ describeWithXvfb("desktop session containment", () => {
     const logPath = path.join(desktopSessionLogDir(handle.id, env), "bun.log");
     const launched = await launchApp({
       display: handle.display,
-      command: BUN,
+      command: resolveBunBinary(),
       args: [
         "--conditions=development",
         destroyInsideWorker,

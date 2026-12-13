@@ -66,8 +66,15 @@ it.skipIf(!live)("COLD-DISPATCH probes prepared bindings at genuine xdotool entr
   const real = executable("xdotool");
   const bunProbe = spawnSync("bun", ["-e", "process.stdout.write(process.execPath)"], {
     encoding: "utf8",
+    timeout: 5_000,
   });
-  const bun = (bunProbe.status === 0 ? bunProbe.stdout.trim() : "") || executable("bun");
+  const bun = bunProbe.status === 0 ? bunProbe.stdout.trim() : "";
+  if (bun === "") {
+    const detail = bunProbe.error
+      ? String(bunProbe.error)
+      : `status=${String(bunProbe.status)} signal=${String(bunProbe.signal)} stderr=${bunProbe.stderr.trim()}`;
+    throw new Error(`Failed to resolve bun executable: ${detail}`);
+  }
   const env = { ...process.env, PICKFORGE_HOME: path.join(root, "pf") };
   const session = await createDesktopSession({ projectDir: root, registryEnv: env, env, vnc: false });
   try {

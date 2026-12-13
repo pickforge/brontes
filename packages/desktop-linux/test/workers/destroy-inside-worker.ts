@@ -6,7 +6,6 @@
 // exclude its own process chain, the worker would be killed mid-teardown and
 // never write its report. Not a `*.test.ts` file, so vitest never runs it.
 import fs from "node:fs";
-import { destroyDesktopSession } from "../../src/session.js";
 
 const [id, home, reportPath] = process.argv.slice(2);
 if (id === undefined || home === undefined || reportPath === undefined) {
@@ -17,6 +16,7 @@ if (id === undefined || home === undefined || reportPath === undefined) {
 const env = { ...process.env, BRONTES_HOME: undefined, PICKFORGE_HOME: home };
 let report: { ok: boolean; pid: number; error?: string };
 try {
+  const { destroyDesktopSession } = await import("../../src/session.js");
   await destroyDesktopSession(id, env);
   report = { ok: true, pid: process.pid };
 } catch (error) {
