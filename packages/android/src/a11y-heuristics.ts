@@ -104,7 +104,12 @@ export interface AnalyzeAccessibilityOptions {
   requireOwnUsableLabel?: boolean;
 }
 
-const USABLE_LABEL_STRIP_RE = /[\s\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
+const USABLE_LABEL_STRIP_RE = /[\s\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]/gu;
+
+/** Return true when `value` contains at least one visible, non-control, non-blank character. */
+export function hasUsableLabel(value: string | undefined): boolean {
+  return typeof value === "string" && value.replace(USABLE_LABEL_STRIP_RE, "") !== "";
+}
 
 const CONTROL_OR_BIDI_PATTERN =
   "[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]";
@@ -160,10 +165,7 @@ function hasInheritedLabel(root: UiNode): boolean {
 
 function hasUsableOwnLabel(node: UiNode): boolean {
   for (const attr of ["text", "content-desc", "hint"] as const) {
-    const value = node.attrs[attr];
-    if (typeof value === "string" && value.replace(USABLE_LABEL_STRIP_RE, "") !== "") {
-      return true;
-    }
+    if (hasUsableLabel(node.attrs[attr])) return true;
   }
   return false;
 }

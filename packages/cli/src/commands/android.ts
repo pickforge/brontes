@@ -1,5 +1,6 @@
 import path from "node:path";
 import {
+  analyzeUiTreeAccessibility,
   applyDeviceStateChange,
   assertUiTreeMaxChars,
   back,
@@ -615,6 +616,79 @@ export async function runAndroidDeviceState(
         defaults: applied.defaults,
       },
       lines: [describeDisplayState(target.serial, applied.after)],
+    };
+  });
+}
+
+export interface AndroidA11yCheckOptions extends BaseCliOptions {
+  density?: string;
+  strictLabels?: boolean;
+}
+
+const MAX_A11Y_XML_BYTES = 4 * 1024 * 1024;
+
+function readSavedUiTreeXml(xmlPath: string): { path: string; xml: string } {
+  const resolved = path.resolve(xmlPath);
+  const flags =
+    fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+  const fd = fs.openSync(resolved, flags);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(`UI tree XML path is not a regular file: ${resolved}`);
+    }
+    if (stat.size > MAX_A11Y_XML_BYTES) {
+      throw new Error(`UI tree XML exceeds ${MAX_A11Y_XML_BYTES} bytes: ${resolved}`);
+    }
+    const chunks: Buffer[] = [];
+    const buf = Buffer.allocUnsafe(65_536);
+    let total = 0;
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_A11Y_XML_BYTES) {
+        throw new Error(`UI tree XML exceeds ${MAX_A11Y_XML_BYTES} bytes: ${resolved}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    const xml = Buffer.concat(chunks, total).toString("utf8");
+    if (!/<\/hierarchy>\s*$/.test(xml)) {
+      throw new Error(`UI tree XML appears truncated (missing </hierarchy>): ${resolved}`);
+    }
+    return { path: resolved, xml };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export async function runAndroidA11yCheck(
+  xmlPath: string,
+  opts: AndroidA11yCheckOptions,
+): Promise<number> {
+  return runReported(opts, async () => {
+    const density =
+      opts.density === undefined ? undefined : parseIntArg(opts.density, "--density");
+    if (density !== undefined && density <= 0) {
+      throw new Error("--density must be a positive integer");
+    }
+    const strictLabels = opts.strictLabels === true;
+    const saved = readSavedUiTreeXml(xmlPath);
+    const report = analyzeUiTreeAccessibility(saved.xml, {
+      ...(density === undefined ? {} : { density }),
+      redact: redactSecrets,
+      requireOwnUsableLabel: strictLabels,
+    });
+    return {
+      data: {
+        path: saved.path,
+        strictLabels,
+        ...report,
+      },
+      lines: [
+        `checked ${saved.path} (${report.clickableNodes} clickable, strictLabels=${strictLabels})`,
+        ...report.checks.map((c) => `${c.name}: ${c.status} — ${c.summary}`),
+      ],
     };
   });
 }

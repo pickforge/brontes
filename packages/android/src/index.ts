@@ -156,6 +156,7 @@ export {
   analyzeUiTreeAccessibility,
   ANDROID_A11Y_HEURISTIC_CHECKS,
   DEFAULT_MAX_A11Y_FINDINGS,
+  hasUsableLabel,
   MIN_TOUCH_TARGET_DP,
   parseUiBounds,
   pxToDp,

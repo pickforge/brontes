@@ -46,16 +46,17 @@ For the three core local rules on Android:
    Check the command's `truncated` flag and confirm the XML closes cleanly
    (`</hierarchy>`); if truncated, retry with a higher `--max-chars` limit, and
    if the tree is still incomplete mark the rule `unverified` (never `passed`).
-   Run `analyzeUiTreeAccessibility(xml, { density, requireOwnUsableLabel: true })`
-   (`heuristic:android-unlabeled-clickable`) on that complete XML file and link
-   the same file as the evidence artifact. Every clickable node must carry its
-   own visible, non-control `text`, `content-desc`, or `hint` (invisible
-   characters such as U+200B and text on non-clickable child nodes do not pass).
+   Run `pickforge-lab android a11y-check /absolute/path.xml --density <dpi> --strict-labels --json`
+   (`heuristic:android-unlabeled-clickable`) on that saved XML file and link the
+   same file as the evidence artifact. Every clickable node must carry its own
+   visible, non-control `text`, `content-desc`, or `hint` (invisible characters
+   such as U+200B, blank Braille U+2800, and text on non-clickable child nodes
+   do not pass).
 2. **Tap targets are at least 48dp** (`tree-check`): record observed `density`
-   from `wm density` and run `analyzeUiTreeAccessibility`
-   (`heuristic:android-small-touch-target`, using `dp = px * 160 / density`) on
-   the same complete, non-truncated raw XML tree. Any clickable node narrower or
-   shorter than `48dp` fails the rule. If density or a complete tree is
+   from `wm density` and inspect `heuristic:android-small-touch-target` (using
+   `dp = px * 160 / density`) from the same `pickforge-lab android a11y-check /absolute/path.xml --density <dpi> --strict-labels --json`
+   run on that complete, non-truncated raw XML tree. Any clickable node narrower
+   or shorter than `48dp` fails the rule. If density or a complete tree is
    unavailable, mark the rule `unverified`.
 3. **Synthetic patient identifiers never reach logcat** (`log-search`): scope
    logcat to the current run before driving the action by emitting an observable

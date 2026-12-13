@@ -15,6 +15,7 @@ import { parseArgs as parseCliArgs } from "node:util";
 import {
   ANDROID_A11Y_HEURISTIC_CHECKS,
   analyzeUiTreeAccessibility,
+  hasUsableLabel,
   toAndroidAccessibilityEvidenceChecks,
 } from "../../packages/android/dist/index.js";
 import { redactSecrets } from "../../packages/core/dist/index.js";
@@ -1577,12 +1578,6 @@ function collectIntakeNodes(rootChildren, state) {
 
 const LABEL_ATTRS = new Set(["text", "content-desc", "hint"]);
 const SAFE_NODE_ID_RE = /^[A-Za-z0-9_.:/-]{1,128}$/;
-const USABLE_LABEL_STRIP_RE = /[\s\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
-
-function hasUsableLabel(value) {
-  return value.replace(USABLE_LABEL_STRIP_RE, "").length > 0;
-}
-
 function sanitizeSerializedAttr(key, value, isClickable) {
   if (LABEL_ATTRS.has(key)) {
     return isClickable && hasUsableLabel(value) ? "label" : "";

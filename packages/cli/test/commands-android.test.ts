@@ -594,4 +594,38 @@ describe("pickforge-lab android (fake adb)", () => {
     const report = parseJson(result);
     expect(report.errors.join("\n")).toContain("No running android session");
   });
+
+  it("runs android a11y-check on a saved raw XML with --strict-labels and rejects blank or inherited labels (#353)", async () => {
+    const { env } = fakeAdbEnv();
+    const xmlFile = path.join(tmpDir, "strict-check.xml");
+    fs.writeFileSync(
+      xmlFile,
+      '<?xml version="1.0"?><hierarchy rotation="0">' +
+        '<node class="android.widget.Button" clickable="true" text="&#x200B;" bounds="[0,0][200,200]" />' +
+        '<node class="android.widget.Button" clickable="true" content-desc="&#x2800;" bounds="[0,200][200,400]" />' +
+        '<node class="android.widget.FrameLayout" clickable="true" bounds="[0,400][200,600]">' +
+        '<node class="android.widget.TextView" clickable="false" text="Child only" bounds="[0,400][200,600]" />' +
+        "</node>" +
+        '<node class="android.widget.Button" clickable="true" text="Save" bounds="[0,600][200,800]" />' +
+        "</hierarchy>",
+    );
+    const strict = await runCli(
+      ["android", "a11y-check", xmlFile, "--density", "320", "--strict-labels", "--json"],
+      env,
+    );
+    expect(strict.code).toBe(0);
+    const report = parseJson(strict);
+    expect(report.ok).toBe(true);
+    expect(report.strictLabels).toBe(true);
+    expect(report.counts).toEqual({
+      smallTouchTarget: 0,
+      unlabeledClickable: 3,
+      unmeasuredBounds: 0,
+    });
+    const truncatedFile = path.join(tmpDir, "truncated.xml");
+    fs.writeFileSync(truncatedFile, '<?xml version="1.0"?><hierarchy rotation="0"><node text="x"/>');
+    const truncated = await runCli(["android", "a11y-check", truncatedFile, "--json"], env);
+    expect(truncated.code).toBe(1);
+    expect(parseJson(truncated).errors.join("\n")).toMatch(/truncated/i);
+  }, cliSpawnTimeout(2));
 });
