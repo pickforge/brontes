@@ -339,6 +339,9 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
     { ...doc.ruleResults[0], phase: "step:csrf=disabled", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
     { ...doc.ruleResults[0], phase: "step:csrf=[REDACTED] (#1)", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
     { ...doc.ruleResults[1], summary: "CSRF: not found in this run." },
+    { ...doc.ruleResults[0], id: "csrf=enabled", status: "passed", phase: "before", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
+    { ...doc.ruleResults[0], id: "csrf=disabled", status: "failed", phase: "before", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
+    { ...doc.ruleResults[0], id: "csrf=[REDACTED] (#1)", status: "unverified", phase: "before", evidence: [] },
   ];
   fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(collidingDisplay));
   const disambiguatedRun = await readRustEvidenceRun(dir);
@@ -351,6 +354,9 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   expect(stepCaptureLabels).toEqual(rulePhases);
   expect(stepArtifactLabels).toEqual(rulePhases);
   expect(disambiguatedRun!.ruleResults[3]!.summary).toContain("[REDACTED]");
+  const collidingIds = disambiguatedRun!.ruleResults.slice(4, 7).map((r) => r.id);
+  expect(new Set(collidingIds).size).toBe(3);
+  expect(collidingIds).toEqual(["csrf=[REDACTED] (#2)", "csrf=[REDACTED] (#3)", "csrf=[REDACTED] (#1)"]);
   expect(renderRustEvidenceReport(disambiguatedRun!).join("\n")).toContain(
     "passed (not found in this run; log search is not proof of absence)",
   );

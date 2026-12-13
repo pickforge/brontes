@@ -173,9 +173,7 @@ async function readScreenshots(
 }
 
 interface PhaseRef { phase: "before" | "step" | "after"; step?: string; value: JsonObject }
-function buildUniqueStepLabels(doc: JsonObject): string[] {
-  const rawSteps = array(doc.steps);
-  const bases = rawSteps.map(item => text(object(item).label));
+function disambiguateDisplayStrings(bases: readonly string[]): string[] {
   const counts = new Map<string, number>();
   for (const base of bases) {
     if (base === "") continue;
@@ -193,6 +191,11 @@ function buildUniqueStepLabels(doc: JsonObject): string[] {
     used.add(unique);
     return unique;
   });
+}
+
+function buildUniqueStepLabels(doc: JsonObject): string[] {
+  const rawSteps = array(doc.steps);
+  return disambiguateDisplayStrings(rawSteps.map(item => text(object(item).label)));
 }
 
 function phases(doc: JsonObject, stepLabels: readonly string[]): PhaseRef[] {
@@ -536,7 +539,7 @@ async function parseOneRuleResult(
   dir: DirHandle,
   raw: unknown,
   declared: DeclaredRuleArtifacts,
-): Promise<{ result: RustEvidenceRuleResult; rawIdentity: string } | undefined> {
+): Promise<{ result: RustEvidenceRuleResult; rawIdentity: string; rawPhaseKey: string } | undefined> {
   const valid = asValidRuleObject(raw);
   if (valid === undefined) return undefined;
   const { item, method, status, evidence } = valid;
@@ -562,7 +565,32 @@ async function parseOneRuleResult(
   return {
     result,
     rawIdentity: `${item.id as string}\0${rawPhaseKey}`,
+    rawPhaseKey,
   };
+}
+
+function disambiguateRuleIdsByPhase(
+  entries: ReadonlyArray<{ result: RustEvidenceRuleResult; rawPhaseKey: string }>,
+): RustEvidenceRuleResult[] {
+  const indicesByPhase = new Map<string, number[]>();
+  for (let i = 0; i < entries.length; i += 1) {
+    const key = entries[i]!.rawPhaseKey;
+    const list = indicesByPhase.get(key) ?? [];
+    list.push(i);
+    indicesByPhase.set(key, list);
+  }
+  const results = entries.map((e) => e.result);
+  for (const indices of indicesByPhase.values()) {
+    const uniqueIds = disambiguateDisplayStrings(indices.map((i) => results[i]!.id));
+    for (let j = 0; j < indices.length; j += 1) {
+      const idx = indices[j]!;
+      const uniqueId = uniqueIds[j]!;
+      if (results[idx]!.id !== uniqueId) {
+        results[idx] = { ...results[idx]!, id: uniqueId };
+      }
+    }
+  }
+  return results;
 }
 
 async function ruleResults(
@@ -574,16 +602,16 @@ async function ruleResults(
   if (!Array.isArray(doc.ruleResults)) return undefined;
   const declared = declaredRuleArtifacts(doc, stepLabels);
   if (declared === undefined) return undefined;
-  const results: RustEvidenceRuleResult[] = [];
+  const parsedEntries: Array<{ result: RustEvidenceRuleResult; rawPhaseKey: string }> = [];
   const seenRaw = new Set<string>();
   for (const raw of doc.ruleResults) {
     const parsed = await parseOneRuleResult(dir, raw, declared);
     if (parsed === undefined) return undefined;
     if (seenRaw.has(parsed.rawIdentity)) return undefined;
     seenRaw.add(parsed.rawIdentity);
-    results.push(parsed.result);
+    parsedEntries.push({ result: parsed.result, rawPhaseKey: parsed.rawPhaseKey });
   }
-  return results;
+  return disambiguateRuleIdsByPhase(parsedEntries);
 }
 
 function validIdentity(doc: JsonObject, runId: string): boolean {

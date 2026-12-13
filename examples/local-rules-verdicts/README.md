@@ -26,7 +26,7 @@ Pickforge evidence recording (`pickforge evidence record`).
 
 ## Build, run, fix, and rerun on an Android emulator
 
-With the Android SDK, Gradle, `adb`, and an Android emulator available:
+With the Android SDK, Google's `android` CLI on `PATH` (required by `pickforge init --pack android`), Gradle, `adb`, and an Android emulator available:
 
 ```sh
 # 1. Build the workspace + Rust CLI and initialize Pickforge for this Android example project
