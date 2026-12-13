@@ -561,7 +561,7 @@ function sanitizeVersionValue(raw) {
     .trim();
   const chars = Array.from(cleaned);
   const bounded = chars.length > 120 ? chars.slice(0, 120).join("").trimEnd() : cleaned;
-  const value = bounded.length > 0 ? bounded : "invalid";
+  const value = !isBlankRecorderField(bounded) ? bounded : "invalid";
   return { value, altered: value !== raw };
 }
 
@@ -927,6 +927,7 @@ function tryConsumeSetext(line, state) {
     const text = normalizeClause(stripped);
     state.paraLines = [];
     state.sections.push({
+      rawHeading: stripped,
       headingText: text,
       bodyLines: [],
       hasCodeBlock: false,
@@ -982,6 +983,7 @@ function stepHeadingLine(line, state) {
       const stripped = stripClosedInlineComments(atx.text);
       const hasForbiddenHeadingChar = HAS_FORBIDDEN_SINGLE_LINE_CHAR_RE.test(stripped);
       state.sections.push({
+        rawHeading: stripped,
         headingText: normalizeClause(stripped),
         bodyLines: [],
         hasCodeBlock: false,
@@ -1062,13 +1064,35 @@ function validateExplicitRuleId(id, rulesPath) {
   }
 }
 
+const MAX_RECORDER_RULES = 64;
+const MAX_RECORDER_SOURCE_CHARS = 300;
+
+function validateRuleSource(source, rulesPath) {
+  if (isBlankRecorderField(source)) {
+    throw new Error(`Resolved rule source for ${rulesPath} is blank`);
+  }
+  if (HAS_FORBIDDEN_SINGLE_LINE_CHAR_RE.test(source)) {
+    throw new Error(`Resolved rule source for ${rulesPath} contains forbidden control characters`);
+  }
+  if (Array.from(source).length > MAX_RECORDER_SOURCE_CHARS) {
+    throw new Error(
+      `Resolved rule source for ${rulesPath} exceeds the recorder limit of ${MAX_RECORDER_SOURCE_CHARS} characters`,
+    );
+  }
+}
+
 function parseSections(rawSections, rulesPath) {
+  if (rawSections.length > MAX_RECORDER_RULES) {
+    throw new Error(
+      `Rules file ${rulesPath} defines ${rawSections.length} rule sections, exceeding the recorder limit of ${MAX_RECORDER_RULES}`,
+    );
+  }
   const parsed = rawSections.map((entry) => {
-    const named = /^([^:\s][^:]*?):\s+([\s\S]+)$/.exec(entry.headingText);
+    const named = /^[ \t]*([^:\r\n]+?):[ \t\n]+([\s\S]+)$/.exec(entry.rawHeading);
     return {
       entry,
-      explicitId: named ? named[1].trim() : null,
-      rawTitle: named ? named[2].trim() : entry.headingText,
+      explicitId: named ? named[1].replace(/[ \t]+$/g, "") : null,
+      rawTitle: named ? normalizeClause(named[2]) : entry.headingText,
     };
   });
   const explicitIds = new Set();
@@ -1152,6 +1176,7 @@ export function parseMarkdownRules(rulesPath, projectDir = EXAMPLE_DIR) {
     }
   }
   const source = resolveRuleSource(absolute, projectDir);
+  validateRuleSource(source, rulesPath);
   return { source, version, rules, matchesImplemented, extraRules };
 }
 
