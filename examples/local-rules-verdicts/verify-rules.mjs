@@ -148,6 +148,18 @@ const HTML_BLOCK_OPENERS = [
   },
 ];
 
+function expandLeadingIndent(text, startCol = 0) {
+  let col = startCol;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === " ") col += 1;
+    else if (text[i] === "\t") col += 4 - (col % 4);
+    else break;
+    i += 1;
+  }
+  return " ".repeat(col - startCol) + text.slice(i);
+}
+
 function leadingColumnsFrom(line, startCol) {
   let col = startCol;
   for (const ch of line) {
@@ -197,35 +209,38 @@ function stripIndentColumnsFrom(text, startCol, colsToConsume) {
 }
 
 function consumeBlockquoteMarker(line, startCol = 0) {
-  const m = /^([ ]{0,3})>/.exec(line);
+  const expanded = expandLeadingIndent(line, startCol);
+  const m = /^([ ]{0,3})>/.exec(expanded);
   if (!m) return null;
   const afterGt = m[0].length;
   const colAfterGt = startCol + m[1].length + 1;
-  if (line[afterGt] === " ") return { rest: line.slice(afterGt + 1), col: colAfterGt + 1 };
-  if (line[afterGt] === "\t") {
+  if (expanded[afterGt] === " ") return { rest: expanded.slice(afterGt + 1), col: colAfterGt + 1 };
+  if (expanded[afterGt] === "\t") {
     const tabWidth = 4 - (colAfterGt % 4);
-    return { rest: " ".repeat(tabWidth - 1) + line.slice(afterGt + 1), col: colAfterGt + 1 };
+    return { rest: " ".repeat(tabWidth - 1) + expanded.slice(afterGt + 1), col: colAfterGt + 1 };
   }
-  return { rest: line.slice(afterGt), col: colAfterGt };
+  return { rest: expanded.slice(afterGt), col: colAfterGt };
 }
 
 function listItemFirstLineInner(line, relIndent, startCol = 0) {
-  const m = LIST_MARKER_RE.exec(line);
+  const expanded = expandLeadingIndent(line, startCol);
+  const m = LIST_MARKER_RE.exec(expanded);
   if (!m) return { rest: "", col: startCol };
   const markerEnd = m[1].length + m[2].length;
-  const markerEndCol = columnAfterPrefix(line.slice(0, markerEnd), startCol);
+  const markerEndCol = columnAfterPrefix(expanded.slice(0, markerEnd), startCol);
   const colsToConsume = Math.max(0, startCol + relIndent - markerEndCol);
-  return stripIndentColumnsFrom(line.slice(markerEnd), markerEndCol, colsToConsume);
+  return stripIndentColumnsFrom(expanded.slice(markerEnd), markerEndCol, colsToConsume);
 }
 
 function listMarkerIndent(line, startCol = 0) {
-  const m = LIST_MARKER_RE.exec(line);
+  const expanded = expandLeadingIndent(line, startCol);
+  const m = LIST_MARKER_RE.exec(expanded);
   if (!m) return null;
   const markerEnd = m[1].length + m[2].length;
-  const markerEndCol = columnAfterPrefix(line.slice(0, markerEnd), startCol);
+  const markerEndCol = columnAfterPrefix(expanded.slice(0, markerEnd), startCol);
   const spaces = m[3];
-  if (spaces === "" || /^[ \t]*$/.test(line.slice(markerEnd))) return markerEndCol - startCol + 1;
-  const afterSpaces = columnAfterPrefix(line.slice(0, markerEnd + spaces.length), startCol);
+  if (spaces === "" || /^[ \t]*$/.test(expanded.slice(markerEnd))) return markerEndCol - startCol + 1;
+  const afterSpaces = columnAfterPrefix(expanded.slice(0, markerEnd + spaces.length), startCol);
   return afterSpaces - markerEndCol > 4 ? markerEndCol - startCol + 1 : afterSpaces - startCol;
 }
 
@@ -558,34 +573,35 @@ function stepContainerLiteral(rest, matched, state) {
 }
 
 function updateContainerLeaf(inner, wasInPara, allowSetext, state, col = 0) {
+  const expanded = expandLeadingIndent(inner, col);
   if (wasInPara) {
-    if (allowSetext && SETEXT_UNDERLINE_RE.test(inner)) {
+    if (allowSetext && SETEXT_UNDERLINE_RE.test(expanded)) {
       const remaining = stripLeadingLinkRefDefs(state.containerParaLines.join("\n"));
       if (remaining.trim().length > 0) {
         state.containerParaLines = [];
         return;
       }
       state.containerParaLines = [];
-    } else if (!canInterruptParagraph(inner)) {
+    } else if (!canInterruptParagraph(expanded)) {
       state.containerParaLines.push(inner);
       return;
     } else {
       state.containerParaLines = [];
     }
   }
-  const fence = parseOpeningFence(inner);
+  const fence = parseOpeningFence(expanded);
   if (fence !== null) {
     state.containerFence = { ...fence, depth: state.containers.length };
     state.containerParaLines = [];
     return;
   }
-  const html = matchHtmlBlockOpener(inner, false);
+  const html = matchHtmlBlockOpener(expanded, false);
   if (html !== null) {
     state.containerHtmlBlock = html.closesOnSameLine ? null : { ...html, depth: state.containers.length };
     state.containerParaLines = [];
     return;
   }
-  state.containerParaLines = isInnerParagraphStart(inner, col) ? [inner] : [];
+  state.containerParaLines = isInnerParagraphStart(expanded, 0) ? [inner] : [];
 }
 
 function stepContainerLine(line, state) {
@@ -604,7 +620,7 @@ function stepContainerLine(line, state) {
     state.containerHtmlBlock = null;
     return false;
   }
-  if (stepContainerLiteral(rest, matched, state)) {
+  if (stepContainerLiteral(expandLeadingIndent(rest, col), matched, state)) {
     pushBodyLine(state, line);
     return true;
   }
@@ -675,8 +691,12 @@ function tryConsumeSetext(line, state) {
     if (text.length > 0) state.sections.push({ headingText: text, bodyLines: [] });
     return true;
   }
-  flushParagraph(state);
-  pushBodyLine(state, line);
+  const visibleHeading = stripClosedInlineComments(remaining);
+  state.paraLines = [];
+  if (state.sections.length > 0) {
+    pushBodyLine(state, visibleHeading);
+    pushBodyLine(state, line);
+  }
   return true;
 }
 
