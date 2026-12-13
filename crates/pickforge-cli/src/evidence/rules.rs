@@ -613,7 +613,7 @@ fn display_phase_markdown(
     display_phases
         .get(phase)
         .cloned()
-        .unwrap_or_else(|| normalize_markdown(phase))
+        .unwrap_or_else(|| super::normalize_markdown_entity_safe(phase))
 }
 
 fn disambiguate_rule_ids_by_phase(rules: &[RuleResult]) -> Vec<String> {
@@ -629,7 +629,7 @@ fn disambiguate_rule_ids_by_phase(rules: &[RuleResult]) -> Vec<String> {
     for indices in indices_by_phase.values() {
         let bases: Vec<String> = indices
             .iter()
-            .map(|&idx| normalize_markdown(&rules[idx].id))
+            .map(|&idx| super::normalize_markdown_entity_safe(&rules[idx].id))
             .collect();
         let unique = super::disambiguate_markdown_labels(&bases);
         for (&idx, id) in indices.iter().zip(unique) {

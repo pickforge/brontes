@@ -643,8 +643,9 @@ fn validate_input(input: &EvidenceInput) -> Result<(), EvidenceError> {
     if input.steps.len() > MAX_EVIDENCE_STEPS {
         return bad(&format!("steps exceeds {MAX_EVIDENCE_STEPS} entries"));
     }
+    let has_rules = !input.rule_results.is_empty();
     for (index, step) in input.steps.iter().enumerate() {
-        validate_step(step, index)?;
+        validate_step(step, index, has_rules)?;
     }
     validate_phase(&input.after, "after")?;
     let artifact_count = input.before.artifacts.len()
@@ -692,9 +693,9 @@ fn validate_phase(phase: &PhaseInput, name: &str) -> Result<(), EvidenceError> {
         name,
     )
 }
-fn validate_step(step: &StepInput, index: usize) -> Result<(), EvidenceError> {
+fn validate_step(step: &StepInput, index: usize, has_rules: bool) -> Result<(), EvidenceError> {
     bounded_line(&step.label, 120, "step label")?;
-    if rules::is_blank_field(&step.label) {
+    if has_rules && rules::is_blank_field(&step.label) {
         return bad("step label must not be blank");
     }
     validate_phase_parts(
@@ -2118,7 +2119,7 @@ fn slug(value: &str) -> String {
         out.chars().take(40).collect()
     }
 }
-fn normalize_markdown(value: &str) -> String {
+fn normalize_markdown_with_amp(value: &str, escape_amp: bool) -> String {
     let flat = value
         .replace("\r\n", " ")
         .replace(['\r', '\n', '\t'], " ")
@@ -2130,12 +2131,21 @@ fn normalize_markdown(value: &str) -> String {
         if matches!(
             character,
             '\\' | '#' | '*' | '_' | '`' | '[' | ']' | '<' | '>'
-        ) {
+        ) || (escape_amp && character == '&')
+        {
             escaped.push('\\');
         }
         escaped.push(character);
     }
     escaped
+}
+
+fn normalize_markdown(value: &str) -> String {
+    normalize_markdown_with_amp(value, false)
+}
+
+pub(super) fn normalize_markdown_entity_safe(value: &str) -> String {
+    normalize_markdown_with_amp(value, true)
 }
 pub(super) fn disambiguate_markdown_labels(bases: &[String]) -> Vec<String> {
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -2175,7 +2185,16 @@ struct DisplayStepPhases {
 }
 
 fn build_display_step_phases(steps: &[Step], disambiguate: bool) -> DisplayStepPhases {
-    let normalized: Vec<String> = steps.iter().map(|s| normalize_markdown(&s.label)).collect();
+    let normalized: Vec<String> = steps
+        .iter()
+        .map(|s| {
+            if disambiguate {
+                normalize_markdown_entity_safe(&s.label)
+            } else {
+                normalize_markdown(&s.label)
+            }
+        })
+        .collect();
     let display_steps = if disambiguate {
         disambiguate_markdown_labels(&normalized)
     } else {

@@ -1284,4 +1284,97 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
         legacy_report.contains("## Step: save intake"),
         "{legacy_report}"
     );
+    // Runs without ruleResults continue accepting legacy whitespace-only step labels (base behavior).
+    let mut legacy_space_step = build_envelope(&tree_pass, &log_pass, true, true);
+    legacy_space_step
+        .as_object_mut()
+        .unwrap()
+        .remove("ruleResults");
+    legacy_space_step["steps"] = serde_json::json!([
+        { "label": " ", "summary": "Legacy single-space step.", "artifacts": [] }
+    ]);
+    assert!(record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&legacy_space_step).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_720),
+    )
+    .is_ok());
+    // Entity-bearing step labels and rule IDs escape `&` in rule-bearing Markdown reports so
+    // `save&copy;` vs `save©` and `R&copy;` vs `R©` never render identically.
+    let mut entity_doc = build_envelope(&tree_pass, &log_pass, true, true);
+    entity_doc["steps"] = serde_json::json!([
+        {
+            "label": "save&copy;",
+            "summary": "Entity step.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "T1", "unavailable": "timeout", "capturedAt": "2026-10-28T16:02:00Z" }
+            ]
+        },
+        {
+            "label": "save©",
+            "summary": "Literal copyright step.",
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "T1", "unavailable": "timeout", "capturedAt": "2026-10-28T16:02:01Z" }
+            ]
+        }
+    ]);
+    entity_doc["checks"] = serde_json::json!([
+        { "name": "c1", "status": "passed", "step": "save&copy;", "summary": "Entity check." }
+    ]);
+    entity_doc["ruleResults"] = serde_json::json!([
+        {
+            "id": "R&copy;",
+            "title": "Entity rule",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save&copy;",
+            "evidence": ["T1"],
+            "summary": "Unverified."
+        },
+        {
+            "id": "R©",
+            "title": "Literal rule",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save&copy;",
+            "evidence": ["T1"],
+            "summary": "Unverified."
+        }
+    ]);
+    let entity_rec = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&entity_doc).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_780),
+    )
+    .unwrap();
+    let entity_report = std::fs::read_to_string(&entity_rec.report_path).unwrap();
+    assert!(
+        entity_report.contains(r"## Step: save\&copy;"),
+        "{entity_report}"
+    );
+    assert!(entity_report.contains("## Step: save©"), "{entity_report}");
+    assert!(
+        entity_report.contains(r"; step: save\&copy;): Entity check."),
+        "{entity_report}"
+    );
+    assert!(
+        entity_report.contains(r"[step:save\&copy; #0] T1"),
+        "{entity_report}"
+    );
+    assert!(
+        entity_report.contains(r"- **R\&copy; — Entity rule**"),
+        "{entity_report}"
+    );
+    assert!(
+        entity_report.contains("- **R© — Literal rule**"),
+        "{entity_report}"
+    );
 }
