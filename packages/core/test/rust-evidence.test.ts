@@ -324,19 +324,34 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
     c.ruleResults[1].phase = "step:save";
   });
 
-  // Distinct raw step labels whose TS display redaction collides must stay valid and disambiguated.
+  // Distinct raw step labels whose TS display redaction collides (including a step already
+  // shaped like a generated suffix) must get globally unique labels across rules, captures,
+  // and artifacts, and passing log-search summaries redacted by TS must stay valid.
   const collidingDisplay = structuredClone(doc);
+  const stepCapture = { capturedAt: "2026-04-14T10:00:00Z", appBuild: "1.0", emulatorVersion: "35", systemImage: "api35", requested: {}, observed: {} };
   collidingDisplay.steps = [
-    { label: "csrf=enabled", summary: "Step 1", artifacts: [doc.before.artifacts[0]] },
-    { label: "csrf=disabled", summary: "Step 2", artifacts: [doc.before.artifacts[0]] },
+    { label: "csrf=enabled", summary: "Step 1", capture: stepCapture, artifacts: [doc.before.artifacts[0]] },
+    { label: "csrf=disabled", summary: "Step 2", capture: stepCapture, artifacts: [doc.before.artifacts[0]] },
+    { label: "csrf=[REDACTED] (#1)", summary: "Step 3", capture: stepCapture, artifacts: [doc.before.artifacts[0]] },
   ];
   collidingDisplay.ruleResults = [
     { ...doc.ruleResults[0], phase: "step:csrf=enabled", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
     { ...doc.ruleResults[0], phase: "step:csrf=disabled", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
+    { ...doc.ruleResults[0], phase: "step:csrf=[REDACTED] (#1)", evidence: [{ label: treeArt.label, path: treeArt.path, status: "captured" }] },
+    { ...doc.ruleResults[1], summary: "CSRF: not found in this run." },
   ];
   fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(collidingDisplay));
   const disambiguatedRun = await readRustEvidenceRun(dir);
   expect(disambiguatedRun?.state).toBe("valid");
-  expect(disambiguatedRun?.ruleResults[0]?.phase).toBe("step:csrf=[REDACTED] (#1)");
-  expect(disambiguatedRun?.ruleResults[1]?.phase).toBe("step:csrf=[REDACTED] (#2)");
+  const rulePhases = disambiguatedRun!.ruleResults.slice(0, 3).map((r) => r.phase);
+  expect(new Set(rulePhases).size).toBe(3);
+  expect(rulePhases).toEqual(["step:csrf=[REDACTED] (#2)", "step:csrf=[REDACTED] (#3)", "step:csrf=[REDACTED] (#1)"]);
+  const stepCaptureLabels = disambiguatedRun!.captures.filter((c) => c.phase === "step").map((c) => `step:${c.step}`);
+  const stepArtifactLabels = disambiguatedRun!.artifacts.filter((a) => a.phase === "step").map((a) => `step:${a.step}`);
+  expect(stepCaptureLabels).toEqual(rulePhases);
+  expect(stepArtifactLabels).toEqual(rulePhases);
+  expect(disambiguatedRun!.ruleResults[3]!.summary).toContain("[REDACTED]");
+  expect(renderRustEvidenceReport(disambiguatedRun!).join("\n")).toContain(
+    "passed (not found in this run; log search is not proof of absence)",
+  );
 });

@@ -619,12 +619,27 @@ function hasExercisedSaveLogRecord(logs) {
   return lines.some((line) => THREADTIME_SAVE_RE.test(line) || BRIEF_SAVE_RE.test(line));
 }
 
-function buildLogcatRule(meta, logs) {
+function buildLogcatRule(meta, decodedLog) {
   const id = "R-PRIV-LOGCAT-CANARY";
   const scope = "PatientIntakeActivity save flow";
   if (!meta.matchesImplemented.get(id)) {
     return unverifiedRuleMismatch(id, meta, "log-search", scope, "Intake logcat");
   }
+  if (!decodedLog.validUtf8) {
+    return {
+      id,
+      title: meta.rules.get(id),
+      source: meta.source,
+      version: meta.version,
+      method: "log-search",
+      status: "unverified",
+      scope,
+      phase: "before",
+      evidence: ["Intake logcat"],
+      summary: "Captured logcat file is not valid UTF-8; synthetic canary check could not be verified.",
+    };
+  }
+  const logs = decodedLog.text;
   const matched = SYNTHETIC_CANARIES.filter((canary) => logs.includes(canary));
   if (matched.length > 0) {
     return {
@@ -701,23 +716,31 @@ function fileTimestamp(filePath, explicit) {
 function readStrictUtf8File(filePath) {
   const raw = fs.readFileSync(filePath);
   try {
-    return { text: new TextDecoder("utf-8", { fatal: true }).decode(raw), validUtf8: true };
+    return {
+      text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw),
+      validUtf8: true,
+    };
   } catch {
     return { text: undefined, validUtf8: false };
   }
 }
 
-function buildTreeArtifact(decodedTree, uiTree, treeTs) {
-  if (decodedTree.validUtf8) {
-    return { kind: "tree", origin: "android-ui-tree", label: "Intake UI tree", source: uiTree, capturedAt: treeTs };
+function buildTextArtifact(decoded, spec) {
+  if (decoded.validUtf8) {
+    return {
+      kind: spec.kind,
+      origin: spec.origin,
+      label: spec.label,
+      source: spec.source,
+      capturedAt: spec.capturedAt,
+    };
   }
   return {
-    kind: "tree",
-    origin: "android-ui-tree",
-    label: "Intake UI tree",
-    status: "unavailable",
-    reason: "Captured UI tree file contains invalid UTF-8 bytes",
-    capturedAt: treeTs,
+    kind: spec.kind,
+    origin: spec.origin,
+    label: spec.label,
+    unavailable: spec.invalidReason,
+    capturedAt: spec.capturedAt,
   };
 }
 
@@ -731,7 +754,7 @@ export function evaluateLocalRules(options) {
   const { scenario, uiTree, logcat, observed = {}, appBuild, capturedAt, projectDir } = options;
   const meta = parseMarkdownRules(options.rulesPath ?? DEFAULT_RULES_PATH, projectDir);
   const decodedTree = readStrictUtf8File(uiTree);
-  const logs = fs.readFileSync(logcat, "utf8");
+  const decodedLog = readStrictUtf8File(logcat);
   const density = observed.density;
   const hasDensity = typeof density === "number" && Number.isFinite(density) && density > 0;
   const inspected = decodedTree.validUtf8
@@ -756,13 +779,28 @@ export function evaluateLocalRules(options) {
   const ruleResults = [
     buildTreeRule("R-A11Y-LABEL", meta, byCheck.get(ANDROID_A11Y_HEURISTIC_CHECKS.unlabeledClickable), unlabeled, treeCaptureError),
     buildTreeRule("R-A11Y-TARGET-48DP", meta, byCheck.get(ANDROID_A11Y_HEURISTIC_CHECKS.smallTouchTarget), smallTargets, treeCaptureError),
-    buildLogcatRule(meta, logs),
+    buildLogcatRule(meta, decodedLog),
     buildContrastRule(meta),
   ];
   const outcome = resolveOutcome(ruleResults);
   const treeTs = fileTimestamp(uiTree, capturedAt);
   const logTs = fileTimestamp(logcat, capturedAt);
-  const treeArtifact = buildTreeArtifact(decodedTree, uiTree, treeTs);
+  const treeArtifact = buildTextArtifact(decodedTree, {
+    kind: "tree",
+    origin: "android-ui-tree",
+    label: "Intake UI tree",
+    source: uiTree,
+    capturedAt: treeTs,
+    invalidReason: "Captured UI tree file contains invalid UTF-8 bytes",
+  });
+  const logArtifact = buildTextArtifact(decodedLog, {
+    kind: "log",
+    origin: "android-logcat",
+    label: "Intake logcat",
+    source: logcat,
+    capturedAt: logTs,
+    invalidReason: "Captured logcat file contains invalid UTF-8 bytes",
+  });
   const checks =
     treeCaptureError === undefined
       ? toAndroidAccessibilityEvidenceChecks(report)
@@ -784,10 +822,7 @@ export function evaluateLocalRules(options) {
         observed,
       },
       observations: [],
-      artifacts: [
-        treeArtifact,
-        { kind: "log", origin: "android-logcat", label: "Intake logcat", source: logcat, capturedAt: logTs },
-      ],
+      artifacts: [treeArtifact, logArtifact],
     },
     after: {
       summary: resolveAfterSummary(outcome),

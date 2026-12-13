@@ -173,10 +173,36 @@ async function readScreenshots(
 }
 
 interface PhaseRef { phase: "before" | "step" | "after"; step?: string; value: JsonObject }
-function phases(doc: JsonObject): PhaseRef[] {
+function buildUniqueStepLabels(doc: JsonObject): string[] {
+  const rawSteps = array(doc.steps);
+  const bases = rawSteps.map(item => text(object(item).label));
+  const counts = new Map<string, number>();
+  for (const base of bases) {
+    if (base === "") continue;
+    counts.set(base, (counts.get(base) ?? 0) + 1);
+  }
+  const used = new Set<string>();
+  for (const [base, count] of counts) {
+    if (count === 1) used.add(base);
+  }
+  return bases.map((base, index) => {
+    if (base === "" || (counts.get(base) ?? 0) === 1) return base;
+    let n = index + 1;
+    while (used.has(`${base} (#${n})`)) n += 1;
+    const unique = `${base} (#${n})`;
+    used.add(unique);
+    return unique;
+  });
+}
+
+function phases(doc: JsonObject, stepLabels: readonly string[]): PhaseRef[] {
   return [
     { phase: "before" as const, value: object(doc.before) },
-    ...array(doc.steps).map(item => ({ phase: "step" as const, step: text(object(item).label), value: object(item) })),
+    ...array(doc.steps).map((item, index) => ({
+      phase: "step" as const,
+      step: stepLabels[index] ?? text(object(item).label),
+      value: object(item),
+    })),
     { phase: "after" as const, value: object(doc.after) },
   ];
 }
@@ -193,8 +219,8 @@ function stateValues(value: unknown): Record<string, StateValue> {
   return values;
 }
 /** Schema v1 to v3 documents have no capture records. */
-function captures(doc: JsonObject): RustEvidenceCapture[] {
-  return phases(doc).flatMap(ref => {
+function captures(doc: JsonObject, stepLabels: readonly string[]): RustEvidenceCapture[] {
+  return phases(doc, stepLabels).flatMap(ref => {
     if (typeof ref.value.capture !== "object" || ref.value.capture === null) return [];
     const capture = object(ref.value.capture);
     const field = (name: string) => typeof capture[name] === "string" ? text(capture[name]) : "unknown";
@@ -220,9 +246,13 @@ async function textArtifact(dir: DirHandle, ref: PhaseRef, artifact: JsonObject)
   };
 }
 
-async function textArtifacts(dir: DirHandle, doc: JsonObject): Promise<RustEvidenceArtifact[]> {
+async function textArtifacts(
+  dir: DirHandle,
+  doc: JsonObject,
+  stepLabels: readonly string[],
+): Promise<RustEvidenceArtifact[]> {
   const artifacts: RustEvidenceArtifact[] = [];
-  for (const ref of phases(doc)) {
+  for (const ref of phases(doc, stepLabels)) {
     for (const item of array(ref.value.artifacts)) {
       const artifact = object(item);
       if (artifact.kind === "screenshot" || typeof artifact.kind !== "string") continue;
@@ -308,25 +338,9 @@ function isDeclarableUnavailableLabel(artifact: JsonObject): string | undefined 
   return artifact.label;
 }
 
-function buildDisambiguatedStepDisplay(
-  steps: Array<{ rawLabel: string; index: number }>,
-): Map<string, string> {
-  const counts = new Map<string, number>();
-  for (const s of steps) {
-    const d = text(s.rawLabel);
-    counts.set(d, (counts.get(d) ?? 0) + 1);
-  }
-  const map = new Map<string, string>();
-  for (const s of steps) {
-    const d = text(s.rawLabel);
-    const label = (counts.get(d) ?? 0) > 1 ? `${d} (#${s.index + 1})` : d;
-    map.set(`step:${s.rawLabel}`, `step:${label}`);
-  }
-  return map;
-}
-
 function rawPhaseEntries(
   doc: JsonObject,
+  stepLabels: readonly string[],
 ):
   | {
       entries: Array<{ key: string | undefined; value: JsonObject }>;
@@ -337,21 +351,22 @@ function rawPhaseEntries(
     { key: "before", value: object(doc.before) },
   ];
   const seenRawSteps = new Set<string>();
-  const namedSteps: Array<{ rawLabel: string; index: number }> = [];
+  const displayPhaseByRaw = new Map<string, string>();
   const rawSteps = array(doc.steps);
   for (let i = 0; i < rawSteps.length; i += 1) {
     const step = object(rawSteps[i]);
     if (typeof step.label === "string" && !isBlankField(step.label)) {
       if (seenRawSteps.has(step.label)) return undefined;
       seenRawSteps.add(step.label);
-      namedSteps.push({ rawLabel: step.label, index: i });
-      entries.push({ key: `step:${step.label}`, value: step });
+      const key = `step:${step.label}`;
+      entries.push({ key, value: step });
+      displayPhaseByRaw.set(key, `step:${stepLabels[i] ?? text(step.label)}`);
     } else {
       entries.push({ key: undefined, value: step });
     }
   }
   entries.push({ key: "after", value: object(doc.after) });
-  return { entries, displayPhaseByRaw: buildDisambiguatedStepDisplay(namedSteps) };
+  return { entries, displayPhaseByRaw };
 }
 
 function indexDeclaredArtifact(
@@ -373,8 +388,11 @@ function indexDeclaredArtifact(
   }
 }
 
-function declaredRuleArtifacts(doc: JsonObject): DeclaredRuleArtifacts | undefined {
-  const parsed = rawPhaseEntries(doc);
+function declaredRuleArtifacts(
+  doc: JsonObject,
+  stepLabels: readonly string[],
+): DeclaredRuleArtifacts | undefined {
+  const parsed = rawPhaseEntries(doc, stepLabels);
   if (parsed === undefined) return undefined;
   const all = newPhaseBucket();
   const byPhase = new Map<string, PhaseArtifactBucket>();
@@ -440,8 +458,7 @@ function hasValidRuleSemantics(
   if (method === "uncheckable" && status !== "unverified") return false;
   if (method === "log-search" && status === "passed") {
     const rawSummary = typeof item.summary === "string" ? item.summary.toLowerCase() : "";
-    const displaySummary = text(item.summary).toLowerCase();
-    if (!rawSummary.includes("not found in this run") || !displaySummary.includes("not found in this run")) {
+    if (!rawSummary.includes("not found in this run")) {
       return false;
     }
   }
@@ -551,10 +568,11 @@ async function parseOneRuleResult(
 async function ruleResults(
   dir: DirHandle,
   doc: JsonObject,
+  stepLabels: readonly string[],
 ): Promise<RustEvidenceRuleResult[] | undefined> {
   if (doc.ruleResults === undefined) return [];
   if (!Array.isArray(doc.ruleResults)) return undefined;
-  const declared = declaredRuleArtifacts(doc);
+  const declared = declaredRuleArtifacts(doc, stepLabels);
   if (declared === undefined) return undefined;
   const results: RustEvidenceRuleResult[] = [];
   const seenRaw = new Set<string>();
@@ -594,7 +612,8 @@ async function readEvidenceIn(dir: DirHandle): Promise<RustEvidenceRun | undefin
   try {
     const doc = object(await readDocument(dir));
     if (!validIdentity(doc, runId)) return result;
-    const parsedRules = await ruleResults(dir, doc);
+    const stepLabels = buildUniqueStepLabels(doc);
+    const parsedRules = await ruleResults(dir, doc, stepLabels);
     if (parsedRules === undefined) return result;
     return {
       ...result, state: "valid", projectId: text(doc.projectId), createdAt: text(doc.createdAt),
@@ -606,8 +625,8 @@ async function readEvidenceIn(dir: DirHandle): Promise<RustEvidenceRun | undefin
       }),
       limitations: array(doc.limitations).filter(item => typeof item === "string").map(text),
       ...(await readScreenshots(dir, doc)),
-      captures: captures(doc),
-      artifacts: await textArtifacts(dir, doc),
+      captures: captures(doc, stepLabels),
+      artifacts: await textArtifacts(dir, doc, stepLabels),
       ruleResults: parsedRules,
     };
   } catch {
