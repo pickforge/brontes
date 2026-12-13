@@ -37,7 +37,7 @@ This registers both `pickforge-lab` (isolated sessions and evidence) and `pickfo
 
 ### 3. Register the workspace's `ng mcp` alongside Pickforge
 
-Run `ng mcp` through the workspace's local Angular CLI rather than downloading an unrelated version from npm. Pass `--root` to supply initial workspace root paths when your MCP client does not provide roots on its own (an MCP client can still replace those roots via MCP roots), and add `--local-only` if you want to disable `search_documentation` network requests:
+Start your agent from the Angular workspace root, or set the Angular MCP process working directory to that root. Run `ng mcp` through the workspace's local Angular CLI rather than downloading an unrelated version from npm. Pass `--root` to supply initial workspace root paths when your MCP client does not provide roots on its own (an MCP client can still replace those roots via MCP roots), and add `--local-only` if you want to disable `search_documentation` network requests:
 
 ```json
 {
@@ -66,16 +66,17 @@ Use `./node_modules/.bin/ng` directly if your harness runs without `npx` on `PAT
    - `pickforge-lab-browser` looks up the project's single live browser session on startup and exits if none exists yet.
    - Either create the browser session before launching the agent (`pickforge-lab session create --type browser`), or create it from `pickforge-lab` via `session_create` (`type: "browser"`) and then reconnect `pickforge-lab-browser` in your agent harness (for example `/mcp` in Claude Code) without restarting `pickforge-lab`.
 2. **Start and wait for the dev server via `angular-cli`**:
-   - Call `list_projects` to confirm the target project name.
+   - Call `list_projects` to confirm the target project's name, its workspace directory (the directory containing `angular.json`), and which targets it defines.
+   - Pass both the project name and that workspace directory to `devserver_start`, `devserver_wait_for_build`, `devserver_stop`, and `run_target`.
    - Call `devserver_start` (which picks a free local port by default) and note the `address` it returns.
-   - Call `devserver_wait_for_build` and inspect both `status` and the latest build logs (`logs`). Because Angular CLI `22.3.1` can report `status: "success"` after an initial build failure, verify that the latest build logs show no compilation errors and that the returned `address` responds before opening the app; retry `devserver_wait_for_build` if `status` is `timeout` or `unknown`.
+   - Call `devserver_wait_for_build` and inspect both `status` and the build logs (`logs`). Because Angular CLI `22.3.1` can report `status: "success"` after an initial build failure, verify the latest build completion and its diagnostics; use the listening URL printed in the Angular startup logs when it differs from `address` (for example with HTTPS or a `PORT` override), and verify that URL responds before opening the app. Retry `devserver_wait_for_build` if `status` is `timeout` or `unknown`.
 3. **Inspect the live app in the Pickforge browser session**:
-   - Once the latest build logs are clean and the `address` responds, open it through `pickforge-lab-browser`, exercise the changed flow, and inspect live DOM, console errors, and network requests.
+   - Once the build completes and the actual listening URL responds, open it through `pickforge-lab-browser`, exercise the changed flow, and inspect live DOM, console errors, and network requests.
    - Capture and inspect an inline PNG screenshot through `pickforge-lab-browser` so the screenshot is recorded in the active browser evidence run.
 4. **Iterate and re-verify**:
    - Edit Angular components or templates.
-   - Poll `devserver_wait_for_build` for fresh build logs after each edit (if the file watcher takes longer than a second to pick up the edit, an immediate call can return the previous build's `status: "success"` and logs). Stop and fix compilation errors from a fresh failed build before polling again; if the logs stay unchanged after a short wait, check whether the dev server saw the edit. Run any unit test and lint targets shown by `list_projects` separately with `run_target`.
-   - Re-check the running app in the Pickforge browser session to confirm the edit is live with zero client errors, and capture a fresh inline PNG screenshot through `pickforge-lab-browser`.
+   - Poll `devserver_wait_for_build` and compare the logs with the previous poll (if the file watcher takes longer than a second to pick up the edit, an immediate call can return the previous build's `status: "success"` and logs). Check the latest build completion and its diagnostics—earlier errors can remain in the output when progress is disabled. Stop and fix compilation errors from a fresh failed build before polling again; if the logs stay unchanged after a short wait, check whether the dev server saw the edit. Run any unit test and lint targets shown by `list_projects` separately with `run_target`.
+   - Confirm the current edit is live in the Pickforge browser session with zero client errors, and capture a fresh inline PNG screenshot through `pickforge-lab-browser` before recording evidence.
 5. **Record evidence and finalize**:
    - Keep the browser session ID returned when you created the session.
    - Call `artifact_list` on `pickforge-lab` to get candidate Lab run IDs (the list omits session IDs).
