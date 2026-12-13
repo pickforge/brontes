@@ -2171,10 +2171,11 @@ fn is_invisible_display_char(ch: char) -> bool {
 }
 
 fn display_collision_key(label: &str) -> String {
-    label
+    let stripped: String = label
         .chars()
         .filter(|&ch| !is_invisible_display_char(ch))
-        .collect()
+        .collect();
+    stripped.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub(super) fn disambiguate_markdown_labels(bases: &[String]) -> Vec<String> {

@@ -1432,6 +1432,30 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
             "phase": "step:save\u{FEFF}",
             "evidence": ["T1"],
             "summary": "Third."
+        },
+        {
+            "id": "save \u{180F} now",
+            "title": "Invisible between spaces",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save",
+            "evidence": ["T1"],
+            "summary": "Fourth."
+        },
+        {
+            "id": "save now",
+            "title": "Plain space",
+            "source": "examples/local-rules-verdicts/rules.md",
+            "version": "1.0",
+            "method": "tree-check",
+            "status": "unverified",
+            "scope": "Form",
+            "phase": "step:save",
+            "evidence": ["T1"],
+            "summary": "Fifth."
         }
     ]);
     let zw_rec = record_at(
@@ -1462,6 +1486,14 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
     );
     assert!(
         zw_report.contains("- **R — Labels** — Check"),
+        "{zw_report}"
+    );
+    assert!(
+        zw_report.contains("- **save \u{180F} now (3)** — Invisible between spaces"),
+        "{zw_report}"
+    );
+    assert!(
+        zw_report.contains("- **save now (4)** — Plain space"),
         "{zw_report}"
     );
     // Legacy recordings without ruleResults just under the 1 MiB input limit still succeed even

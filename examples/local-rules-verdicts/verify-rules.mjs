@@ -77,6 +77,7 @@ const PRESETS = {
     scenario: "Patient intake rules check (seeded failures)",
     uiTree: path.join(EXAMPLE_DIR, "fixtures/seeded-failure/ui-tree.xml"),
     logcat: path.join(EXAMPLE_DIR, "fixtures/seeded-failure/logcat.txt"),
+    logMarker: "preset-seeded-failure",
     capturedAt: "2026-10-28T16:00:00Z",
     appBuild: "examples-intake-0.1.0-debug",
     observed: { density: 420, fontScale: 1.0, darkMode: false, locale: "en-US" },
@@ -85,6 +86,7 @@ const PRESETS = {
     scenario: "Patient intake rules check (logcat canary leak fixed)",
     uiTree: path.join(EXAMPLE_DIR, "fixtures/seeded-failure/ui-tree.xml"),
     logcat: path.join(EXAMPLE_DIR, "fixtures/after-fix/logcat.txt"),
+    logMarker: "preset-after-fix",
     capturedAt: "2026-10-28T16:05:00Z",
     appBuild: "examples-intake-0.1.0-debug",
     observed: { density: 420, fontScale: 1.0, darkMode: false, locale: "en-US" },
@@ -93,6 +95,7 @@ const PRESETS = {
     scenario: "Patient intake rules check (all seeded failures fixed)",
     uiTree: path.join(EXAMPLE_DIR, "fixtures/after-fix/ui-tree.xml"),
     logcat: path.join(EXAMPLE_DIR, "fixtures/after-fix/logcat.txt"),
+    logMarker: "preset-after-fix",
     capturedAt: "2026-10-28T16:10:00Z",
     appBuild: "examples-intake-0.1.0-debug",
     observed: { density: 420, fontScale: 1.0, darkMode: false, locale: "en-US" },
@@ -1218,8 +1221,27 @@ function buildLiveObserved(values) {
 }
 
 function hasLiveFlags(values) {
-  const keys = ["ui-tree", "logcat", "density", "app-build", "locale", "font-scale", "dark-mode", "captured-at"];
+  const keys = [
+    "ui-tree",
+    "logcat",
+    "log-marker",
+    "density",
+    "app-build",
+    "locale",
+    "font-scale",
+    "dark-mode",
+    "captured-at",
+  ];
   return keys.some((key) => values[key] !== undefined);
+}
+
+function parseOptionalLogMarker(raw) {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 200 || hasControlOrBidi(trimmed)) {
+    throw new Error("--log-marker must be a non-empty single-line token (<= 200 chars) without control characters");
+  }
+  return trimmed;
 }
 
 function parseOptions(argv) {
@@ -1230,6 +1252,7 @@ function parseOptions(argv) {
       rules: { type: "string", default: DEFAULT_RULES_PATH },
       "ui-tree": { type: "string" },
       logcat: { type: "string" },
+      "log-marker": { type: "string" },
       density: { type: "string" },
       "font-scale": { type: "string" },
       "dark-mode": { type: "string" },
@@ -1252,6 +1275,7 @@ function parseOptions(argv) {
       scenario: values.scenario ?? "Patient intake rules check",
       uiTree: path.resolve(values["ui-tree"]),
       logcat: path.resolve(values.logcat),
+      logMarker: parseOptionalLogMarker(values["log-marker"]),
       capturedAt: values["captured-at"],
       appBuild: values["app-build"],
       observed: buildLiveObserved(values),
@@ -1267,6 +1291,7 @@ function parseOptions(argv) {
     scenario: values.scenario ?? preset.scenario,
     uiTree: preset.uiTree,
     logcat: preset.logcat,
+    logMarker: preset.logMarker,
     capturedAt: preset.capturedAt,
     appBuild: preset.appBuild,
     observed: preset.observed,
@@ -1643,9 +1668,36 @@ function buildTreeRule(id, meta, check, findings, treeCaptureError) {
   };
 }
 
+const THREADTIME_MARKER_RE =
+  /^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+[VDIWEFA]\s+PickforgeRulesStart\s*:\s*(.*)$/;
+const BRIEF_MARKER_RE = /^[VDIWEFA]\/PickforgeRulesStart(?:\(\s*\d+\))?:\s*(.*)$/;
 const THREADTIME_SAVE_RE =
   /^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+[VDIWEFA]\s+PatientIntake\s*:\s*Saved intake record\b/;
 const BRIEF_SAVE_RE = /^[VDIWEFA]\/PatientIntake(?:\(\s*\d+\))?:\s*Saved intake record\b/;
+
+function extractRunMarkerLine(line) {
+  const m = THREADTIME_MARKER_RE.exec(line) ?? BRIEF_MARKER_RE.exec(line);
+  return m ? m[1].trim() : null;
+}
+
+function sliceLogAfterRunMarker(logs, logMarker) {
+  if (!logMarker) {
+    return {
+      ok: false,
+      summary:
+        "No --log-marker was supplied to confirm the start of this run in logcat; emit a unique PickforgeRulesStart marker before driving the flow so earlier evicted lines cannot masquerade as a clean run.",
+    };
+  }
+  const lines = logs.split(/\r?\n/);
+  const markerIdx = lines.findIndex((line) => extractRunMarkerLine(line.trim()) === logMarker);
+  if (markerIdx === -1) {
+    return {
+      ok: false,
+      summary: `Captured logcat does not contain the run-start marker "${logMarker}" under tag PickforgeRulesStart; earlier log lines may have been evicted, so the synthetic canary check could not be verified.`,
+    };
+  }
+  return { ok: true, scopedText: lines.slice(markerIdx + 1).join("\n") };
+}
 
 function hasExercisedSaveLogRecord(logs) {
   const lines = logs
@@ -1655,27 +1707,35 @@ function hasExercisedSaveLogRecord(logs) {
   return lines.some((line) => THREADTIME_SAVE_RE.test(line) || BRIEF_SAVE_RE.test(line));
 }
 
-function buildLogcatRule(meta, decodedLog) {
+function unverifiedLogcatResult(id, meta, scope, summary) {
+  return {
+    id,
+    title: meta.rules.get(id),
+    source: meta.source,
+    version: meta.version,
+    method: "log-search",
+    status: "unverified",
+    scope,
+    phase: "before",
+    evidence: ["Intake logcat"],
+    summary,
+  };
+}
+
+function buildLogcatRule(meta, decodedLog, logMarker) {
   const id = "R-PRIV-LOGCAT-CANARY";
   const scope = "PatientIntakeActivity save flow";
   if (!meta.matchesImplemented.get(id)) {
     return unverifiedRuleMismatch(id, meta, "log-search", scope, "Intake logcat");
   }
   if (!decodedLog.ok) {
-    return {
-      id,
-      title: meta.rules.get(id),
-      source: meta.source,
-      version: meta.version,
-      method: "log-search",
-      status: "unverified",
-      scope,
-      phase: "before",
-      evidence: ["Intake logcat"],
-      summary: decodedLog.summary,
-    };
+    return unverifiedLogcatResult(id, meta, scope, decodedLog.summary);
   }
-  const logs = decodedLog.text;
+  const scoped = sliceLogAfterRunMarker(decodedLog.text, logMarker);
+  if (!scoped.ok) {
+    return unverifiedLogcatResult(id, meta, scope, scoped.summary);
+  }
+  const logs = scoped.scopedText;
   const matched = SYNTHETIC_CANARIES.filter((canary) => logs.includes(canary));
   if (matched.length > 0) {
     return {
@@ -1691,20 +1751,21 @@ function buildLogcatRule(meta, decodedLog) {
       summary: `Synthetic canary identifier(s) matched in logcat: ${matched.join(", ")}.`,
     };
   }
-  if (!hasExercisedSaveLogRecord(logs)) {
-    return {
+  if (logs.includes("[REDACTED]")) {
+    return unverifiedLogcatResult(
       id,
-      title: meta.rules.get(id),
-      source: meta.source,
-      version: meta.version,
-      method: "log-search",
-      status: "unverified",
+      meta,
       scope,
-      phase: "before",
-      evidence: ["Intake logcat"],
-      summary:
-        "Captured logcat does not contain an exercised PatientIntake save-flow record (empty or buffer header only); synthetic canary check could not be verified.",
-    };
+      "Run-scoped logcat contains [REDACTED] placeholders that could hide a synthetic canary; inspect the unredacted run-scoped stream before redacting for storage.",
+    );
+  }
+  if (!hasExercisedSaveLogRecord(logs)) {
+    return unverifiedLogcatResult(
+      id,
+      meta,
+      scope,
+      "Captured logcat after the run-start marker does not contain an exercised PatientIntake save-flow record; synthetic canary check could not be verified.",
+    );
   }
   return {
     id,
@@ -1982,7 +2043,7 @@ function resolveAfterSummary(outcome) {
 }
 
 export function evaluateLocalRules(options) {
-  const { scenario, uiTree, logcat, observed = {}, appBuild, capturedAt, projectDir } = options;
+  const { scenario, uiTree, logcat, logMarker, observed = {}, appBuild, capturedAt, projectDir } = options;
   const meta = parseMarkdownRules(options.rulesPath ?? DEFAULT_RULES_PATH, projectDir);
   const decodedTree = readCheckedCaptureFile(uiTree, "UI tree", "android-ui-tree", capturedAt);
   const decodedLog = readCheckedCaptureFile(logcat, "logcat", "android-logcat", capturedAt);
@@ -2007,7 +2068,7 @@ export function evaluateLocalRules(options) {
   const ruleResults = [
     buildTreeRule("R-A11Y-LABEL", meta, byCheck.get(ANDROID_A11Y_HEURISTIC_CHECKS.unlabeledClickable), unlabeled, treeCaptureError),
     buildTreeRule("R-A11Y-TARGET-48DP", meta, byCheck.get(ANDROID_A11Y_HEURISTIC_CHECKS.smallTouchTarget), smallTargets, treeCaptureError),
-    buildLogcatRule(meta, decodedLog),
+    buildLogcatRule(meta, decodedLog, logMarker),
     buildContrastRule(meta),
     ...meta.extraRules.map((extra) => buildUnsupportedRule(extra, meta)),
   ];

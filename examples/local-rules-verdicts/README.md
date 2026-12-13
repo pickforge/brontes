@@ -39,12 +39,15 @@ export PICKFORGE_BIN="$PWD/target/debug/pickforge"
 (cd examples/local-rules-verdicts && gradle :app:assembleDebug)
 adb install -r examples/local-rules-verdicts/app/build/outputs/apk/debug/app-debug.apk
 
-# 3. Clear logcat, launch the intake screen, and tap "Save intake"
+# 3. Clear logcat, emit a unique run-start marker, launch the intake screen, and tap "Save intake"
+RUN_MARKER="intake-run-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 adb logcat -c
+adb shell log -t PickforgeRulesStart "$RUN_MARKER"
 adb shell am start -n dev.pickforge.examples.intake/.PatientIntakeActivity
 adb shell uiautomator dump /sdcard/intake-ui.xml
 adb exec-out cat /sdcard/intake-ui.xml > /tmp/intake-ui.xml
-# Tap the "Save intake" button on the emulator (or via Pickforge Android tap), then capture the full logcat buffer:
+# Tap the "Save intake" button on the emulator (or via Pickforge Android tap), then capture the raw logcat buffer
+# (verify-rules.mjs searches the raw run-scoped stream before pickforge evidence record redacts it for storage):
 adb logcat -d -v threadtime > /tmp/intake-logcat.txt
 DENSITY="$(adb shell wm density | awk '/Override density|Physical density/{d=$NF} END{print d}')"
 
@@ -52,6 +55,7 @@ DENSITY="$(adb shell wm density | awk '/Override density|Physical density/{d=$NF
 node examples/local-rules-verdicts/verify-rules.mjs \
   --ui-tree /tmp/intake-ui.xml \
   --logcat /tmp/intake-logcat.txt \
+  --log-marker "$RUN_MARKER" \
   --density "$DENSITY" \
   --app-build examples-intake-0.1.0-debug \
   | "$PICKFORGE_BIN" evidence record --project-dir examples/local-rules-verdicts --input -

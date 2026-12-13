@@ -1,2 +1,3 @@
+10-28 16:04:59.900  4201  4201 I PickforgeRulesStart: preset-after-fix
 10-28 16:05:00.100  4201  4201 I PatientIntake: Opened synthetic intake form
 10-28 16:05:01.250  4201  4201 I PatientIntake: Saved intake record status=ok

@@ -33,7 +33,7 @@ Classify each rule into exactly one method:
 | Method | Use when | Required evidence | Verdict discipline |
 | --- | --- | --- | --- |
 | `tree-check` | Inspecting UI semantics, labels, roles, or touch-target bounds (`pickforge-lab android ui-tree --raw --out /absolute/path.xml` + `analyzeUiTreeAccessibility`, or DevTools accessibility tree). | Captured raw XML UI tree (`android-ui-tree` / `devtools-accessibility`) and observed `density` for `dp` calculations. | `passed` or `failed` with exact node findings; `unverified` if the tree or density is unavailable. |
-| `log-search` | Checking runtime logs (`pickforge-lab android logcat` or `devtools-console`) for forbidden synthetic canaries or leaks. | Captured log artifact (`android-logcat` / `devtools-console`). | `failed` if any canary matches; `passed` ONLY with `"not found in this run"` in the summary (never claim proof of absence). |
+| `log-search` | Checking runtime logs (`adb logcat` / `pickforge-lab android logcat` or `devtools-console`) for forbidden synthetic canaries or leaks. | Captured log artifact (`android-logcat` / `devtools-console`, redacted on storage/output). | `failed` if any canary matches; `passed` ONLY with `"not found in this run"` in the summary after searching the unredacted run-scoped stream from an observed run-start marker (never claim proof of absence); `unverified` if the start marker is missing or redaction could hide a canary. |
 | `screenshot-review` | Visual layout, overlap, clipping, or rendered state inspected from a real screenshot (`pickforge-lab android screenshot` / `desktop screenshot`). | Captured screenshot artifact reviewed by the agent. | `passed` or `failed` citing what was visually observed. |
 | `uncheckable` | Pickforge cannot verify the rule from available runtime artifacts (for example color contrast ratio without pixel sampling, encryption at rest, or server-side retention). | Optional supporting context; never fabricate artifacts. | ALWAYS `unverified` — NEVER mark an uncheckable rule `passed`. |
 
@@ -56,16 +56,25 @@ For the three core local rules on Android:
    shorter than `48dp` fails the rule. If density or a complete tree is
    unavailable, mark the rule `unverified`.
 3. **Synthetic patient identifiers never reach logcat** (`log-search`): scope
-   logcat to the current run before driving the action (clear the ring buffer
-   with `pickforge-lab android logcat --clear` or record a unique run-start
-   marker before exercising the flow), then capture with
-   `pickforge-lab android logcat --lines <N>` using a large enough line count
-   so the run-start boundary is present in the captured log. If logs from
-   before the action were evicted or the start of the run cannot be confirmed,
-   mark the rule `unverified`. Search the run-scoped capture for the exact
-   canary tokens: if found, mark `failed`; if none match across the confirmed
-   run interval, mark `passed` and state `"not found in this run"` (never
-   claim proof of absence across untested code paths).
+   logcat to the current run before driving the action by emitting an observable
+   unique run-start marker (for example, optionally clearing with
+   `pickforge-lab android logcat --clear` and then always writing
+   `adb shell log -t PickforgeRulesStart "<unique-run-id>"` before exercising
+   the flow). Capture the log stream with a large enough window so that exact
+   marker is present, and discard all lines at or before that marker; if the
+   marker is missing (evicted or omitted), mark the rule `unverified` (never
+   `passed`). Because `pickforge-lab android logcat` redacts secrets before
+   returning output (for example turning `token=PAT-SYNTH-0042` into
+   `token=[REDACTED]`), search the unredacted run-scoped stream for the known
+   synthetic canaries **before** redaction while keeping redaction enabled for
+   any output or stored evidence artifact (`pickforge evidence record` always
+   redacts ingested text files before storing them). If only redacted log text
+   is available and it cannot confirm whether a canary appeared before masking
+   (for example `[REDACTED]` appears in the run-scoped interval), mark the rule
+   `unverified`. If any canary matches after the run-start marker, mark
+   `failed`; if none match across the confirmed unredacted run interval, mark
+   `passed` and state `"not found in this run"` (never claim proof of absence
+   across untested code paths).
 
 ## 4. Fix and re-verify
 
