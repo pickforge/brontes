@@ -1088,11 +1088,11 @@ function parseSections(rawSections, rulesPath) {
     );
   }
   const parsed = rawSections.map((entry) => {
-    const named = /^([^:]*):[ \t\n]+([\s\S]+)$/.exec(entry.rawHeading);
+    const named = /^([^:]*):(?:[ \t\n]+([\s\S]*)|[ \t\n]*)$/.exec(entry.rawHeading);
     return {
       entry,
       explicitId: named ? named[1].replace(/^ +| +$/g, "") : null,
-      rawTitle: named ? normalizeClause(named[2]) : entry.headingText,
+      rawTitle: named ? normalizeClause(named[2] ?? "") : entry.headingText,
     };
   });
   const explicitIds = new Set();

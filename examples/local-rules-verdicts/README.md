@@ -29,9 +29,11 @@ Pickforge evidence recording (`pickforge evidence record`).
 With the Android SDK, Gradle, `adb`, and an Android emulator available:
 
 ```sh
-# 1. Initialize Pickforge for this Android example project
+# 1. Build the workspace + Rust CLI and initialize Pickforge for this Android example project
 bun run build
-pickforge init --project-dir examples/local-rules-verdicts --pack android
+cargo build -p pickforge-brontes --bin pickforge
+export PICKFORGE_BIN="$PWD/target/debug/pickforge"
+"$PICKFORGE_BIN" init --project-dir examples/local-rules-verdicts --pack android
 
 # 2. Build and install the debug APK with seeded failures
 (cd examples/local-rules-verdicts && gradle :app:assembleDebug)
@@ -52,7 +54,7 @@ node examples/local-rules-verdicts/verify-rules.mjs \
   --logcat /tmp/intake-logcat.txt \
   --density "$DENSITY" \
   --app-build examples-intake-0.1.0-debug \
-  | pickforge evidence record --project-dir examples/local-rules-verdicts --input -
+  | "$PICKFORGE_BIN" evidence record --project-dir examples/local-rules-verdicts --input -
 ```
 
 To verify a fix and rerun:
@@ -69,23 +71,28 @@ To verify a fix and rerun:
 
 ## Replay saved fixtures (no emulator required)
 
-Build the workspace once (`bun run build`), initialize a base project receipt
-for the example directory (no Android SDK or emulator needed), then pipe the
-presets into `pickforge evidence record`:
+Build the JavaScript packages and the Rust `pickforge` CLI once, point
+`PICKFORGE_BIN` at the built binary so both initialization and recording use
+the same recorder, initialize a base project receipt for the example directory
+(no Android SDK or emulator needed), then pipe the presets into
+`"$PICKFORGE_BIN" evidence record`:
 
 ```sh
-# 0. Initialize the example project once (choose your installed harness, e.g. codex or claude)
-pickforge init --pack base --harness codex --project-dir examples/local-rules-verdicts
+# 0. Build the workspace + Rust CLI and initialize the example project once
+bun run build
+cargo build -p pickforge-brontes --bin pickforge
+export PICKFORGE_BIN="$PWD/target/debug/pickforge"
+"$PICKFORGE_BIN" init --pack base --harness codex --project-dir examples/local-rules-verdicts
 
 # 1. Detect all three seeded failures (plus one uncheckable rule marked unverified)
 node examples/local-rules-verdicts/verify-rules.mjs --preset seeded-failure \
-  | pickforge evidence record --project-dir examples/local-rules-verdicts --input -
+  | "$PICKFORGE_BIN" evidence record --project-dir examples/local-rules-verdicts --input -
 
 # 2. Fix one failure (remove synthetic canary from logcat) and verify the rerun
 node examples/local-rules-verdicts/verify-rules.mjs --preset after-fixing-logcat \
-  | pickforge evidence record --project-dir examples/local-rules-verdicts --input -
+  | "$PICKFORGE_BIN" evidence record --project-dir examples/local-rules-verdicts --input -
 
 # 3. Fix all checkable failures; R-A11Y-CONTRAST stays unverified
 node examples/local-rules-verdicts/verify-rules.mjs --preset after-fix \
-  | pickforge evidence record --project-dir examples/local-rules-verdicts --input -
+  | "$PICKFORGE_BIN" evidence record --project-dir examples/local-rules-verdicts --input -
 ```
