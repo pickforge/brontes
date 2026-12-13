@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,8 +23,27 @@ import {
 } from "../src/index.js";
 
 // The repo's test runtime for separate-process workers; see takeover.test.ts
-// for why `--conditions=development` is needed.
-const BUN = /[\\/]bun$/.test(process.execPath) ? process.execPath : "bun";
+// for why `--conditions=development` is needed. Resolve the real bun binary
+// under the caller's intact environment so version-manager shims (mise, asdf,
+// proto, volta) that depend on $HOME or $XDG_DATA_HOME still work inside a
+// session's private HOME (#490).
+function resolveBunBinary(): string {
+  if (/[\\/]bun$/.test(process.execPath)) return process.execPath;
+  const probe = spawnSync("bun", ["-e", "process.stdout.write(process.execPath)"], {
+    encoding: "utf8",
+    timeout: 5_000,
+    killSignal: "SIGKILL",
+  });
+  const resolved =
+    probe.error === undefined && probe.status === 0 && probe.signal === null
+      ? probe.stdout.trim()
+      : "";
+  if (resolved !== "") return resolved;
+  const detail = probe.error
+    ? String(probe.error)
+    : `status=${String(probe.status)} signal=${String(probe.signal)} stderr=${probe.stderr.trim()}`;
+  throw new Error(`Failed to resolve bun executable: ${detail}`);
+}
 const destroyInsideWorker = fileURLToPath(
   new URL("./workers/destroy-inside-worker.ts", import.meta.url),
 );
@@ -55,6 +75,7 @@ const env: EnvLike = {
   AT_SPI_BUS_ADDRESS: "unix:path=/run/user/1000/at-spi/bus_0",
   GTK_A11Y: "atspi",
   NO_AT_BRIDGE: "0",
+  BRONTES_HOME: undefined,
   PICKFORGE_HOME: path.join(tmpRoot, "state"),
 };
 
@@ -262,7 +283,7 @@ describeWithXvfb("desktop session containment", () => {
     const logPath = path.join(desktopSessionLogDir(handle.id, env), "bun.log");
     const launched = await launchApp({
       display: handle.display,
-      command: BUN,
+      command: resolveBunBinary(),
       args: [
         "--conditions=development",
         destroyInsideWorker,
@@ -284,9 +305,13 @@ describeWithXvfb("desktop session containment", () => {
       expect(String(launched.error)).toMatch(/exited immediately/);
     }
 
-    expect(await waitUntil(() => fs.existsSync(report), 60_000)).toBe(true);
-    const written = JSON.parse(fs.readFileSync(report, "utf8"));
+    const reportReady = await waitUntil(() => fs.existsSync(report), 60_000);
     const log = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "";
+    expect(
+      reportReady,
+      `destroy-inside report missing; launched=${"app" in launched ? `pid:${launched.app.pid}` : String(launched.error)}\nlog: ${log}`,
+    ).toBe(true);
+    const written = JSON.parse(fs.readFileSync(report, "utf8"));
     expect(written, `worker: ${JSON.stringify(written)}\nlog: ${log}`).toMatchObject({
       ok: true,
     });
