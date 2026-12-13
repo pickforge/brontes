@@ -33,7 +33,7 @@ This registers both `pickforge-lab` (isolated sessions and evidence) and `pickfo
 
 ### 3. Register the workspace's `ng mcp` alongside Pickforge
 
-Run `ng mcp` through the workspace's local Angular CLI rather than downloading an unrelated version from npm. Pass `--root` to scope filesystem access to the workspace (and `--local-only` if you want to disable `search_documentation` network requests):
+Run `ng mcp` through the workspace's local Angular CLI rather than downloading an unrelated version from npm. Pass `--root` to supply initial workspace root paths when your MCP client does not provide roots on its own (an MCP client can still replace those roots via MCP roots), and add `--local-only` if you want to disable `search_documentation` network requests:
 
 ```json
 {
@@ -58,17 +58,19 @@ Use `./node_modules/.bin/ng` directly if your harness runs without `npx` on `PAT
 
 ## Recommended verification loop
 
-1. **Start and wait for the dev server via `angular-cli`**:
+1. **Create an isolated Pickforge browser session (and connect the relay)**:
+   - `pickforge-lab-browser` looks up the project's single live browser session on startup and exits if none exists yet.
+   - Either create the browser session before launching the agent (`pickforge-lab session create --type browser`), or create it from `pickforge-lab` via `session_create` (`type: "browser"`) and then reconnect `pickforge-lab-browser` in your agent harness (for example `/mcp` in Claude Code) without restarting `pickforge-lab`.
+2. **Start and wait for the dev server via `angular-cli`**:
    - Call `list_projects` to confirm the target project name.
-   - Call `devserver_start`, then `devserver_wait_for_build` until the initial build succeeds and reports the local URL (typically `http://localhost:4200`).
-2. **Create an isolated Pickforge browser session**:
-   - Create a browser session (`pickforge-lab session create --type browser` or MCP `session_create` with `type: "browser"`).
-   - Connect through `pickforge-lab-browser` (the Chrome DevTools MCP relay starts once a live browser session exists for the project).
-   - Open the dev server URL in the lab browser to inspect live DOM, console errors, network requests, and screenshots.
-3. **Iterate and re-verify**:
+   - Call `devserver_start` (which picks a free local port by default) and note the `address` it returns.
+   - Call `devserver_wait_for_build` to wait for the initial build status and logs.
+3. **Inspect the live app in the Pickforge browser session**:
+   - Open the `address` returned by `devserver_start` through `pickforge-lab-browser` to inspect live DOM, console errors, network requests, and screenshots.
+4. **Iterate and re-verify**:
    - Edit Angular components or templates.
    - Call `devserver_wait_for_build` to confirm the incremental rebuild succeeded (or `run_target` to run unit/lint targets).
    - Re-check the running app in the Pickforge browser session to confirm runtime behavior and zero client errors.
-4. **Clean up and record evidence**:
-   - Call `devserver_stop` when finished so `ng serve` does not linger.
-   - Record screenshots, checks, and verdicts with `pickforge evidence record` (or the active session's Pickforge evidence run).
+5. **Clean up and finalize evidence**:
+   - Call `devserver_stop` so `ng serve` does not linger.
+   - Record your explicit outcome (`evidence_outcome`) and destroy the Pickforge browser session (`session_destroy` or `pickforge-lab session destroy <id>`) so isolated Chrome exits and its evidence run finalizes (or record standalone evidence with `pickforge evidence record`).
