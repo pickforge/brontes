@@ -263,7 +263,7 @@ function canListMarkerInterruptParagraph(line) {
   if (!m) return false;
   const markerEnd = m[1].length + m[2].length;
   if (/^[ \t]*$/.test(line.slice(markerEnd))) return false;
-  return /^[-+*]$/.test(m[2]) || m[2] === "1." || m[2] === "1)";
+  return /^[-+*]$/.test(m[2]) || /^0*1[.)]$/.test(m[2]);
 }
 
 function canInterruptParagraph(line) {
