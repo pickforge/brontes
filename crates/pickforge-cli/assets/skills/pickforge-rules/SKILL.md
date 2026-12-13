@@ -42,20 +42,30 @@ Classify each rule into exactly one method:
 For the three core local rules on Android:
 1. **Every tappable control has a label** (`tree-check`): capture the raw XML
    UI tree with `pickforge-lab android ui-tree --raw --out /absolute/path.xml`
-   (the default compact text output omits the XML nodes that the analyzer parses)
-   and run `analyzeUiTreeAccessibility` (`heuristic:android-unlabeled-clickable`)
-   on that XML file, linking the same file as the evidence artifact. Any
+   (the default compact text output omits the XML nodes that the analyzer parses).
+   Check the command's `truncated` flag and confirm the XML closes cleanly
+   (`</hierarchy>`); if truncated, retry with a higher `--max-chars` limit, and
+   if the tree is still incomplete mark the rule `unverified` (never `passed`).
+   Run `analyzeUiTreeAccessibility` (`heuristic:android-unlabeled-clickable`)
+   on that complete XML file and link the same file as the evidence artifact. Any
    clickable node without `text`, `content-desc`, or `hint` fails the rule.
 2. **Tap targets are at least 48dp** (`tree-check`): record observed `density`
    from `wm density` and run `analyzeUiTreeAccessibility`
-   (`heuristic:android-small-touch-target`, using `dp = px * 160 / density`). Any
-   clickable node narrower or shorter than `48dp` fails the rule. If density is
+   (`heuristic:android-small-touch-target`, using `dp = px * 160 / density`) on
+   the same complete, non-truncated raw XML tree. Any clickable node narrower or
+   shorter than `48dp` fails the rule. If density or a complete tree is
    unavailable, mark the rule `unverified`.
-3. **Synthetic patient identifiers never reach logcat** (`log-search`): drive the
-   flow with synthetic canary identifiers, capture `pickforge-lab android logcat`,
-   and search for the exact canary tokens. If found, mark `failed`; if none
-   match, mark `passed` and state `"not found in this run"` (never claim proof of
-   absence across untested code paths).
+3. **Synthetic patient identifiers never reach logcat** (`log-search`): scope
+   logcat to the current run before driving the action (clear the ring buffer
+   with `pickforge-lab android logcat --clear` or record a unique run-start
+   marker before exercising the flow), then capture with
+   `pickforge-lab android logcat --lines <N>` using a large enough line count
+   so the run-start boundary is present in the captured log. If logs from
+   before the action were evicted or the start of the run cannot be confirmed,
+   mark the rule `unverified`. Search the run-scoped capture for the exact
+   canary tokens: if found, mark `failed`; if none match across the confirmed
+   run interval, mark `passed` and state `"not found in this run"` (never
+   claim proof of absence across untested code paths).
 
 ## 4. Fix and re-verify
 

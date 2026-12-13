@@ -420,7 +420,7 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
     { label: "save", summary: "s1", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r1", capturedAt: "2026-04-14T10:00:00Z" }] },
     { label: "save\uFE0F", summary: "s2", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r2", capturedAt: "2026-04-14T10:00:01Z" }] },
     { label: "\u200B", summary: "s3", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r3", capturedAt: "2026-04-14T10:00:02Z" }] },
-    { label: "\u200C", summary: "s4", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r4", capturedAt: "2026-04-14T10:00:03Z" }] },
+    { label: "\u180F", summary: "s4", artifacts: [{ kind: "tree", origin: "android-ui-tree", label: "T", status: "unavailable", reason: "r4", capturedAt: "2026-04-14T10:00:03Z" }] },
   ];
   vsDoc.ruleResults = [
     { ...doc.ruleResults[2], id: "A (B", title: "C", phase: "before", evidence: [] },
