@@ -771,46 +771,144 @@ pub fn detect_android(project_dir: &Path) -> bool {
 
 const NEXTJS_MIN_MAJOR: u64 = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct SemverKey {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreId {
+    Numeric(u64),
+    AlphaNum(String),
+}
+
+impl Ord for PreId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNum(_)) => std::cmp::Ordering::Less,
+            (Self::AlphaNum(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::AlphaNum(a), Self::AlphaNum(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemverVersion {
     major: u64,
     minor: u64,
     patch: u64,
-    is_release: bool,
+    pre: Vec<PreId>,
 }
 
-impl SemverKey {
+impl SemverVersion {
     const fn release(major: u64, minor: u64, patch: u64) -> Self {
         Self {
             major,
             minor,
             patch,
-            is_release: true,
+            pre: Vec::new(),
         }
     }
 
-    const fn prerelease(major: u64, minor: u64, patch: u64) -> Self {
+    fn pre_zero(major: u64, minor: u64, patch: u64) -> Self {
         Self {
             major,
             minor,
             patch,
-            is_release: false,
+            pre: vec![PreId::Numeric(0)],
         }
+    }
+
+    const fn tuple(&self) -> (u64, u64, u64) {
+        (self.major, self.minor, self.patch)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl Ord for SemverVersion {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.tuple().cmp(&other.tuple()).then_with(|| {
+            match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            }
+        })
+    }
+}
+
+impl PartialOrd for SemverVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PartialVersion {
     major: u64,
     minor: Option<u64>,
     patch: Option<u64>,
-    has_prerelease: bool,
+    pre: Vec<PreId>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct SemverBound {
-    key: SemverKey,
-    inclusive: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CmpOp {
+    Ge,
+    Gt,
+    Le,
+    Lt,
+    Eq,
+}
+
+#[derive(Debug, Clone)]
+struct PrimitiveCmp {
+    op: CmpOp,
+    version: SemverVersion,
+    explicit_pre: bool,
+}
+
+impl PrimitiveCmp {
+    fn new(op: CmpOp, version: SemverVersion, explicit_pre: bool) -> Self {
+        Self {
+            op,
+            version,
+            explicit_pre,
+        }
+    }
+
+    fn matches(&self, candidate: &SemverVersion) -> bool {
+        match self.op {
+            CmpOp::Ge => candidate >= &self.version,
+            CmpOp::Gt => candidate > &self.version,
+            CmpOp::Le => candidate <= &self.version,
+            CmpOp::Lt => candidate < &self.version,
+            CmpOp::Eq => candidate == &self.version,
+        }
+    }
+
+    fn lower_candidate(&self) -> Option<SemverVersion> {
+        match self.op {
+            CmpOp::Eq | CmpOp::Ge => Some(self.version.clone()),
+            CmpOp::Gt if self.version.pre.is_empty() => Some(SemverVersion::release(
+                self.version.major,
+                self.version.minor,
+                self.version.patch.checked_add(1)?,
+            )),
+            CmpOp::Gt => {
+                let mut pre = self.version.pre.clone();
+                pre.push(PreId::Numeric(0));
+                Some(SemverVersion {
+                    major: self.version.major,
+                    minor: self.version.minor,
+                    patch: self.version.patch,
+                    pre,
+                })
+            }
+            CmpOp::Le | CmpOp::Lt => None,
+        }
+    }
 }
 
 fn parse_semver_num(part: &str) -> Option<u64> {
@@ -834,7 +932,25 @@ fn valid_semver_meta(meta: &str) -> bool {
             .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
-fn strip_version_suffixes(raw: &str) -> Option<(&str, bool)> {
+fn parse_prerelease_ids(raw: &str) -> Option<Vec<PreId>> {
+    if raw.is_empty() {
+        return None;
+    }
+    let mut ids = Vec::new();
+    for id in raw.split('.') {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return None;
+        }
+        if id.bytes().all(|b| b.is_ascii_digit()) {
+            ids.push(PreId::Numeric(parse_semver_num(id)?));
+        } else {
+            ids.push(PreId::AlphaNum(id.to_owned()));
+        }
+    }
+    Some(ids)
+}
+
+fn strip_version_suffixes(raw: &str) -> Option<(&str, Vec<PreId>)> {
     let (without_build, build) = match raw.split_once('+') {
         Some((head, tail)) => (head, Some(tail)),
         None => (raw, None),
@@ -845,8 +961,8 @@ fn strip_version_suffixes(raw: &str) -> Option<(&str, bool)> {
         }
     }
     match without_build.split_once('-') {
-        Some((core, pre)) => valid_semver_meta(pre).then_some((core, true)),
-        None => Some((without_build, false)),
+        Some((core, pre)) => Some((core, parse_prerelease_ids(pre)?)),
+        None => Some((without_build, Vec::new())),
     }
 }
 
@@ -855,7 +971,7 @@ fn parse_partial_version(raw: &str) -> Option<PartialVersion> {
     if trimmed.is_empty() {
         return None;
     }
-    let (core, has_prerelease) = strip_version_suffixes(trimmed)?;
+    let (core, pre) = strip_version_suffixes(trimmed)?;
     let parts: Vec<&str> = core.split('.').collect();
     if parts.is_empty() || parts.len() > 3 {
         return None;
@@ -874,118 +990,123 @@ fn parse_partial_version(raw: &str) -> Option<PartialVersion> {
             Some(parse_semver_num(p)?)
         }
     };
-    if has_prerelease && patch.is_none() {
+    if !pre.is_empty() && patch.is_none() {
         return None;
     }
     Some(PartialVersion {
         major,
         minor,
         patch,
-        has_prerelease,
+        pre,
     })
 }
 
-fn partial_lower_key(v: PartialVersion) -> SemverKey {
-    let minor = v.minor.unwrap_or(0);
-    let patch = v.patch.unwrap_or(0);
-    if v.has_prerelease {
-        SemverKey::prerelease(v.major, minor, patch)
-    } else {
-        SemverKey::release(v.major, minor, patch)
+fn partial_lower_version(v: &PartialVersion) -> SemverVersion {
+    SemverVersion {
+        major: v.major,
+        minor: v.minor.unwrap_or(0),
+        patch: v.patch.unwrap_or(0),
+        pre: v.pre.clone(),
     }
 }
 
-fn partial_upper_exclusive(v: PartialVersion) -> Option<SemverKey> {
+fn partial_upper_exclusive(v: &PartialVersion) -> Option<SemverVersion> {
     match (v.minor, v.patch) {
-        (None, _) => v
-            .major
-            .checked_add(1)
-            .map(|m| SemverKey::prerelease(m, 0, 0)),
-        (Some(minor), None) => minor
-            .checked_add(1)
-            .map(|mi| SemverKey::prerelease(v.major, mi, 0)),
+        (None, _) => Some(SemverVersion::pre_zero(v.major.checked_add(1)?, 0, 0)),
+        (Some(minor), None) => Some(SemverVersion::pre_zero(v.major, minor.checked_add(1)?, 0)),
         (Some(_), Some(_)) => None,
     }
 }
 
-fn caret_bounds(v: PartialVersion) -> Option<(Option<SemverBound>, Option<SemverBound>)> {
-    let lower = SemverBound {
-        key: partial_lower_key(v),
-        inclusive: true,
-    };
-    let upper_key = if v.major > 0 {
-        SemverKey::prerelease(v.major.checked_add(1)?, 0, 0)
+fn caret_comparators(v: &PartialVersion) -> Option<Vec<PrimitiveCmp>> {
+    let lower = partial_lower_version(v);
+    let upper = if v.major > 0 {
+        SemverVersion::pre_zero(v.major.checked_add(1)?, 0, 0)
     } else if let Some(minor) = v.minor.filter(|&m| m > 0) {
-        SemverKey::prerelease(0, minor.checked_add(1)?, 0)
+        SemverVersion::pre_zero(0, minor.checked_add(1)?, 0)
     } else if let Some(patch) = v.patch {
-        SemverKey::prerelease(0, 0, patch.checked_add(1)?)
+        SemverVersion::pre_zero(0, 0, patch.checked_add(1)?)
     } else {
-        SemverKey::prerelease(0, 1, 0)
+        SemverVersion::pre_zero(0, 1, 0)
     };
-    Some((
-        Some(lower),
-        Some(SemverBound {
-            key: upper_key,
-            inclusive: false,
-        }),
-    ))
+    let has_pre = !lower.pre.is_empty();
+    Some(vec![
+        PrimitiveCmp::new(CmpOp::Ge, lower, has_pre),
+        PrimitiveCmp::new(CmpOp::Lt, upper, false),
+    ])
 }
 
-fn tilde_bounds(v: PartialVersion) -> Option<(Option<SemverBound>, Option<SemverBound>)> {
-    let lower = SemverBound {
-        key: partial_lower_key(v),
-        inclusive: true,
+fn tilde_comparators(v: &PartialVersion) -> Option<Vec<PrimitiveCmp>> {
+    let lower = partial_lower_version(v);
+    let upper = match v.minor {
+        Some(minor) => SemverVersion::pre_zero(v.major, minor.checked_add(1)?, 0),
+        None => SemverVersion::pre_zero(v.major.checked_add(1)?, 0, 0),
     };
-    let upper_key = match v.minor {
-        Some(minor) => SemverKey::prerelease(v.major, minor.checked_add(1)?, 0),
-        None => SemverKey::prerelease(v.major.checked_add(1)?, 0, 0),
-    };
-    Some((
-        Some(lower),
-        Some(SemverBound {
-            key: upper_key,
-            inclusive: false,
-        }),
-    ))
+    let has_pre = !lower.pre.is_empty();
+    Some(vec![
+        PrimitiveCmp::new(CmpOp::Ge, lower, has_pre),
+        PrimitiveCmp::new(CmpOp::Lt, upper, false),
+    ])
 }
 
-fn exact_or_xrange_bounds(v: PartialVersion) -> (Option<SemverBound>, Option<SemverBound>) {
-    let lower = SemverBound {
-        key: partial_lower_key(v),
-        inclusive: true,
-    };
-    let upper = match partial_upper_exclusive(v) {
-        Some(key) => SemverBound {
-            key,
-            inclusive: false,
-        },
-        None => SemverBound {
-            key: partial_lower_key(v),
-            inclusive: true,
-        },
-    };
-    (Some(lower), Some(upper))
+fn exact_or_xrange_comparators(v: &PartialVersion) -> Vec<PrimitiveCmp> {
+    let lower = partial_lower_version(v);
+    if let Some(upper) = partial_upper_exclusive(v) {
+        vec![
+            PrimitiveCmp::new(CmpOp::Ge, lower, false),
+            PrimitiveCmp::new(CmpOp::Lt, upper, false),
+        ]
+    } else {
+        let has_pre = !lower.pre.is_empty();
+        vec![PrimitiveCmp::new(CmpOp::Eq, lower, has_pre)]
+    }
 }
 
-fn gt_bounds(v: PartialVersion) -> Option<(Option<SemverBound>, Option<SemverBound>)> {
-    let lower = match (v.minor, v.patch) {
-        (None, _) => SemverBound {
-            key: SemverKey::release(v.major.checked_add(1)?, 0, 0),
-            inclusive: true,
-        },
-        (Some(minor), None) => SemverBound {
-            key: SemverKey::release(v.major, minor.checked_add(1)?, 0),
-            inclusive: true,
-        },
-        (Some(_), Some(_)) => SemverBound {
-            key: partial_lower_key(v),
-            inclusive: false,
-        },
-    };
-    Some((Some(lower), None))
+fn gt_comparators(v: &PartialVersion) -> Option<Vec<PrimitiveCmp>> {
+    match (v.minor, v.patch) {
+        (None, _) => Some(vec![PrimitiveCmp::new(
+            CmpOp::Ge,
+            SemverVersion::release(v.major.checked_add(1)?, 0, 0),
+            false,
+        )]),
+        (Some(minor), None) => Some(vec![PrimitiveCmp::new(
+            CmpOp::Ge,
+            SemverVersion::release(v.major, minor.checked_add(1)?, 0),
+            false,
+        )]),
+        (Some(_), Some(_)) => {
+            let lower = partial_lower_version(v);
+            let has_pre = !lower.pre.is_empty();
+            Some(vec![PrimitiveCmp::new(CmpOp::Gt, lower, has_pre)])
+        }
+    }
 }
 
-fn parse_comparator(token: &str) -> Option<(Option<SemverBound>, Option<SemverBound>)> {
+fn lt_comparators(v: &PartialVersion) -> Vec<PrimitiveCmp> {
+    if v.minor.is_none() || v.patch.is_none() {
+        vec![PrimitiveCmp::new(
+            CmpOp::Lt,
+            SemverVersion::pre_zero(v.major, v.minor.unwrap_or(0), v.patch.unwrap_or(0)),
+            false,
+        )]
+    } else {
+        let upper = partial_lower_version(v);
+        let has_pre = !upper.pre.is_empty();
+        vec![PrimitiveCmp::new(CmpOp::Lt, upper, has_pre)]
+    }
+}
+
+fn le_comparators(v: &PartialVersion) -> Vec<PrimitiveCmp> {
+    if let Some(upper) = partial_upper_exclusive(v) {
+        vec![PrimitiveCmp::new(CmpOp::Lt, upper, false)]
+    } else {
+        let upper = partial_lower_version(v);
+        let has_pre = !upper.pre.is_empty();
+        vec![PrimitiveCmp::new(CmpOp::Le, upper, has_pre)]
+    }
+}
+
+fn parse_comparator(token: &str) -> Option<Vec<PrimitiveCmp>> {
     let (op, rest) = if let Some(r) = token.strip_prefix(">=") {
         (">=", r)
     } else if let Some(r) = token.strip_prefix("<=") {
@@ -1005,64 +1126,18 @@ fn parse_comparator(token: &str) -> Option<(Option<SemverBound>, Option<SemverBo
     };
     let v = parse_partial_version(rest)?;
     match op {
-        "^" => caret_bounds(v),
-        "~" => tilde_bounds(v),
-        ">=" => Some((
-            Some(SemverBound {
-                key: partial_lower_key(v),
-                inclusive: true,
-            }),
-            None,
-        )),
-        ">" => gt_bounds(v),
-        "<" => Some((
-            None,
-            Some(SemverBound {
-                key: partial_lower_key(v),
-                inclusive: false,
-            }),
-        )),
-        "<=" => {
-            let upper = match partial_upper_exclusive(v) {
-                Some(key) => SemverBound {
-                    key,
-                    inclusive: false,
-                },
-                None => SemverBound {
-                    key: partial_lower_key(v),
-                    inclusive: true,
-                },
-            };
-            Some((None, Some(upper)))
+        "^" => caret_comparators(&v),
+        "~" => tilde_comparators(&v),
+        ">=" => {
+            let lower = partial_lower_version(&v);
+            let has_pre = !lower.pre.is_empty();
+            Some(vec![PrimitiveCmp::new(CmpOp::Ge, lower, has_pre)])
         }
-        _ => Some(exact_or_xrange_bounds(v)),
+        ">" => gt_comparators(&v),
+        "<" => Some(lt_comparators(&v)),
+        "<=" => Some(le_comparators(&v)),
+        _ => Some(exact_or_xrange_comparators(&v)),
     }
-}
-
-fn merge_lower(current: Option<SemverBound>, next: SemverBound) -> SemverBound {
-    let Some(cur) = current else {
-        return next;
-    };
-    if next.key > cur.key || (next.key == cur.key && !next.inclusive) {
-        next
-    } else {
-        cur
-    }
-}
-
-fn merge_upper(current: Option<SemverBound>, next: SemverBound) -> SemverBound {
-    let Some(cur) = current else {
-        return next;
-    };
-    if next.key < cur.key || (next.key == cur.key && !next.inclusive) {
-        next
-    } else {
-        cur
-    }
-}
-
-fn interval_is_nonempty(lower: SemverBound, upper: SemverBound) -> bool {
-    lower.key < upper.key || (lower.key == upper.key && lower.inclusive && upper.inclusive)
 }
 
 fn tokenize_comparators(branch: &str) -> Option<Vec<String>> {
@@ -1079,25 +1154,34 @@ fn tokenize_comparators(branch: &str) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
+fn comparators_guarantee_nextjs_16_plus(cmps: &[PrimitiveCmp]) -> bool {
+    let Some(candidate) = cmps.iter().filter_map(PrimitiveCmp::lower_candidate).max() else {
+        return false;
+    };
+    if candidate.major < NEXTJS_MIN_MAJOR {
+        return false;
+    }
+    if !cmps.iter().all(|cmp| cmp.matches(&candidate)) {
+        return false;
+    }
+    if !candidate.pre.is_empty()
+        && !cmps
+            .iter()
+            .any(|cmp| cmp.explicit_pre && cmp.version.tuple() == candidate.tuple())
+    {
+        return false;
+    }
+    true
+}
+
 fn hyphen_branch_is_nextjs_16_plus(left: &str, right: &str) -> bool {
     let (Some(lo), Some(hi)) = (parse_partial_version(left), parse_partial_version(right)) else {
         return false;
     };
-    let lower = SemverBound {
-        key: partial_lower_key(lo),
-        inclusive: true,
-    };
-    let upper = match partial_upper_exclusive(hi) {
-        Some(key) => SemverBound {
-            key,
-            inclusive: false,
-        },
-        None => SemverBound {
-            key: partial_lower_key(hi),
-            inclusive: true,
-        },
-    };
-    lower.key.major >= NEXTJS_MIN_MAJOR && interval_is_nonempty(lower, upper)
+    let lower = partial_lower_version(&lo);
+    let mut cmps = vec![PrimitiveCmp::new(CmpOp::Ge, lower, !lo.pre.is_empty())];
+    cmps.extend(le_comparators(&hi));
+    comparators_guarantee_nextjs_16_plus(&cmps)
 }
 
 fn branch_is_nextjs_16_plus(branch: &str) -> bool {
@@ -1114,26 +1198,14 @@ fn branch_is_nextjs_16_plus(branch: &str) -> bool {
     let Some(tokens) = tokenize_comparators(trimmed) else {
         return false;
     };
-    let mut lower: Option<SemverBound> = None;
-    let mut upper: Option<SemverBound> = None;
+    let mut cmps = Vec::new();
     for token in &tokens {
-        let Some((lo, hi)) = parse_comparator(token) else {
+        let Some(parsed) = parse_comparator(token) else {
             return false;
         };
-        if let Some(bound) = lo {
-            lower = Some(merge_lower(lower, bound));
-        }
-        if let Some(bound) = hi {
-            upper = Some(merge_upper(upper, bound));
-        }
+        cmps.extend(parsed);
     }
-    let Some(lower) = lower else {
-        return false;
-    };
-    if lower.key.major < NEXTJS_MIN_MAJOR {
-        return false;
-    }
-    upper.is_none_or(|hi| interval_is_nonempty(lower, hi))
+    comparators_guarantee_nextjs_16_plus(&cmps)
 }
 
 /// Whether an npm semver version range for `next` strictly guarantees Next.js
@@ -1162,7 +1234,20 @@ fn read_package_json_next_specs(raw: &str) -> Option<Vec<String>> {
             specs.push(spec.to_owned());
         }
     }
-    (!specs.is_empty()).then_some(specs)
+    if specs.is_empty() {
+        return None;
+    }
+    // npm resolves `optionalDependencies` with precedence over `dependencies`;
+    // decline auto-detection if an overriding `optionalDependencies.next` entry
+    // is present and does not also guarantee Next.js 16+.
+    if let Some(opt_next) = root
+        .get("optionalDependencies")
+        .and_then(|deps| deps.as_object())
+        .and_then(|deps| deps.get("next"))
+    {
+        specs.push(opt_next.as_str()?.to_owned());
+    }
+    Some(specs)
 }
 
 /// Cautiously detect a Next.js 16+ project at `project_dir` by reading

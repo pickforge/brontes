@@ -21,15 +21,18 @@ description: >-
    require an active browser session connected to the dev server.
 4. Inspect framework errors and runtime state via the `pickforge-nextjs` MCP
    server (`next-devtools-mcp`):
-   - Call `nextjs_index` to discover the running Next.js dev server port and
-     available `/_next/mcp` tools.
-   - Call `nextjs_call` with `toolName: "get_errors"` to read build, global, and
-     browser runtime errors with source-mapped stack traces.
-   - Use `nextjs_call` with `get_compilation_issues`, `get_page_metadata`,
-     `get_logs`, or `get_routes` when needed to isolate compile or routing
-     failures.
+   - Call `nextjs_index` (passing the `port` confirmed when you started the dev
+     server if multiple servers may be running) to discover the server's
+     `/_next/mcp` tools.
+   - Call `nextjs_call` with `port` set to that dev server's port and
+     `toolName: "get_errors"` to read build, global, and browser runtime errors
+     with source-mapped stack traces.
+   - Use `nextjs_call` on the same `port` with `get_compilation_issues`,
+     `get_page_metadata`, `get_logs`, or `get_routes` when needed to isolate
+     compile or routing failures.
 5. Make the smallest source-only fix. Re-trigger the route in the browser
-   session and call `get_errors` again to verify zero framework errors remain.
+   session and call `nextjs_call` with that same `port` and
+   `toolName: "get_errors"` again to verify zero framework errors remain.
    Review every screenshot before recording: Pickforge cannot redact secret or
    private pixels.
 6. Record the complete bounded evidence envelope in one call:

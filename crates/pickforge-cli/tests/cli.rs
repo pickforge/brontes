@@ -942,6 +942,7 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
     assert!(skill_text.contains("<!-- pickforge-managed: pickforge-nextjs -->"));
     assert!(skill_text.contains("nextjs_index"));
     assert!(skill_text.contains("get_errors"));
+    assert!(skill_text.contains("port"));
 
     // Evidence recording works with the pickforge-nextjs receipt.
     let evidence_doc = serde_json::json!({
@@ -1002,6 +1003,23 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
         "pickforge-nextjs"
     );
 
+    // Overriding optionalDependencies.next below 16 declines auto-detection.
+    let next_opt_override = temp.path().join("next-opt-override");
+    std::fs::create_dir_all(&next_opt_override).unwrap();
+    std::fs::write(
+        next_opt_override.join("package.json"),
+        r#"{"name":"next-opt-override","dependencies":{"next":"16.5.1"},"optionalDependencies":{"next":"15.5.0"}}"#,
+    )
+    .unwrap();
+    let opt_auto = pickforge(temp.path(), &["node", "npx", "claude"])
+        .args(["init", "--dry-run", "--json", "--project-dir"])
+        .arg(&next_opt_override)
+        .assert()
+        .success();
+    let opt_auto_json: serde_json::Value =
+        serde_json::from_slice(&opt_auto.get_output().stdout).unwrap();
+    assert_eq!(opt_auto_json["plan"]["pack"]["name"], "pickforge-base");
+
     // Hybrid Flutter + Next.js 16 root reports ambiguity.
     let hybrid_next = temp.path().join("hybrid-next");
     std::fs::create_dir_all(&hybrid_next).unwrap();
@@ -1044,6 +1062,8 @@ fn nextjs_semver_detection_handles_ranges_and_rejects_below_16() {
         ">15",
         "16.0.0-canary.42",
         "^16.0.0-rc.1",
+        ">=16.0.0-rc.1 <16.0.0",
+        ">16.0.0-rc.1 <16.0.0-rc.2",
         "16.0.0+build.1",
         "17.0.0",
         "^16.0.0 || ^17.0.0",
@@ -1071,11 +1091,19 @@ fn nextjs_semver_detection_handles_ranges_and_rejects_below_16() {
         "^15.0.0 || ^16.0.0",
         "^16.0.0 || ",
         ">=16.0.0 <16.0.0",
+        ">16.1.0 <16.1.1",
+        ">=16.0.0-rc.1 <16",
+        "^16.0.0-rc.1 <16",
+        ">16.0.0-rc.1 <16.0.0-rc.1.0",
+        ">=16.0.0-rc.2 <=16.0.0-rc.1",
+        ">=16.0.0-alpha.10 <16.0.0-alpha.2",
+        "16.x <16.0.0",
         ">=16.2.0 <=16.1.0",
         ">=16.0.0 <=16.0.0-alpha.1",
         "15.0.0 - 16.5.0",
         "16.0.0 - 15.0.0",
         "016.0.0",
+        "16.0.0-01",
         "16.0.0.0",
         "^16.0.0 garbage",
     ] {
