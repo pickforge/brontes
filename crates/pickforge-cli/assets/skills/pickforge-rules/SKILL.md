@@ -46,6 +46,11 @@ For the three core local rules on Android:
    Check the command's `truncated` flag and confirm the XML closes cleanly
    (`</hierarchy>`); if truncated, retry with a higher `--max-chars` limit, and
    if the tree is still incomplete mark the rule `unverified` (never `passed`).
+   Confirm from the captured XML that the target screen/package and its expected
+   controls are actually rendered (not a loading placeholder, launcher, or
+   unrelated screen with `clickableNodes: 0`); if the capture cannot establish
+   that the scoped screen and expected controls are present, mark the tree rules
+   `unverified` instead of passing them.
    Run `pickforge-lab android a11y-check /absolute/path.xml --density <dpi> --strict-labels --json`
    (`heuristic:android-unlabeled-clickable`) on that saved XML file, link the
    same file as the evidence artifact, and pass the returned `sourceSha256` on
@@ -57,9 +62,10 @@ For the three core local rules on Android:
 2. **Tap targets are at least 48dp** (`tree-check`): record observed `density`
    from `wm density` and inspect `heuristic:android-small-touch-target` (using
    `dp = px * 160 / density`) from the same `pickforge-lab android a11y-check /absolute/path.xml --density <dpi> --strict-labels --json`
-   run on that complete, non-truncated raw XML tree. Any clickable node narrower
-   or shorter than `48dp` fails the rule. If density or a complete tree is
-   unavailable, mark the rule `unverified`.
+   run on that complete, non-truncated raw XML tree after confirming the scoped
+   screen and its expected controls are present. Any clickable node narrower
+   or shorter than `48dp` fails the rule. If density, a complete tree, or the
+   scoped screen is unavailable, mark the rule `unverified`.
 3. **Synthetic patient identifiers never reach logcat** (`log-search`): scope
    logcat to the current run before driving the action by emitting an observable
    unique run-start marker (for example, optionally clearing with

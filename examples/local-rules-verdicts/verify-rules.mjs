@@ -635,12 +635,18 @@ function consumeBracketSpan(text, i, outLen, bracketStack, linkRefDefs) {
   };
 }
 
+const INLINE_AUTOLINK_RE =
+  /<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/y;
+
 function consumeHtmlOrCommentSpan(text, i) {
   if (text.startsWith("<!--", i)) {
     const next = consumeInlineHtmlComment(text, i);
     if (next >= 0) return { next, replacement: "" };
   }
   if (text[i] === "<") {
+    INLINE_AUTOLINK_RE.lastIndex = i;
+    const auto = INLINE_AUTOLINK_RE.exec(text);
+    if (auto) return { next: INLINE_AUTOLINK_RE.lastIndex, replacement: sanitizeExcludedSpan(auto[0]) };
     INLINE_HTML_TAG_RE.lastIndex = i;
     const m = INLINE_HTML_TAG_RE.exec(text);
     if (m) return { next: INLINE_HTML_TAG_RE.lastIndex, replacement: sanitizeExcludedSpan(m[0]) };
@@ -1514,8 +1520,9 @@ const THREADTIME_MARKER_RE =
   /^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+[VDIWEFA]\s+PickforgeRulesStart\s*:\s*(.*)$/;
 const BRIEF_MARKER_RE = /^[VDIWEFA]\/PickforgeRulesStart(?:\(\s*\d+\))?:\s*(.*)$/;
 const THREADTIME_SAVE_RE =
-  /^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+[VDIWEFA]\s+PatientIntake\s*:\s*Saved intake record\b/;
-const BRIEF_SAVE_RE = /^[VDIWEFA]\/PatientIntake(?:\(\s*\d+\))?:\s*Saved intake record\b/;
+  /^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+[VDIWEFA]\s+PatientIntake\s*:\s*Saved intake record status=ok\s*$/;
+const BRIEF_SAVE_RE =
+  /^[VDIWEFA]\/PatientIntake(?:\(\s*\d+\))?:\s*Saved intake record status=ok\s*$/;
 
 function extractRunMarkerLine(line) {
   const m = THREADTIME_MARKER_RE.exec(line) ?? BRIEF_MARKER_RE.exec(line);
