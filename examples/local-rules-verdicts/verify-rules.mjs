@@ -121,7 +121,10 @@ function parseAtxHeading(line) {
   const match = /^[ ]{0,3}(#{1,6})(?:[ \t]+([\s\S]*?))?[ \t]*$/.exec(line);
   if (!match) return null;
   const level = match[1].length;
-  const text = (match[2] ?? "").replace(/[ \t]+#+[ \t]*$/, "").replace(/^#+$/, "").trim();
+  const text = (match[2] ?? "")
+    .replace(/[ \t]+#+[ \t]*$/, "")
+    .replace(/^#+$/, "")
+    .replace(/^[ \t]+|[ \t]+$/g, "");
   return { level, text };
 }
 
@@ -129,7 +132,7 @@ const HTML_TYPE6_TAG =
   "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul";
 const HTML_TYPE6_RE = new RegExp(`^[ ]{0,3}</?(?:${HTML_TYPE6_TAG})(?:[ \\t>]|/>|$)`, "i");
 const HTML_TYPE7_RE =
-  /^[ ]{0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t]*\/?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$/;
+  /^[ ]{0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^ \t\r\n"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t]*\/?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$/;
 const THEMATIC_BREAK_RE = /^[ ]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const LIST_MARKER_RE = /^([ ]{0,3})([-+*]|\d{1,9}[.)])([ \t]+|$)/;
 
@@ -345,17 +348,19 @@ function normalizeLinkLabel(raw) {
   return unicodeCaseFold(collapsed);
 }
 
+const COMMONMARK_NON_WS_RE = /[^ \t\r\n\v\f]/;
+
 function parseLinkLabel(text, start) {
   LINK_LABEL_RE.lastIndex = start;
   const m = LINK_LABEL_RE.exec(text);
-  if (!m || !/\S/.test(m[1])) return null;
+  if (!m || !COMMONMARK_NON_WS_RE.test(m[1])) return null;
   return { end: LINK_LABEL_RE.lastIndex, label: normalizeLinkLabel(m[1]) };
 }
 
 function parseInlineLinkLabel(text, start) {
   INLINE_LINK_LABEL_RE.lastIndex = start;
   const m = INLINE_LINK_LABEL_RE.exec(text);
-  if (!m || !/\S/.test(m[1])) return null;
+  if (!m || !COMMONMARK_NON_WS_RE.test(m[1])) return null;
   return { end: INLINE_LINK_LABEL_RE.lastIndex, label: normalizeLinkLabel(m[1]) };
 }
 
@@ -531,7 +536,7 @@ function stripClosedInlineComments(paragraphText) {
 }
 
 const INLINE_HTML_TAG_RE =
-  /<(?:[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>|\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|\?[\s\S]*?\?>|![A-Za-z][\s\S]*?>|!\[CDATA\[[\s\S]*?\]\]>)/y;
+  /<(?:[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:[^ \t\r\n"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>|\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|\?[\s\S]*?\?>|![A-Za-z][\s\S]*?>|!\[CDATA\[[\s\S]*?\]\]>)/y;
 
 function skipInlineWs(text, from) {
   let i = from;
@@ -800,7 +805,7 @@ function updateContainerLeaf(inner, wasInPara, allowSetext, state, col = 0) {
   if (wasInPara) {
     if (allowSetext && SETEXT_UNDERLINE_RE.test(expanded)) {
       const remaining = stripLeadingLinkRefDefs(state.containerParaLines.join("\n"), state.linkRefDefs);
-      if (remaining.trim().length > 0) {
+      if (/[^ \t\r\n]/.test(remaining)) {
         state.containerParaLines = [];
         return;
       }
@@ -913,7 +918,7 @@ function tryConsumeSetext(line, state) {
   if (state.paraLines.length === 0) return false;
   if (!SETEXT_UNDERLINE_RE.test(line)) return false;
   const remaining = stripLeadingLinkRefDefs(state.paraLines.join("\n"), state.linkRefDefs);
-  if (remaining.trim().length === 0) return false;
+  if (!/[^ \t\r\n]/.test(remaining)) return false;
   if (/^[ ]{0,3}-+[ \t]*$/.test(line)) {
     const text = normalizeClause(stripClosedInlineComments(remaining));
     state.paraLines = [];
