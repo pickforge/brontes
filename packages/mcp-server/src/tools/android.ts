@@ -412,9 +412,15 @@ async function captureAndroidPairedPng(params: {
         if (pngSize === undefined) {
           throw new Error("Android paired capture did not produce a valid PNG");
         }
+        if (params.signal?.aborted) {
+          throw new Error("Android paired capture aborted before publication");
+        }
       },
     );
-    if (params.signal?.aborted) return undefined;
+    if (params.signal?.aborted) {
+      await params.run.removeArtifact("screenshots", params.fileName).catch(() => {});
+      return undefined;
+    }
     params.artifacts.push(outPath);
     const after = await probeDisplayWithinBudget(
       params.serial,
