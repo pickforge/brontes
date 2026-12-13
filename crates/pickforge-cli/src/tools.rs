@@ -41,7 +41,10 @@ fn parse_node_version_triple(raw: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-fn read_child_node_version(node_path: &Path) -> Result<String, String> {
+fn read_child_node_version_with_timeout(
+    node_path: &Path,
+    timeout: Duration,
+) -> Result<String, String> {
     let mut child = Command::new(node_path)
         .arg("--version")
         .stdin(Stdio::null())
@@ -49,7 +52,22 @@ fn read_child_node_version(node_path: &Path) -> Result<String, String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| error.to_string())?;
-    let deadline = Instant::now() + NODE_VERSION_TIMEOUT;
+    let stdout = child.stdout.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(stdout) = stdout {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let res = stdout
+                .take(256)
+                .read_to_end(&mut buf)
+                .map(|_| buf)
+                .map_err(|error| error.to_string());
+            let _ = tx.send(res);
+        });
+    } else {
+        let _ = tx.send(Ok(Vec::new()));
+    }
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -69,16 +87,17 @@ fn read_child_node_version(node_path: &Path) -> Result<String, String> {
     if !status.success() {
         return Err(format!("`node --version` exited with {status}"));
     }
-    let mut buf = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        stdout
-            .take(256)
-            .read_to_end(&mut buf)
-            .map_err(|error| error.to_string())?;
-    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let buf = rx
+        .recv_timeout(remaining)
+        .map_err(|_| "timed out waiting for `node --version`".to_owned())??;
     String::from_utf8(buf)
         .map(|s| s.trim().to_owned())
         .map_err(|error| error.to_string())
+}
+
+fn read_child_node_version(node_path: &Path) -> Result<String, String> {
+    read_child_node_version_with_timeout(node_path, NODE_VERSION_TIMEOUT)
 }
 
 /// Verify that `node_path` reports a Node.js version at least `minimum`.
@@ -149,4 +168,28 @@ pub fn find_on_path(env: &Environment, name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::read_child_node_version_with_timeout;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn node_version_probe_enforces_timeout_when_grandchild_holds_stdout_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("node");
+        std::fs::write(&shim, "#!/bin/sh\nprintf 'v22.0.0\\n'\nsleep 5 &\nexit 0\n").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+        let err = read_child_node_version_with_timeout(&shim, Duration::from_millis(250))
+            .expect_err("stdout held open past deadline must time out");
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "probe blocked past timeout: {:?}",
+            started.elapsed()
+        );
+    }
 }

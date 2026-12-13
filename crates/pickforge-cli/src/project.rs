@@ -1236,11 +1236,36 @@ pub fn is_nextjs_16_or_newer(spec: &str) -> bool {
     count > 0
 }
 
-fn override_key_targets_next(key: &str) -> bool {
-    let Some(last) = key.trim().rsplit(['>', '/']).next() else {
+fn is_selector_gt_separator(rest: &str) -> bool {
+    let after = rest.trim_start();
+    if after.starts_with(['v', 'V']) && after.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
         return false;
-    };
-    let target = last.trim();
+    }
+    matches!(
+        after.as_bytes().first().copied(),
+        Some(b'a'..=b'z' | b'A'..=b'Z' | b'@' | b'*' | b'_')
+    )
+}
+
+fn last_override_selector_segment(key: &str) -> &str {
+    let trimmed = key.trim();
+    let bytes = trimmed.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'>' && is_selector_gt_separator(&trimmed[i + 1..]) {
+            start = i + 1;
+        } else if b == b'/' {
+            let prefix = trimmed[start..i].trim_start();
+            if !prefix.starts_with('@') || prefix.contains('/') {
+                start = i + 1;
+            }
+        }
+    }
+    trimmed[start..].trim()
+}
+
+fn override_key_targets_next(key: &str) -> bool {
+    let target = last_override_selector_segment(key);
     target == "next" || target.starts_with("next@")
 }
 
@@ -1379,8 +1404,44 @@ fn pnpm_workspace_allows_nextjs_16_plus(raw: &str) -> bool {
     true
 }
 
+fn read_package_json_override_next_specs(raw: &str) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let root = value.as_object()?;
+    let mut specs = Vec::new();
+    for section in ["overrides", "resolutions"] {
+        if let Some(overrides) = root.get(section) {
+            collect_json_override_next_specs(overrides, &mut specs, 0)?;
+        }
+    }
+    if let Some(pnpm_overrides) = root
+        .get("pnpm")
+        .and_then(|pnpm| pnpm.as_object())
+        .and_then(|pnpm| pnpm.get("overrides"))
+    {
+        collect_json_override_next_specs(pnpm_overrides, &mut specs, 0)?;
+    }
+    Some(specs)
+}
+
+fn ancestor_package_json_allows_nextjs_16_plus(dir: &Path) -> bool {
+    let pkg_path = dir.join("package.json");
+    if std::fs::symlink_metadata(&pkg_path).is_err() {
+        return true;
+    }
+    let Some(text) = read_bounded_utf8_file(&pkg_path, PACKAGE_JSON_MAX_BYTES) else {
+        return false;
+    };
+    let Some(specs) = read_package_json_override_next_specs(&text) else {
+        return false;
+    };
+    specs.iter().all(|spec| is_nextjs_16_or_newer(spec))
+}
+
 fn pnpm_overrides_allow_nextjs_16_plus(project_dir: &Path) -> bool {
-    for dir in project_dir.ancestors().take(8) {
+    for (depth, dir) in project_dir.ancestors().take(8).enumerate() {
+        if depth > 0 && !ancestor_package_json_allows_nextjs_16_plus(dir) {
+            return false;
+        }
         let candidate = dir.join("pnpm-workspace.yaml");
         if std::fs::symlink_metadata(&candidate).is_err() {
             continue;
@@ -1388,7 +1449,10 @@ fn pnpm_overrides_allow_nextjs_16_plus(project_dir: &Path) -> bool {
         let Some(text) = read_bounded_utf8_file(&candidate, PACKAGE_JSON_MAX_BYTES) else {
             return false;
         };
-        return pnpm_workspace_allows_nextjs_16_plus(&text);
+        if !pnpm_workspace_allows_nextjs_16_plus(&text) {
+            return false;
+        }
+        return true;
     }
     true
 }
@@ -1509,5 +1573,60 @@ mod tests {
             normalize_windows_canonical_path(PathBuf::from(r"\\?\Volume{0}\app")),
             PathBuf::from(r"\\?\Volume{0}\app")
         );
+    }
+}
+
+#[cfg(test)]
+mod nextjs_override_tests {
+    use super::{detect_nextjs, override_key_targets_next};
+
+    #[test]
+    fn override_selector_handles_semver_ranges_and_scoped_paths() {
+        for key in [
+            "next",
+            "next@>=16",
+            "next@>15 <17",
+            "next@>v15",
+            "foo>next@>=16",
+            "foo@>=1.0.0>next@>=16",
+            "@scope/foo/next",
+            "**/next",
+        ] {
+            assert!(override_key_targets_next(key), "expected match for {key}");
+        }
+        for key in ["@org/next", "next>react", "next@>=16>react", "next-auth"] {
+            assert!(
+                !override_key_targets_next(key),
+                "unexpected match for {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_root_package_json_and_range_overrides_decline_nextjs_detection() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("apps/web");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            app.join("package.json"),
+            r#"{"name":"web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"ws","pnpm":{"overrides":{"next@>=16":"15.5.0"}}}"#,
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        std::fs::remove_file(root.path().join("package.json")).unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - apps/*\noverrides:\n  'next@>=16': '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
     }
 }
