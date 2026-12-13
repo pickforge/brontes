@@ -1577,10 +1577,15 @@ function collectIntakeNodes(rootChildren, state) {
 
 const LABEL_ATTRS = new Set(["text", "content-desc", "hint"]);
 const SAFE_NODE_ID_RE = /^[A-Za-z0-9_.:/-]{1,128}$/;
+const USABLE_LABEL_STRIP_RE = /[\s\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
 
-function sanitizeSerializedAttr(key, value) {
+function hasUsableLabel(value) {
+  return value.replace(USABLE_LABEL_STRIP_RE, "").length > 0;
+}
+
+function sanitizeSerializedAttr(key, value, isClickable) {
   if (LABEL_ATTRS.has(key)) {
-    return value.trim().length > 0 ? "label" : "";
+    return isClickable && hasUsableLabel(value) ? "label" : "";
   }
   if (key === "resource-id" || key === "class") {
     return SAFE_NODE_ID_RE.test(value) ? value : "";
@@ -1600,8 +1605,9 @@ function serializeNodes(rootNodes) {
       parts.push("</node>");
       continue;
     }
+    const isClickable = item.node.attrs.get("clickable") === "true";
     const attrs = [...item.node.attrs.entries()]
-      .map(([k, v]) => ` ${k}="${encodeXmlAttr(sanitizeSerializedAttr(k, v))}"`)
+      .map(([k, v]) => ` ${k}="${encodeXmlAttr(sanitizeSerializedAttr(k, v, isClickable))}"`)
       .join("");
     if (item.node.children.length === 0) {
       parts.push(`<node${attrs} />`);
