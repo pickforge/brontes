@@ -12,16 +12,62 @@ Pickforge evidence recording (`pickforge evidence record`).
   - `R-A11Y-TARGET-48DP`: tap targets are at least `48dp` (`tree-check`)
   - `R-PRIV-LOGCAT-CANARY`: synthetic patient identifiers never reach logcat (`log-search`)
   - `R-A11Y-CONTRAST`: body text contrast ratio is at least 4.5:1 (`uncheckable` -> always `unverified`)
-- [`app/`](./app) — minimal Android intake activity (`PatientIntakeActivity.kt`
-  and `activity_patient_intake.xml`) with seeded failures using synthetic
-  canaries (`PAT-SYNTH-0042`, `SYNTH-MRN-9001`).
+- [`settings.gradle.kts`](./settings.gradle.kts), [`build.gradle.kts`](./build.gradle.kts),
+  [`gradle.properties`](./gradle.properties), and [`app/`](./app) — minimal
+  buildable Android intake app (`dev.pickforge.examples.intake`,
+  `PatientIntakeActivity.kt`, `activity_patient_intake.xml`,
+  `AndroidManifest.xml`) with seeded failures using synthetic canaries
+  (`PAT-SYNTH-0042`, `SYNTH-MRN-9001`).
 - [`fixtures/`](./fixtures) — synthetic `uiautomator dump` XML and Android
   logcat captures before and after fixing the seeded failures.
 - [`verify-rules.mjs`](./verify-rules.mjs) — runs `@pickforge/lab-android`'s
   `analyzeUiTreeAccessibility` + synthetic log canary search and prints a schema
   v4 evidence envelope ready to pipe into `pickforge evidence record`.
 
-## Run the example
+## Build, run, fix, and rerun on an Android emulator
+
+With the Android SDK, Gradle, `adb`, and an Android emulator available:
+
+```sh
+# 1. Initialize Pickforge for this Android example project
+bun run build
+pickforge init --project-dir examples/local-rules-verdicts --pack android
+
+# 2. Build and install the debug APK with seeded failures
+(cd examples/local-rules-verdicts && gradle :app:assembleDebug)
+adb install -r examples/local-rules-verdicts/app/build/outputs/apk/debug/app-debug.apk
+
+# 3. Clear logcat, launch the intake screen, and tap "Save intake"
+adb logcat -c
+adb shell am start -n dev.pickforge.examples.intake/.PatientIntakeActivity
+adb shell uiautomator dump /sdcard/intake-ui.xml
+adb exec-out cat /sdcard/intake-ui.xml > /tmp/intake-ui.xml
+# Tap the "Save intake" button on the emulator (or via Pickforge Android tap), then capture logcat:
+adb logcat -d -v threadtime PatientIntake:I '*:S' > /tmp/intake-logcat.txt
+DENSITY="$(adb shell wm density | awk '/Override density|Physical density/{d=$NF} END{print d}')"
+
+# 4. Evaluate rules.md against the live captures and record evidence
+node examples/local-rules-verdicts/verify-rules.mjs \
+  --ui-tree /tmp/intake-ui.xml \
+  --logcat /tmp/intake-logcat.txt \
+  --density "$DENSITY" \
+  --app-build examples-intake-0.1.0-debug \
+  | pickforge evidence record --project-dir examples/local-rules-verdicts --input -
+```
+
+To verify a fix and rerun:
+
+1. In `app/src/main/res/layout/activity_patient_intake.xml`, add
+   `android:contentDescription="Add clinical note"` to `btn_quick_note` and raise
+   `android:layout_width` / `android:layout_height` from `36dp` to `48dp`.
+2. In `app/src/main/java/dev/pickforge/examples/intake/PatientIntakeActivity.kt`,
+   replace the canary log line in `onSaveIntake` with
+   `Log.i(TAG, "Saved intake record status=ok")`.
+3. Rebuild, reinstall, clear logcat, relaunch, tap "Save intake", recapture
+   `/tmp/intake-ui.xml` and `/tmp/intake-logcat.txt`, and rerun step 4. The three
+   checkable rules now pass while `R-A11Y-CONTRAST` stays `unverified`.
+
+## Replay saved fixtures (no emulator required)
 
 Build the workspace once (`bun run build`), then pipe the presets into
 `pickforge evidence record`:
@@ -29,22 +75,13 @@ Build the workspace once (`bun run build`), then pipe the presets into
 ```sh
 # 1. Detect all three seeded failures (plus one uncheckable rule marked unverified)
 node examples/local-rules-verdicts/verify-rules.mjs --preset seeded-failure \
-  | pickforge evidence record --project-dir /path/to/initialized/project --input -
+  | pickforge evidence record --project-dir examples/local-rules-verdicts --input -
 
 # 2. Fix one failure (remove synthetic canary from logcat) and verify the rerun
 node examples/local-rules-verdicts/verify-rules.mjs --preset after-fixing-logcat \
-  | pickforge evidence record --project-dir /path/to/initialized/project --input -
+  | pickforge evidence record --project-dir examples/local-rules-verdicts --input -
 
 # 3. Fix all checkable failures; R-A11Y-CONTRAST stays unverified
 node examples/local-rules-verdicts/verify-rules.mjs --preset after-fix \
-  | pickforge evidence record --project-dir /path/to/initialized/project --input -
-```
-
-You can also pass live captures from an Android emulator:
-
-```sh
-node examples/local-rules-verdicts/verify-rules.mjs \
-  --ui-tree /abs/path/to/ui-tree.xml \
-  --logcat /abs/path/to/logcat.txt \
-  --density 420
+  | pickforge evidence record --project-dir examples/local-rules-verdicts --input -
 ```

@@ -138,38 +138,51 @@ fn validate_rule_semantics(rule: &RuleResultInput) -> Result<(), EvidenceError> 
     Ok(())
 }
 
-fn phase_matches_steps(phase: &str, step_labels: &BTreeSet<&str>) -> bool {
-    if phase == "before" || phase == "after" || step_labels.contains(phase) {
-        return true;
-    }
-    phase
-        .strip_prefix("step:")
-        .is_some_and(|stripped| step_labels.contains(stripped))
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PhaseKey {
+    Before,
+    After,
+    Step(String),
 }
 
-fn phase_matches_owned_steps(phase: &str, step_labels: &BTreeSet<String>) -> bool {
-    if phase == "before" || phase == "after" || step_labels.contains(phase) {
-        return true;
+fn resolve_phase_key(raw: &str, step_labels: &BTreeSet<&str>) -> Option<PhaseKey> {
+    if let Some(stripped) = raw.strip_prefix("step:") {
+        return step_labels
+            .contains(stripped)
+            .then(|| PhaseKey::Step(stripped.to_owned()));
     }
-    phase
-        .strip_prefix("step:")
-        .is_some_and(|stripped| step_labels.contains(stripped))
+    if raw == "before" {
+        return Some(PhaseKey::Before);
+    }
+    if raw == "after" {
+        return Some(PhaseKey::After);
+    }
+    step_labels
+        .contains(raw)
+        .then(|| PhaseKey::Step(raw.to_owned()))
 }
 
-fn normalize_phase_key<'a>(phase: &'a str, step_labels: &BTreeSet<&str>) -> &'a str {
-    if step_labels.contains(phase) {
-        return phase;
+fn resolve_owned_phase_key(raw: &str, step_labels: &BTreeSet<String>) -> Option<PhaseKey> {
+    if let Some(stripped) = raw.strip_prefix("step:") {
+        return step_labels
+            .contains(stripped)
+            .then(|| PhaseKey::Step(stripped.to_owned()));
     }
-    phase
-        .strip_prefix("step:")
-        .filter(|stripped| step_labels.contains(*stripped))
-        .unwrap_or(phase)
+    if raw == "before" {
+        return Some(PhaseKey::Before);
+    }
+    if raw == "after" {
+        return Some(PhaseKey::After);
+    }
+    step_labels
+        .contains(raw)
+        .then(|| PhaseKey::Step(raw.to_owned()))
 }
 
 fn validate_one_rule_input(
     rule: &RuleResultInput,
     step_labels: &BTreeSet<&str>,
-) -> Result<(), EvidenceError> {
+) -> Result<Option<PhaseKey>, EvidenceError> {
     bounded_line(&rule.id, 80, "rule id")?;
     bounded_line(&rule.title, 200, "rule title")?;
     bounded_line(&rule.source, 300, "rule source")?;
@@ -179,14 +192,18 @@ fn validate_one_rule_input(
     if rule.summary.trim().is_empty() {
         return bad("rule summary must be nonempty");
     }
-    if let Some(phase) = &rule.phase {
-        bounded_line(phase, 120, "rule phase")?;
-        if !phase_matches_steps(phase, step_labels) {
-            return bad(
-                "rule phase must be \"before\", \"after\", a known step label, or \"step:<label>\"",
-            );
+    let phase_key = match &rule.phase {
+        Some(phase) => {
+            bounded_line(phase, 120, "rule phase")?;
+            Some(resolve_phase_key(phase, step_labels).ok_or_else(|| {
+                EvidenceError::Input(
+                    "rule phase must be \"before\", \"after\", a known step label, or \"step:<label>\""
+                        .into(),
+                )
+            })?)
         }
-    }
+        None => None,
+    };
     if let Some(device_state) = &rule.device_state {
         bounded_line(device_state, 400, "rule deviceState")?;
     }
@@ -198,7 +215,8 @@ fn validate_one_rule_input(
     for label in &rule.evidence {
         bounded_line(label, 120, "rule evidence label")?;
     }
-    validate_rule_semantics(rule)
+    validate_rule_semantics(rule)?;
+    Ok(phase_key)
 }
 
 pub(super) fn validate_rule_inputs(
@@ -212,11 +230,7 @@ pub(super) fn validate_rule_inputs(
     }
     let mut seen = BTreeSet::new();
     for rule in rules {
-        validate_one_rule_input(rule, step_labels)?;
-        let phase_key = rule
-            .phase
-            .as_deref()
-            .map(|p| normalize_phase_key(p, step_labels));
+        let phase_key = validate_one_rule_input(rule, step_labels)?;
         if !seen.insert((rule.id.as_str(), phase_key)) {
             return bad("ruleResults must have unique (id, phase) entries");
         }
@@ -231,21 +245,20 @@ pub(super) fn validate_redacted_rule_references(
     let mut seen = BTreeSet::new();
     for rule in rules {
         let id = redact_secrets(&rule.id);
-        let phase = rule.phase.as_deref().map(redact_secrets);
-        if let Some(label) = &phase {
-            if !phase_matches_owned_steps(label, redacted_steps) {
-                return bad("rule phase references unknown step label after redaction");
+        let phase_key = match rule.phase.as_deref() {
+            Some(raw) => {
+                let redacted = redact_secrets(raw);
+                Some(
+                    resolve_owned_phase_key(&redacted, redacted_steps).ok_or_else(|| {
+                        EvidenceError::Input(
+                            "rule phase references unknown step label after redaction".into(),
+                        )
+                    })?,
+                )
             }
-        }
-        let normalized_phase = phase.map(|p| {
-            if redacted_steps.contains(&p) {
-                return p;
-            }
-            p.strip_prefix("step:")
-                .filter(|s| redacted_steps.contains(*s))
-                .map_or(p.clone(), str::to_owned)
-        });
-        if !seen.insert((id, normalized_phase)) {
+            None => None,
+        };
+        if !seen.insert((id, phase_key)) {
             return bad("ruleResults must remain unique after redaction");
         }
     }
@@ -293,19 +306,21 @@ fn artifact_link(artifact: &Artifact) -> RuleEvidenceLink {
 }
 
 fn resolve_phase_ref(raw: &str, step_labels: &[&str]) -> Option<PhaseRef> {
+    if let Some(stripped) = raw.strip_prefix("step:") {
+        return step_labels
+            .iter()
+            .position(|&label| label == stripped)
+            .map(PhaseRef::Step);
+    }
     if raw == "before" {
         return Some(PhaseRef::Before);
     }
     if raw == "after" {
         return Some(PhaseRef::After);
     }
-    if let Some(idx) = step_labels.iter().position(|&label| label == raw) {
-        return Some(PhaseRef::Step(idx));
-    }
-    let stripped = raw.strip_prefix("step:")?;
     step_labels
         .iter()
-        .position(|&label| label == stripped)
+        .position(|&label| label == raw)
         .map(PhaseRef::Step)
 }
 
@@ -349,10 +364,12 @@ fn find_raw_artifact_ref(
         return match matches.len() {
             1 => Ok(matches[0]),
             0 => bad(&format!(
-                "rule evidence label \"{label}\" was not found in the specified rule phase"
+                "rule evidence label \"{}\" was not found in the specified rule phase",
+                redact_secrets(label)
             )),
             _ => bad(&format!(
-                "rule evidence label \"{label}\" is ambiguous within the specified rule phase"
+                "rule evidence label \"{}\" is ambiguous within the specified rule phase",
+                redact_secrets(label)
             )),
         };
     }
@@ -369,10 +386,12 @@ fn find_raw_artifact_ref(
     match matches.len() {
         1 => Ok(matches[0]),
         0 => bad(&format!(
-            "rule evidence references unknown artifact label \"{label}\""
+            "rule evidence references unknown artifact label \"{}\"",
+            redact_secrets(label)
         )),
         _ => bad(&format!(
-            "rule evidence label \"{label}\" is ambiguous across phases; set rule phase or use unique artifact labels"
+            "rule evidence label \"{}\" is ambiguous across phases; set rule phase or use unique artifact labels",
+            redact_secrets(label)
         )),
     }
 }
@@ -467,7 +486,7 @@ fn stored_phase_name(phase_ref: PhaseRef, steps: &[Step]) -> Option<String> {
     match phase_ref {
         PhaseRef::Before => Some("before".into()),
         PhaseRef::After => Some("after".into()),
-        PhaseRef::Step(step_idx) => steps.get(step_idx).map(|s| s.label.clone()),
+        PhaseRef::Step(step_idx) => steps.get(step_idx).map(|s| format!("step:{}", s.label)),
     }
 }
 

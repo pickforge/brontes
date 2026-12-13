@@ -954,19 +954,23 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
     )
     .is_err());
 
-    // 4. Pre-redaction label resolution: redaction must never alias an unknown label to a present artifact.
+    // 4. Pre-redaction label resolution: redaction must never alias an unknown label to a present artifact,
+    //    and error messages must never echo unredacted secrets from rejected labels.
     let mut alias_attempt = build_envelope(&tree_pass, &log_pass, true, true);
     alias_attempt["before"]["artifacts"][1]["label"] =
         serde_json::json!("log token=synthetic-present");
     alias_attempt["ruleResults"][1]["evidence"] =
         serde_json::json!(["log token=synthetic-missing"]);
-    assert!(record_at(
+    let alias_err = record_at(
         &project,
         &env,
         &serde_json::to_vec(&alias_attempt).unwrap(),
-        UNIX_EPOCH
+        UNIX_EPOCH,
     )
-    .is_err());
+    .unwrap_err()
+    .to_string();
+    assert!(!alias_err.contains("synthetic-missing"));
+    assert!(alias_err.contains("[REDACTED]"));
 
     // 5. Phase-consistent device state, strict phase scoping, step:<label> support, and multi-phase rejection.
     let mut phase_case = build_envelope(&tree_pass, &log_pass, true, true);
@@ -1012,11 +1016,54 @@ fn records_rule_results_with_provenance_links_rerun_pass_and_epistemic_guards() 
         .as_str()
         .unwrap()
         .contains("560"));
-    assert_eq!(phased_doc["ruleResults"][2]["phase"], "toggle");
+    assert_eq!(phased_doc["ruleResults"][2]["phase"], "step:toggle");
     assert!(phased_doc["ruleResults"][2]["deviceState"]
         .as_str()
         .unwrap()
         .contains("density=480"));
+
+    // A step literally named "before" must stay distinct from the run's "before" phase.
+    let mut before_step_case = build_envelope(&tree_pass, &log_pass, true, true);
+    before_step_case["before"]["capture"]["observed"]["density"] = serde_json::json!(320);
+    before_step_case["steps"] = serde_json::json!([
+        {
+            "label": "before",
+            "summary": "Step named before",
+            "capture": { "capturedAt": "2026-10-28T16:00:30Z", "observed": { "density": 560 } },
+            "observations": [],
+            "artifacts": [
+                { "kind": "tree", "origin": "android-ui-tree", "label": "Step before tree", "source": &tree_pass, "capturedAt": "2026-10-28T16:00:30Z" }
+            ]
+        }
+    ]);
+    let mut step_rule = before_step_case["ruleResults"][0].clone();
+    step_rule["phase"] = serde_json::json!("step:before");
+    step_rule["evidence"] = serde_json::json!(["Step before tree"]);
+    before_step_case["ruleResults"]
+        .as_array_mut()
+        .unwrap()
+        .push(step_rule);
+    let before_step_recorded = record_at(
+        &project,
+        &env,
+        &serde_json::to_vec(&before_step_case).unwrap(),
+        UNIX_EPOCH + Duration::from_secs(1_704_067_600),
+    )
+    .unwrap();
+    let before_step_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&before_step_recorded.evidence_path).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(before_step_doc["ruleResults"][0]["phase"], "before");
+    assert!(before_step_doc["ruleResults"][0]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("density=320"));
+    assert_eq!(before_step_doc["ruleResults"][3]["phase"], "step:before");
+    assert!(before_step_doc["ruleResults"][3]["deviceState"]
+        .as_str()
+        .unwrap()
+        .contains("density=560"));
 
     let mut wrong_phase = phase_case.clone();
     wrong_phase["ruleResults"][0]["phase"] = serde_json::json!("after");

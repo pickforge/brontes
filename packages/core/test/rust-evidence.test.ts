@@ -270,4 +270,18 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
   badUndeclared.ruleResults[1].evidence = [{ label: "Report", path: "report.md", status: "captured" }];
   fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUndeclared));
   expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
+
+  // Declaring report.md as an unavailable artifact in a phase must still be rejected as a captured rule link.
+  const badUnavailable = structuredClone(doc);
+  badUnavailable.before.artifacts.push({
+    kind: "log",
+    origin: "android-logcat",
+    label: "Fake log",
+    path: "report.md",
+    status: "unavailable",
+    reason: "missing",
+  });
+  badUnavailable.ruleResults[1].evidence = [{ label: "Fake log", path: "report.md", status: "captured" }];
+  fs.writeFileSync(path.join(dir, "evidence.json"), JSON.stringify(badUnavailable));
+  expect((await readRustEvidenceRun(dir))?.state).toBe("corrupt");
 });

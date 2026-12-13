@@ -232,14 +232,28 @@ async function textArtifacts(dir: DirHandle, doc: JsonObject): Promise<RustEvide
   return artifacts;
 }
 
+const RESERVED_RUN_FILES = new Set(["evidence.json", "report.md", "report.html"]);
+const VALID_SCREENSHOT_FORMATS = new Set(["png", "jpeg", "jpg", "webp"]);
+
+function isDeclarableRuleArtifact(artifact: JsonObject): string | undefined {
+  if (typeof artifact.label !== "string" || artifact.label.trim() === "") return undefined;
+  if (typeof artifact.path !== "string" || !isSafeArtifactPath(artifact.path)) return undefined;
+  if (RESERVED_RUN_FILES.has(artifact.path)) return undefined;
+  if (artifact.kind === "screenshot") {
+    const okFormat = typeof artifact.format === "string" && VALID_SCREENSHOT_FORMATS.has(artifact.format);
+    const okStatus = artifact.status === undefined || artifact.status === "captured";
+    return okFormat && okStatus ? artifact.path : undefined;
+  }
+  if (typeof artifact.kind !== "string" || artifact.status !== "captured") return undefined;
+  return artifact.path;
+}
+
 function declaredArtifactPaths(doc: JsonObject): Set<string> {
   const paths = new Set<string>();
   for (const ref of phases(doc)) {
     for (const item of array(ref.value.artifacts)) {
-      const artifact = object(item);
-      if (typeof artifact.path === "string" && isSafeArtifactPath(artifact.path)) {
-        paths.add(artifact.path);
-      }
+      const candidate = isDeclarableRuleArtifact(object(item));
+      if (candidate !== undefined) paths.add(candidate);
     }
   }
   return paths;

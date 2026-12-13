@@ -20,12 +20,44 @@ const EXAMPLE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(EXAMPLE_DIR, "../..");
 const DEFAULT_RULES_PATH = path.join(EXAMPLE_DIR, "rules.md");
 const SYNTHETIC_CANARIES = ["PAT-SYNTH-0042", "SYNTH-MRN-9001"];
+const MAX_RULE_SUMMARY_CHARS = 2000;
+const IMPLEMENTED_RULES_VERSION = "1.0";
 const REQUIRED_RULE_IDS = [
   "R-A11Y-LABEL",
   "R-A11Y-TARGET-48DP",
   "R-PRIV-LOGCAT-CANARY",
   "R-A11Y-CONTRAST",
 ];
+const IMPLEMENTED_RULE_CLAUSES = new Map([
+  [
+    "R-A11Y-LABEL",
+    {
+      title: "Every tappable control has a label",
+      requiredTokens: ["text", "content-desc", "hint"],
+    },
+  ],
+  [
+    "R-A11Y-TARGET-48DP",
+    {
+      title: "Tap targets are at least 48dp",
+      requiredTokens: ["48dp"],
+    },
+  ],
+  [
+    "R-PRIV-LOGCAT-CANARY",
+    {
+      title: "Synthetic patient identifiers never reach logcat",
+      requiredTokens: ["PAT-SYNTH-0042", "SYNTH-MRN-9001"],
+    },
+  ],
+  [
+    "R-A11Y-CONTRAST",
+    {
+      title: "Body text contrast ratio is at least 4.5:1",
+      requiredTokens: ["4.5:1", "unverified"],
+    },
+  ],
+]);
 
 const PRESETS = {
   "seeded-failure": {
@@ -54,6 +86,29 @@ const PRESETS = {
   },
 };
 
+function normalizeClause(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function loadBaselineSections() {
+  return parseSections(fs.readFileSync(DEFAULT_RULES_PATH, "utf8"));
+}
+
+function parseSections(content) {
+  const sections = new Map();
+  const matches = [...content.matchAll(/^##\s+([A-Z0-9-]+):\s+(.+)$/gm)];
+  for (let i = 0; i < matches.length; i += 1) {
+    const match = matches[i];
+    const id = match[1].trim();
+    const title = match[2].trim();
+    const bodyStart = match.index + match[0].length;
+    const bodyEnd = i + 1 < matches.length ? matches[i + 1].index : content.length;
+    const body = normalizeClause(content.slice(bodyStart, bodyEnd));
+    sections.set(id, { title, body });
+  }
+  return sections;
+}
+
 export function parseMarkdownRules(rulesPath) {
   const absolute = path.resolve(rulesPath);
   const content = fs.readFileSync(absolute, "utf8");
@@ -61,19 +116,30 @@ export function parseMarkdownRules(rulesPath) {
   if (!versionMatch || versionMatch[1].trim() === "") {
     throw new Error(`Rules file ${rulesPath} is missing a "Version: <version>" header line`);
   }
+  const version = versionMatch[1].trim();
+  const sections = parseSections(content);
+  const baseline = loadBaselineSections();
   const rules = new Map();
-  const headingRe = /^##\s+([A-Z0-9-]+):\s+(.+)$/gm;
-  for (const match of content.matchAll(headingRe)) {
-    rules.set(match[1].trim(), match[2].trim());
-  }
+  const matchesImplemented = new Map();
   for (const id of REQUIRED_RULE_IDS) {
-    if (!rules.has(id)) {
+    const section = sections.get(id);
+    if (!section) {
       throw new Error(`Rules file ${rulesPath} is missing required rule heading "## ${id}: <title>"`);
     }
+    rules.set(id, section.title);
+    const expected = baseline.get(id);
+    const clause = IMPLEMENTED_RULE_CLAUSES.get(id);
+    const sameVersion = version === IMPLEMENTED_RULES_VERSION;
+    const sameClause =
+      expected !== undefined &&
+      section.title === expected.title &&
+      section.body === expected.body &&
+      clause.requiredTokens.every((token) => `${section.title} ${section.body}`.includes(token));
+    matchesImplemented.set(id, sameVersion && sameClause);
   }
   const rel = path.relative(REPO_ROOT, absolute);
   const source = !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : path.basename(absolute);
-  return { source, version: versionMatch[1].trim(), rules };
+  return { source, version, rules, matchesImplemented };
 }
 
 function parseOptionalNumber(raw, flag) {
@@ -166,12 +232,79 @@ function checkStatusToRuleStatus(check) {
   return "unverified";
 }
 
-function buildTreeRule(id, meta, check, findings) {
-  const status = checkStatusToRuleStatus(check);
-  let summary = check?.summary ?? "UI tree accessibility check did not produce a result.";
-  if (status === "failed" && findings.length > 0) {
-    summary = `${summary} ${findings.map((f) => f.message).join("; ")}`;
+function formatCappedSummary(prefix, messages, maxLen = MAX_RULE_SUMMARY_CHARS) {
+  const base = prefix.length <= maxLen ? prefix : `${prefix.slice(0, maxLen - 3)}...`;
+  if (messages.length === 0) return base;
+  const included = [];
+  let current = base;
+  for (let i = 0; i < messages.length; i += 1) {
+    const remaining = messages.length - i - 1;
+    const sep = included.length === 0 ? " " : "; ";
+    const tail = remaining > 0 ? `; ... (+${remaining} more)` : "";
+    const candidate = `${current}${sep}${messages[i]}${tail}`;
+    if (candidate.length > maxLen) {
+      const skipped = messages.length - included.length;
+      const note = included.length === 0 ? ` (${skipped} finding(s) omitted)` : `; ... (+${skipped} more)`;
+      return current.length + note.length <= maxLen ? `${current}${note}` : current;
+    }
+    current = `${current}${sep}${messages[i]}`;
+    included.push(messages[i]);
   }
+  return current;
+}
+
+function unverifiedRuleMismatch(id, meta, method, scope, evidenceLabel) {
+  return {
+    id,
+    title: meta.rules.get(id),
+    source: meta.source,
+    version: meta.version,
+    method,
+    status: "unverified",
+    scope,
+    phase: "before",
+    evidence: [evidenceLabel],
+    summary: `Rule definition in ${meta.source} (version ${meta.version}) differs from the implemented check in verify-rules.mjs; update the evaluator before recording a pass or failure.`,
+  };
+}
+
+function validateIntakeTreeCapture(xml, report) {
+  if (!/<hierarchy\b[\s\S]*<\/hierarchy>\s*$/.test(xml)) {
+    return "Captured UI tree XML is truncated or missing a closing </hierarchy> tag; tree rules could not be verified.";
+  }
+  const hasIntakePackage = xml.includes("dev.pickforge.examples.intake");
+  const hasSaveControl = xml.includes("dev.pickforge.examples.intake:id/btn_save_intake");
+  if (!hasIntakePackage || !hasSaveControl || report.clickableNodes < 1) {
+    return "Captured UI tree does not contain a complete PatientIntakeActivity screen with interactive controls; tree rules could not be verified.";
+  }
+  return undefined;
+}
+
+function buildTreeRule(id, meta, check, findings, treeCaptureError) {
+  const scope = "PatientIntakeActivity intake form";
+  if (!meta.matchesImplemented.get(id)) {
+    return unverifiedRuleMismatch(id, meta, "tree-check", scope, "Intake UI tree");
+  }
+  if (treeCaptureError !== undefined) {
+    return {
+      id,
+      title: meta.rules.get(id),
+      source: meta.source,
+      version: meta.version,
+      method: "tree-check",
+      status: "unverified",
+      scope,
+      phase: "before",
+      evidence: ["Intake UI tree"],
+      summary: treeCaptureError,
+    };
+  }
+  const status = checkStatusToRuleStatus(check);
+  const baseSummary = check?.summary ?? "UI tree accessibility check did not produce a result.";
+  const summary =
+    status === "failed"
+      ? formatCappedSummary(baseSummary, findings.map((f) => f.message))
+      : baseSummary.slice(0, MAX_RULE_SUMMARY_CHARS);
   return {
     id,
     title: meta.rules.get(id),
@@ -179,16 +312,43 @@ function buildTreeRule(id, meta, check, findings) {
     version: meta.version,
     method: "tree-check",
     status,
-    scope: "PatientIntakeActivity intake form",
+    scope,
     phase: "before",
     evidence: ["Intake UI tree"],
     summary,
   };
 }
 
+function hasExercisedSaveLogRecord(logs) {
+  const lines = logs
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("--------- beginning of "));
+  return lines.some((line) => /\bPatientIntake\b.*Saved intake record/i.test(line));
+}
+
 function buildLogcatRule(meta, logs) {
   const id = "R-PRIV-LOGCAT-CANARY";
-  if (logs.trim().length === 0) {
+  const scope = "PatientIntakeActivity save flow";
+  if (!meta.matchesImplemented.get(id)) {
+    return unverifiedRuleMismatch(id, meta, "log-search", scope, "Intake logcat");
+  }
+  const matched = SYNTHETIC_CANARIES.filter((canary) => logs.includes(canary));
+  if (matched.length > 0) {
+    return {
+      id,
+      title: meta.rules.get(id),
+      source: meta.source,
+      version: meta.version,
+      method: "log-search",
+      status: "failed",
+      scope,
+      phase: "before",
+      evidence: ["Intake logcat"],
+      summary: `Synthetic canary identifier(s) matched in logcat: ${matched.join(", ")}.`,
+    };
+  }
+  if (!hasExercisedSaveLogRecord(logs)) {
     return {
       id,
       title: meta.rules.get(id),
@@ -196,27 +356,24 @@ function buildLogcatRule(meta, logs) {
       version: meta.version,
       method: "log-search",
       status: "unverified",
-      scope: "PatientIntakeActivity save flow",
+      scope,
       phase: "before",
       evidence: ["Intake logcat"],
-      summary: "Captured logcat artifact is empty; synthetic canary check could not be verified.",
+      summary:
+        "Captured logcat does not contain an exercised PatientIntake save-flow record (empty or buffer header only); synthetic canary check could not be verified.",
     };
   }
-  const matched = SYNTHETIC_CANARIES.filter((canary) => logs.includes(canary));
   return {
     id,
     title: meta.rules.get(id),
     source: meta.source,
     version: meta.version,
     method: "log-search",
-    status: matched.length === 0 ? "passed" : "failed",
-    scope: "PatientIntakeActivity save flow",
+    status: "passed",
+    scope,
     phase: "before",
     evidence: ["Intake logcat"],
-    summary:
-      matched.length === 0
-        ? `Synthetic canaries (${SYNTHETIC_CANARIES.join(", ")}) were not found in this run.`
-        : `Synthetic canary identifier(s) matched in logcat: ${matched.join(", ")}.`,
+    summary: `Synthetic canaries (${SYNTHETIC_CANARIES.join(", ")}) were not found in this run.`,
   };
 }
 
@@ -261,9 +418,11 @@ export function evaluateLocalRules(options) {
   const unlabeled = report.findings.filter((f) => f.kind === "unlabeled-clickable");
   const smallTargets = report.findings.filter((f) => f.kind === "small-touch-target");
 
+  const treeCaptureError = validateIntakeTreeCapture(xml, report);
+
   const ruleResults = [
-    buildTreeRule("R-A11Y-LABEL", meta, byCheck.get(ANDROID_A11Y_HEURISTIC_CHECKS.unlabeledClickable), unlabeled),
-    buildTreeRule("R-A11Y-TARGET-48DP", meta, byCheck.get(ANDROID_A11Y_HEURISTIC_CHECKS.smallTouchTarget), smallTargets),
+    buildTreeRule("R-A11Y-LABEL", meta, byCheck.get(ANDROID_A11Y_HEURISTIC_CHECKS.unlabeledClickable), unlabeled, treeCaptureError),
+    buildTreeRule("R-A11Y-TARGET-48DP", meta, byCheck.get(ANDROID_A11Y_HEURISTIC_CHECKS.smallTouchTarget), smallTargets, treeCaptureError),
     buildLogcatRule(meta, logs),
     buildContrastRule(meta),
   ];
