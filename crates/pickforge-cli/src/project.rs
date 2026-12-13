@@ -149,7 +149,9 @@ pub enum FrameworkError {
 // Only strings and mappings are needed for detection. Consume every other
 // value, including collection keys, so the parser still validates the whole file.
 enum PubspecValue {
+    Null,
     String(String),
+    Sequence(Vec<Self>),
     Mapping(Vec<(Self, Self)>),
     Other,
 }
@@ -184,7 +186,11 @@ impl<'de> Deserialize<'de> for PubspecValue {
             }
 
             fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(PubspecValue::Other)
+                Ok(PubspecValue::Null)
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(PubspecValue::Null)
             }
 
             fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
@@ -215,8 +221,11 @@ impl<'de> Deserialize<'de> for PubspecValue {
                 self,
                 mut sequence: A,
             ) -> Result<Self::Value, A::Error> {
-                while sequence.next_element::<PubspecValue>()?.is_some() {}
-                Ok(PubspecValue::Other)
+                let mut items = Vec::new();
+                while let Some(item) = sequence.next_element::<PubspecValue>()? {
+                    items.push(item);
+                }
+                Ok(PubspecValue::Sequence(items))
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut mapping: A) -> Result<Self::Value, A::Error> {
@@ -319,12 +328,14 @@ fn parse_pubspec(raw: &str) -> Result<(), FrameworkError> {
 }
 
 const GRADLE_MAX_BYTES: usize = 256 * 1024;
+const PACKAGE_JSON_MAX_BYTES: usize = 1024 * 1024;
 const MONOREPO_SCAN_LIMIT: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Framework {
     Flutter,
     Android,
+    Nextjs,
 }
 
 impl fmt::Display for Framework {
@@ -332,6 +343,7 @@ impl fmt::Display for Framework {
         f.write_str(match self {
             Self::Flutter => "flutter",
             Self::Android => "android",
+            Self::Nextjs => "nextjs",
         })
     }
 }
@@ -766,6 +778,1231 @@ pub fn detect_android(project_dir: &Path) -> bool {
     .any(|rel| file_contains_android_plugin(&project_dir.join(rel)))
 }
 
+const NEXTJS_MIN_MAJOR: u64 = 16;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreId {
+    Numeric(u64),
+    AlphaNum(String),
+}
+
+impl Ord for PreId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNum(_)) => std::cmp::Ordering::Less,
+            (Self::AlphaNum(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::AlphaNum(a), Self::AlphaNum(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemverVersion {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Vec<PreId>,
+}
+
+impl SemverVersion {
+    const fn release(major: u64, minor: u64, patch: u64) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+            pre: Vec::new(),
+        }
+    }
+
+    fn pre_zero(major: u64, minor: u64, patch: u64) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+            pre: vec![PreId::Numeric(0)],
+        }
+    }
+
+    const fn tuple(&self) -> (u64, u64, u64) {
+        (self.major, self.minor, self.patch)
+    }
+}
+
+impl Ord for SemverVersion {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.tuple().cmp(&other.tuple()).then_with(|| {
+            match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            }
+        })
+    }
+}
+
+impl PartialOrd for SemverVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PartialVersion {
+    major: u64,
+    minor: Option<u64>,
+    patch: Option<u64>,
+    pre: Vec<PreId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CmpOp {
+    Ge,
+    Gt,
+    Le,
+    Lt,
+    Eq,
+}
+
+#[derive(Debug, Clone)]
+struct PrimitiveCmp {
+    op: CmpOp,
+    version: SemverVersion,
+    explicit_pre: bool,
+}
+
+impl PrimitiveCmp {
+    fn new(op: CmpOp, version: SemverVersion, explicit_pre: bool) -> Self {
+        Self {
+            op,
+            version,
+            explicit_pre,
+        }
+    }
+
+    fn matches(&self, candidate: &SemverVersion) -> bool {
+        match self.op {
+            CmpOp::Ge => candidate >= &self.version,
+            CmpOp::Gt => candidate > &self.version,
+            CmpOp::Le => candidate <= &self.version,
+            CmpOp::Lt => candidate < &self.version,
+            CmpOp::Eq => candidate == &self.version,
+        }
+    }
+
+    fn lower_candidate(&self) -> Option<SemverVersion> {
+        match self.op {
+            CmpOp::Eq | CmpOp::Ge => Some(self.version.clone()),
+            CmpOp::Gt if self.version.pre.is_empty() => Some(SemverVersion::release(
+                self.version.major,
+                self.version.minor,
+                self.version.patch.checked_add(1)?,
+            )),
+            CmpOp::Gt => {
+                let mut pre = self.version.pre.clone();
+                pre.push(PreId::Numeric(0));
+                Some(SemverVersion {
+                    major: self.version.major,
+                    minor: self.version.minor,
+                    patch: self.version.patch,
+                    pre,
+                })
+            }
+            CmpOp::Le | CmpOp::Lt => None,
+        }
+    }
+}
+
+fn parse_semver_num(part: &str) -> Option<u64> {
+    if part.is_empty() || (part.len() > 1 && part.starts_with('0')) {
+        return None;
+    }
+    if !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
+}
+
+fn is_wildcard_part(part: &str) -> bool {
+    matches!(part, "x" | "X" | "*")
+}
+
+fn valid_semver_meta(meta: &str) -> bool {
+    !meta.is_empty()
+        && meta
+            .split('.')
+            .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+fn parse_prerelease_ids(raw: &str) -> Option<Vec<PreId>> {
+    if raw.is_empty() {
+        return None;
+    }
+    let mut ids = Vec::new();
+    for id in raw.split('.') {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return None;
+        }
+        if id.bytes().all(|b| b.is_ascii_digit()) {
+            ids.push(PreId::Numeric(parse_semver_num(id)?));
+        } else {
+            ids.push(PreId::AlphaNum(id.to_owned()));
+        }
+    }
+    Some(ids)
+}
+
+fn strip_version_suffixes(raw: &str) -> Option<(&str, Vec<PreId>)> {
+    let (without_build, build) = match raw.split_once('+') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (raw, None),
+    };
+    if let Some(meta) = build {
+        if !valid_semver_meta(meta) {
+            return None;
+        }
+    }
+    match without_build.split_once('-') {
+        Some((core, pre)) => Some((core, parse_prerelease_ids(pre)?)),
+        None => Some((without_build, Vec::new())),
+    }
+}
+
+fn parse_partial_version(raw: &str) -> Option<PartialVersion> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V', '=']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (core, pre) = strip_version_suffixes(trimmed)?;
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let major = parse_semver_num(parts[0])?;
+    let minor = match parts.get(1).copied() {
+        None => None,
+        Some(p) if is_wildcard_part(p) => None,
+        Some(p) => Some(parse_semver_num(p)?),
+    };
+    let patch = match parts.get(2).copied() {
+        None => None,
+        Some(p) if is_wildcard_part(p) => None,
+        Some(p) => {
+            minor?;
+            Some(parse_semver_num(p)?)
+        }
+    };
+    if !pre.is_empty() && patch.is_none() {
+        return None;
+    }
+    Some(PartialVersion {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+fn partial_lower_version(v: &PartialVersion) -> SemverVersion {
+    SemverVersion {
+        major: v.major,
+        minor: v.minor.unwrap_or(0),
+        patch: v.patch.unwrap_or(0),
+        pre: v.pre.clone(),
+    }
+}
+
+fn partial_upper_exclusive(v: &PartialVersion) -> Option<SemverVersion> {
+    match (v.minor, v.patch) {
+        (None, _) => Some(SemverVersion::pre_zero(v.major.checked_add(1)?, 0, 0)),
+        (Some(minor), None) => Some(SemverVersion::pre_zero(v.major, minor.checked_add(1)?, 0)),
+        (Some(_), Some(_)) => None,
+    }
+}
+
+fn caret_comparators(v: &PartialVersion) -> Option<Vec<PrimitiveCmp>> {
+    let lower = partial_lower_version(v);
+    let upper = if v.major > 0 {
+        SemverVersion::pre_zero(v.major.checked_add(1)?, 0, 0)
+    } else if let Some(minor) = v.minor.filter(|&m| m > 0) {
+        SemverVersion::pre_zero(0, minor.checked_add(1)?, 0)
+    } else if let Some(patch) = v.patch {
+        SemverVersion::pre_zero(0, 0, patch.checked_add(1)?)
+    } else {
+        SemverVersion::pre_zero(0, 1, 0)
+    };
+    let has_pre = !lower.pre.is_empty();
+    Some(vec![
+        PrimitiveCmp::new(CmpOp::Ge, lower, has_pre),
+        PrimitiveCmp::new(CmpOp::Lt, upper, false),
+    ])
+}
+
+fn tilde_comparators(v: &PartialVersion) -> Option<Vec<PrimitiveCmp>> {
+    let lower = partial_lower_version(v);
+    let upper = match v.minor {
+        Some(minor) => SemverVersion::pre_zero(v.major, minor.checked_add(1)?, 0),
+        None => SemverVersion::pre_zero(v.major.checked_add(1)?, 0, 0),
+    };
+    let has_pre = !lower.pre.is_empty();
+    Some(vec![
+        PrimitiveCmp::new(CmpOp::Ge, lower, has_pre),
+        PrimitiveCmp::new(CmpOp::Lt, upper, false),
+    ])
+}
+
+fn exact_or_xrange_comparators(v: &PartialVersion) -> Vec<PrimitiveCmp> {
+    let lower = partial_lower_version(v);
+    if let Some(upper) = partial_upper_exclusive(v) {
+        vec![
+            PrimitiveCmp::new(CmpOp::Ge, lower, false),
+            PrimitiveCmp::new(CmpOp::Lt, upper, false),
+        ]
+    } else {
+        let has_pre = !lower.pre.is_empty();
+        vec![PrimitiveCmp::new(CmpOp::Eq, lower, has_pre)]
+    }
+}
+
+fn gt_comparators(v: &PartialVersion) -> Option<Vec<PrimitiveCmp>> {
+    match (v.minor, v.patch) {
+        (None, _) => Some(vec![PrimitiveCmp::new(
+            CmpOp::Ge,
+            SemverVersion::release(v.major.checked_add(1)?, 0, 0),
+            false,
+        )]),
+        (Some(minor), None) => Some(vec![PrimitiveCmp::new(
+            CmpOp::Ge,
+            SemverVersion::release(v.major, minor.checked_add(1)?, 0),
+            false,
+        )]),
+        (Some(_), Some(_)) => {
+            let lower = partial_lower_version(v);
+            let has_pre = !lower.pre.is_empty();
+            Some(vec![PrimitiveCmp::new(CmpOp::Gt, lower, has_pre)])
+        }
+    }
+}
+
+fn lt_comparators(v: &PartialVersion) -> Vec<PrimitiveCmp> {
+    if v.minor.is_none() || v.patch.is_none() {
+        vec![PrimitiveCmp::new(
+            CmpOp::Lt,
+            SemverVersion::pre_zero(v.major, v.minor.unwrap_or(0), v.patch.unwrap_or(0)),
+            false,
+        )]
+    } else {
+        let upper = partial_lower_version(v);
+        let has_pre = !upper.pre.is_empty();
+        vec![PrimitiveCmp::new(CmpOp::Lt, upper, has_pre)]
+    }
+}
+
+fn le_comparators(v: &PartialVersion) -> Vec<PrimitiveCmp> {
+    if let Some(upper) = partial_upper_exclusive(v) {
+        vec![PrimitiveCmp::new(CmpOp::Lt, upper, false)]
+    } else {
+        let upper = partial_lower_version(v);
+        let has_pre = !upper.pre.is_empty();
+        vec![PrimitiveCmp::new(CmpOp::Le, upper, has_pre)]
+    }
+}
+
+fn parse_comparator(token: &str) -> Option<Vec<PrimitiveCmp>> {
+    let (op, rest) = if let Some(r) = token.strip_prefix(">=") {
+        (">=", r)
+    } else if let Some(r) = token.strip_prefix("<=") {
+        ("<=", r)
+    } else if let Some(r) = token.strip_prefix('>') {
+        (">", r)
+    } else if let Some(r) = token.strip_prefix('<') {
+        ("<", r)
+    } else if let Some(r) = token.strip_prefix('^') {
+        ("^", r)
+    } else if let Some(r) = token.strip_prefix('~') {
+        ("~", r)
+    } else if let Some(r) = token.strip_prefix('=') {
+        ("=", r)
+    } else {
+        ("", token)
+    };
+    let v = parse_partial_version(rest)?;
+    match op {
+        "^" => caret_comparators(&v),
+        "~" => tilde_comparators(&v),
+        ">=" => {
+            let lower = partial_lower_version(&v);
+            let has_pre = !lower.pre.is_empty();
+            Some(vec![PrimitiveCmp::new(CmpOp::Ge, lower, has_pre)])
+        }
+        ">" => gt_comparators(&v),
+        "<" => Some(lt_comparators(&v)),
+        "<=" => Some(le_comparators(&v)),
+        _ => Some(exact_or_xrange_comparators(&v)),
+    }
+}
+
+fn tokenize_comparators(branch: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut iter = branch.split_whitespace().peekable();
+    while let Some(part) = iter.next() {
+        if matches!(part, ">=" | "<=" | ">" | "<" | "^" | "~" | "=") {
+            let next = iter.next()?;
+            out.push(format!("{part}{next}"));
+        } else {
+            out.push(part.to_owned());
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn is_valid_witness(candidate: &SemverVersion, cmps: &[PrimitiveCmp]) -> bool {
+    if !cmps.iter().all(|cmp| cmp.matches(candidate)) {
+        return false;
+    }
+    candidate.pre.is_empty()
+        || cmps
+            .iter()
+            .any(|cmp| cmp.explicit_pre && cmp.version.tuple() == candidate.tuple())
+}
+
+fn comparators_guarantee_nextjs_16_plus(cmps: &[PrimitiveCmp]) -> bool {
+    let Some(base_lower) = cmps.iter().filter_map(PrimitiveCmp::lower_candidate).max() else {
+        return false;
+    };
+    let mut candidates = vec![base_lower];
+    for cmp in cmps {
+        if cmp.explicit_pre {
+            candidates.push(SemverVersion::pre_zero(
+                cmp.version.major,
+                cmp.version.minor,
+                cmp.version.patch,
+            ));
+            candidates.push(cmp.version.clone());
+        }
+    }
+    let Some(min_valid) = candidates
+        .into_iter()
+        .filter(|cand| is_valid_witness(cand, cmps))
+        .min()
+    else {
+        return false;
+    };
+    min_valid.major >= NEXTJS_MIN_MAJOR
+}
+
+fn hyphen_branch_is_nextjs_16_plus(left: &str, right: &str) -> bool {
+    let (Some(lo), Some(hi)) = (parse_partial_version(left), parse_partial_version(right)) else {
+        return false;
+    };
+    let lower = partial_lower_version(&lo);
+    let mut cmps = vec![PrimitiveCmp::new(CmpOp::Ge, lower, !lo.pre.is_empty())];
+    cmps.extend(le_comparators(&hi));
+    comparators_guarantee_nextjs_16_plus(&cmps)
+}
+
+fn branch_is_nextjs_16_plus(branch: &str) -> bool {
+    let trimmed = branch.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some((left, right)) = trimmed.split_once(" - ") {
+        if right.contains(" - ") {
+            return false;
+        }
+        return hyphen_branch_is_nextjs_16_plus(left, right);
+    }
+    let Some(tokens) = tokenize_comparators(trimmed) else {
+        return false;
+    };
+    let mut cmps = Vec::new();
+    for token in &tokens {
+        let Some(parsed) = parse_comparator(token) else {
+            return false;
+        };
+        cmps.extend(parsed);
+    }
+    comparators_guarantee_nextjs_16_plus(&cmps)
+}
+
+/// Whether an npm semver version range for `next` strictly guarantees Next.js
+/// 16 or newer across every union branch.
+pub fn is_nextjs_16_or_newer(spec: &str) -> bool {
+    let mut count = 0usize;
+    for branch in spec.split("||") {
+        count += 1;
+        if !branch_is_nextjs_16_plus(branch) {
+            return false;
+        }
+    }
+    count > 0
+}
+
+fn is_selector_gt_separator(rest: &str) -> bool {
+    let after = rest.trim_start();
+    if after.starts_with(['v', 'V']) && after.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
+        return false;
+    }
+    matches!(
+        after.as_bytes().first().copied(),
+        Some(b'a'..=b'z' | b'A'..=b'Z' | b'@' | b'*' | b'_')
+    )
+}
+
+fn last_override_selector_segment(key: &str) -> &str {
+    let trimmed = key.trim();
+    let bytes = trimmed.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'>' && is_selector_gt_separator(&trimmed[i + 1..]) {
+            start = i + 1;
+        } else if b == b'/' {
+            let prefix = trimmed[start..i].trim_start();
+            if !prefix.starts_with('@') || prefix.contains('/') {
+                start = i + 1;
+            }
+        }
+    }
+    trimmed[start..].trim()
+}
+
+fn override_key_targets_next(key: &str) -> bool {
+    let target = last_override_selector_segment(key);
+    target == "next" || target.starts_with("next@")
+}
+
+fn collect_json_override_next_specs(
+    val: &serde_json::Value,
+    specs: &mut Vec<String>,
+    depth: usize,
+) -> Option<()> {
+    if depth > 16 {
+        return None;
+    }
+    let Some(map) = val.as_object() else {
+        return Some(());
+    };
+    for (key, entry) in map {
+        if override_key_targets_next(key) {
+            match entry {
+                serde_json::Value::String(spec) => specs.push(spec.clone()),
+                serde_json::Value::Object(nested) => {
+                    if let Some(dot) = nested.get(".") {
+                        specs.push(dot.as_str()?.to_owned());
+                    }
+                    collect_json_override_next_specs(entry, specs, depth + 1)?;
+                }
+                _ => return None,
+            }
+        } else if entry.is_object() {
+            collect_json_override_next_specs(entry, specs, depth + 1)?;
+        }
+    }
+    Some(())
+}
+
+fn read_package_json_next_specs(raw: &str) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let root = value.as_object()?;
+    let mut specs = Vec::new();
+    for section in ["dependencies", "devDependencies"] {
+        let Some(entry) = root.get(section).and_then(|deps| deps.as_object()) else {
+            continue;
+        };
+        if let Some(next_val) = entry.get("next") {
+            let spec = next_val.as_str()?;
+            specs.push(spec.to_owned());
+        }
+    }
+    if specs.is_empty() {
+        return None;
+    }
+    // npm resolves `optionalDependencies` with precedence over `dependencies`;
+    // decline auto-detection if an overriding `optionalDependencies.next` entry
+    // is present and does not also guarantee Next.js 16+.
+    if let Some(opt_next) = root
+        .get("optionalDependencies")
+        .and_then(|deps| deps.as_object())
+        .and_then(|deps| deps.get("next"))
+    {
+        specs.push(opt_next.as_str()?.to_owned());
+    }
+    let override_specs = read_package_json_override_next_specs(root)?;
+    specs.extend(override_specs);
+    Some(specs)
+}
+
+fn read_bounded_utf8_file(path: &Path, max_bytes: usize) -> Option<String> {
+    let file = open_regular_nonblocking(path).ok()?;
+    let mut raw = Vec::new();
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(raw).ok()
+}
+
+fn merge_yaml_value<'a>(
+    value: &'a PubspecValue,
+    out: &mut std::collections::BTreeMap<&'a str, &'a PubspecValue>,
+    depth: usize,
+) -> bool {
+    match value {
+        PubspecValue::Mapping(merged) => {
+            let Some(resolved) = resolve_yaml_mapping(merged, depth + 1) else {
+                return false;
+            };
+            for (k, v) in resolved {
+                out.entry(k).or_insert(v);
+            }
+            true
+        }
+        PubspecValue::Sequence(items) => items.iter().all(|item| {
+            matches!(item, PubspecValue::Mapping(_)) && merge_yaml_value(item, out, depth)
+        }),
+        _ => false,
+    }
+}
+
+fn resolve_yaml_mapping(
+    entries: &[(PubspecValue, PubspecValue)],
+    depth: usize,
+) -> Option<std::collections::BTreeMap<&str, &PubspecValue>> {
+    if depth > 8 {
+        return None;
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for (key, value) in entries {
+        if let Some(key_str) = key.as_str().filter(|k| *k != "<<") {
+            out.insert(key_str, value);
+        }
+    }
+    for (key, value) in entries {
+        if key.as_str() == Some("<<") && !merge_yaml_value(value, &mut out, depth) {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+const MAX_BRACE_EXPANSIONS: usize = 64;
+type BraceGroup<'a> = (usize, usize, Vec<&'a str>);
+
+fn scan_brace_group(pattern: &str, open_idx: usize) -> Result<(usize, Vec<&str>), ()> {
+    let bytes = pattern.as_bytes();
+    let (mut depth, mut seg_start, mut alts) = (0usize, open_idx + 1, Vec::new());
+    for (i, &b) in bytes.iter().enumerate().skip(open_idx) {
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                alts.push(&pattern[seg_start..i]);
+                return Ok((i, alts));
+            }
+        } else if b == b',' && depth == 1 {
+            alts.push(&pattern[seg_start..i]);
+            seg_start = i + 1;
+        }
+    }
+    Err(())
+}
+
+fn find_brace_group(pattern: &str) -> Result<Option<BraceGroup<'_>>, ()> {
+    let bytes = pattern.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'}' {
+            return Err(());
+        }
+        if bytes[i] == b'{' {
+            let (end, alts) = scan_brace_group(pattern, i)?;
+            if alts.len() >= 2 {
+                return Ok(Some((i, end, alts)));
+            }
+            let inner = &pattern[i + 1..end];
+            if inner.contains("..") || inner.contains('{') {
+                return Err(());
+            }
+            i = end + 1;
+            continue;
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
+fn expand_brace_patterns(pattern: &str, depth: usize, out: &mut Vec<String>) -> Result<(), ()> {
+    if out.len() >= MAX_BRACE_EXPANSIONS {
+        return Err(());
+    }
+    let Some((start, end, alts)) = find_brace_group(pattern)? else {
+        out.push(pattern.to_owned());
+        return Ok(());
+    };
+    if depth >= 4 || out.len() + alts.len() > MAX_BRACE_EXPANSIONS {
+        return Err(());
+    }
+    let (prefix, suffix) = (&pattern[..start], &pattern[end + 1..]);
+    for alt in alts {
+        expand_brace_patterns(&format!("{prefix}{alt}{suffix}"), depth + 1, out)?;
+    }
+    Ok(())
+}
+
+fn has_unsupported_glob_syntax(segment: &str) -> bool {
+    segment.contains('\\')
+        || ["@(", "!(", "+(", "?(", "*("]
+            .iter()
+            .any(|prefix| segment.contains(prefix))
+}
+
+fn match_char_class_atom(pat: &[char], i: usize, ch: Option<char>) -> Result<(bool, usize), ()> {
+    if pat[i] == '[' && matches!(pat.get(i + 1), Some(':' | '.' | '=')) {
+        return Err(());
+    }
+    if i + 2 < pat.len() && pat[i + 1] == '-' && pat[i + 2] != ']' {
+        if pat[i] > pat[i + 2] {
+            return Err(());
+        }
+        return Ok((ch.is_some_and(|c| pat[i] <= c && c <= pat[i + 2]), i + 3));
+    }
+    Ok((ch == Some(pat[i]), i + 1))
+}
+
+fn match_char_class(pat: &[char], start: usize, ch: Option<char>) -> Result<(bool, usize), ()> {
+    let mut i = start + 1;
+    let negated = pat.get(i).is_some_and(|&c| c == '!' || c == '^');
+    if negated {
+        i += 1;
+    }
+    let content_start = i;
+    let mut matched = false;
+    while i < pat.len() {
+        if pat[i] == ']' && i > content_start {
+            return Ok((ch.is_some() && (matched ^ negated), i + 1));
+        }
+        let (atom_matched, next_i) = match_char_class_atom(pat, i, ch)?;
+        matched |= atom_matched;
+        i = next_i;
+    }
+    Err(())
+}
+
+fn validate_glob_segment_chars(pat: &[char]) -> Result<(), ()> {
+    let mut i = 0usize;
+    while i < pat.len() {
+        if pat[i] == '[' {
+            let (_, next_i) = match_char_class(pat, i, None)?;
+            i = next_i;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+fn yaml_glob_segment_matches(pattern: &str, text: &str) -> Result<bool, ()> {
+    if has_unsupported_glob_syntax(pattern) {
+        return Err(());
+    }
+    let p: Vec<char> = pattern.chars().collect();
+    validate_glob_segment_chars(&p)?;
+    let t: Vec<char> = text.chars().collect();
+    if t.first() == Some(&'.') && p.first() != Some(&'.') {
+        return Ok(false);
+    }
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < t.len() {
+        if let Some(next_pi) = match_single_glob_unit(&p, pi, t[ti])? {
+            pi = next_pi;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return Ok(false);
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    Ok(pi == p.len())
+}
+
+fn match_single_glob_unit(p: &[char], pi: usize, ch: char) -> Result<Option<usize>, ()> {
+    if pi >= p.len() {
+        return Ok(None);
+    }
+    if p[pi] == '[' {
+        let (matched, next_pi) = match_char_class(p, pi, Some(ch))?;
+        return Ok(matched.then_some(next_pi));
+    }
+    Ok((p[pi] == '?' || p[pi] == ch).then_some(pi + 1))
+}
+
+fn match_workspace_parts(pat: &[&str], rel: &[&str]) -> Result<bool, ()> {
+    match (pat.first().copied(), rel.first().copied()) {
+        (None, None) => Ok(true),
+        (Some("**"), _) => {
+            if match_workspace_parts(&pat[1..], rel)? {
+                return Ok(true);
+            }
+            if rel.is_empty() || rel[0].starts_with('.') {
+                return Ok(false);
+            }
+            match_workspace_parts(pat, &rel[1..])
+        }
+        (Some(p), Some(r)) => {
+            if !yaml_glob_segment_matches(p, r)? {
+                return Ok(false);
+            }
+            match_workspace_parts(&pat[1..], &rel[1..])
+        }
+        _ => Ok(false),
+    }
+}
+
+fn normalize_workspace_pattern_parts(candidate: &str) -> Result<Vec<&str>, ()> {
+    let mut parts = Vec::new();
+    for seg in candidate.trim().split('/') {
+        if seg == ".." {
+            return Err(());
+        }
+        if !seg.is_empty() && seg != "." {
+            if has_unsupported_glob_syntax(seg) {
+                return Err(());
+            }
+            let chars: Vec<char> = seg.chars().collect();
+            validate_glob_segment_chars(&chars)?;
+            parts.push(seg);
+        }
+    }
+    Ok(parts)
+}
+
+fn workspace_pattern_matches_rel(pattern: &str, rel_parts: &[&str]) -> Result<bool, ()> {
+    let mut expanded = Vec::new();
+    expand_brace_patterns(pattern.trim(), 0, &mut expanded)?;
+    let mut matched = false;
+    for candidate in &expanded {
+        let pat_parts = normalize_workspace_pattern_parts(candidate)?;
+        if !pat_parts.is_empty() && match_workspace_parts(&pat_parts, rel_parts)? {
+            matched = true;
+        }
+    }
+    Ok(matched)
+}
+
+fn split_workspace_pattern(raw: &str) -> Result<(bool, &str), ()> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("!(") {
+        return Err(());
+    }
+    Ok(match trimmed.strip_prefix('!') {
+        Some(neg) => (true, neg),
+        None => (false, trimmed),
+    })
+}
+
+fn pnpm_patterns_include(patterns: &[String], rel_parts: &[&str]) -> Result<bool, ()> {
+    let mut excluded = false;
+    let mut included = false;
+    for raw in patterns {
+        let (is_neg, pattern) = split_workspace_pattern(raw)?;
+        if workspace_pattern_matches_rel(pattern, rel_parts)? {
+            if is_neg {
+                excluded = true;
+            } else {
+                included = true;
+            }
+        }
+    }
+    Ok(included && !excluded)
+}
+
+fn workspace_patterns_include(
+    patterns: &[String],
+    rel_path: &Path,
+    exclusions_override_all: bool,
+) -> Result<bool, ()> {
+    let rel_parts: Vec<&str> = rel_path
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+    if rel_parts.is_empty() {
+        return Ok(false);
+    }
+    if exclusions_override_all {
+        return pnpm_patterns_include(patterns, &rel_parts);
+    }
+    let mut matched = false;
+    for raw in patterns {
+        let (is_neg, pattern) = split_workspace_pattern(raw)?;
+        if workspace_pattern_matches_rel(pattern, &rel_parts)? {
+            matched = !is_neg;
+        }
+    }
+    Ok(matched)
+}
+
+fn parse_pnpm_workspace_doc(raw: &str) -> Option<PubspecValue> {
+    let options = serde_saphyr::options! {
+        budget: serde_saphyr::budget! {
+            max_depth: 32,
+            flow_nesting_limit: 32,
+            max_documents: 1,
+            max_events: 50_000,
+            max_nodes: 25_000,
+            max_aliases: 256,
+            max_anchors: 256,
+            max_recorded_anchor_events: 50_000,
+            max_recorded_anchor_bytes: PACKAGE_JSON_MAX_BYTES,
+            max_total_scalar_bytes: PACKAGE_JSON_MAX_BYTES,
+        },
+        alias_limits: serde_saphyr::alias_limits! {
+            max_total_replayed_events: 50_000,
+            max_replay_stack_depth: 16,
+            max_alias_expansions_per_anchor: 256,
+        },
+        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+        merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
+        strict_booleans: true,
+        reject_unsupported_tags: true,
+        ignore_binary_tag_for_string: true,
+        reject_non_finite_typeless_float: false,
+        emit_comments: false,
+        with_snippet: false,
+    };
+    let docs = serde_saphyr::from_multiple_with_options::<PubspecValue>(raw, options).ok()?;
+    match docs.into_iter().next() {
+        None | Some(PubspecValue::Null) => Some(PubspecValue::Mapping(Vec::new())),
+        Some(doc) => Some(doc),
+    }
+}
+
+fn pnpm_workspace_packages(doc: &PubspecValue) -> Result<Option<Vec<String>>, ()> {
+    let PubspecValue::Mapping(root_entries) = doc else {
+        return Err(());
+    };
+    let resolved = resolve_yaml_mapping(root_entries, 0).ok_or(())?;
+    let Some(packages_val) = resolved.get("packages").copied() else {
+        return Ok(None);
+    };
+    if matches!(packages_val, PubspecValue::Null) {
+        return Ok(None);
+    }
+    let PubspecValue::Sequence(items) = packages_val else {
+        return Err(());
+    };
+    let mut patterns = Vec::with_capacity(items.len());
+    for item in items {
+        patterns.push(item.as_str().ok_or(())?.to_owned());
+    }
+    Ok(Some(patterns))
+}
+
+fn pnpm_workspace_overrides_status(doc: &PubspecValue) -> Result<(bool, bool), ()> {
+    let PubspecValue::Mapping(root_entries) = doc else {
+        return Err(());
+    };
+    let resolved = resolve_yaml_mapping(root_entries, 0).ok_or(())?;
+    let Some(val) = resolved.get("overrides").copied() else {
+        return Ok((true, false));
+    };
+    if matches!(val, PubspecValue::Null) {
+        return Ok((true, false));
+    }
+    let PubspecValue::Mapping(entries) = val else {
+        return Err(());
+    };
+    let overrides = resolve_yaml_mapping(entries, 0).ok_or(())?;
+    if overrides.is_empty() {
+        return Ok((true, false));
+    }
+    let allows = overrides
+        .into_iter()
+        .filter(|(key_str, _)| override_key_targets_next(key_str))
+        .all(|(_, value)| value.as_str().is_some_and(is_nextjs_16_or_newer));
+    Ok((allows, true))
+}
+
+fn package_json_workspace_patterns(
+    root: &serde_json::Map<String, serde_json::Value>,
+) -> Option<Vec<String>> {
+    let ws = root.get("workspaces")?;
+    let arr = match ws {
+        serde_json::Value::Array(items) => items,
+        serde_json::Value::Object(map) => map.get("packages")?.as_array()?,
+        _ => return None,
+    };
+    let mut patterns = Vec::with_capacity(arr.len());
+    for item in arr {
+        patterns.push(item.as_str()?.to_owned());
+    }
+    Some(patterns)
+}
+
+fn declared_package_manager(root: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    let raw = root.get("packageManager")?.as_str()?.trim();
+    raw.split('@').next().filter(|name| !name.is_empty())
+}
+
+fn is_pnpm_active_manager(
+    dir: &Path,
+    root: &serde_json::Map<String, serde_json::Value>,
+    has_pnpm_workspace_file: bool,
+) -> bool {
+    match declared_package_manager(root) {
+        Some("pnpm") => true,
+        Some(_) => false,
+        None => {
+            if !has_pnpm_workspace_file {
+                return false;
+            }
+            if dir.join("pnpm-lock.yaml").exists() {
+                return true;
+            }
+            !["package-lock.json", "yarn.lock", "bun.lock", "bun.lockb"]
+                .iter()
+                .any(|lock| dir.join(lock).exists())
+        }
+    }
+}
+
+fn read_package_json_override_next_specs(
+    root: &serde_json::Map<String, serde_json::Value>,
+) -> Option<Vec<String>> {
+    let mut specs = Vec::new();
+    for section in ["overrides", "resolutions"] {
+        if let Some(overrides) = root.get(section) {
+            collect_json_override_next_specs(overrides, &mut specs, 0)?;
+        }
+    }
+    if let Some(pnpm_overrides) = root
+        .get("pnpm")
+        .and_then(|pnpm| pnpm.as_object())
+        .and_then(|pnpm| pnpm.get("overrides"))
+    {
+        collect_json_override_next_specs(pnpm_overrides, &mut specs, 0)?;
+    }
+    Some(specs)
+}
+
+enum PnpmWorkspaceStatus {
+    Missing,
+    InvalidOrUncertain,
+    PresentExcluded,
+    PresentOwned { allows_nextjs_16_plus: bool },
+}
+
+fn read_ancestor_package_json_root(
+    dir: &Path,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, ()> {
+    let pkg_path = dir.join("package.json");
+    if std::fs::symlink_metadata(&pkg_path).is_err() {
+        return Ok(None);
+    }
+    let text = read_bounded_utf8_file(&pkg_path, PACKAGE_JSON_MAX_BYTES).ok_or(())?;
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(serde_json::Value::Object(root)) => Ok(Some(root)),
+        _ => Err(()),
+    }
+}
+
+fn ancestor_package_json_owns_any(
+    dir: &Path,
+    root: &serde_json::Map<String, serde_json::Value>,
+    members: &[&Path],
+    has_pnpm_file: bool,
+) -> Result<bool, ()> {
+    if is_pnpm_active_manager(dir, root, has_pnpm_file) {
+        return Ok(false);
+    }
+    let Some(patterns) = package_json_workspace_patterns(root) else {
+        return Ok(false);
+    };
+    for member in members {
+        let Ok(rel_path) = member.strip_prefix(dir) else {
+            continue;
+        };
+        if workspace_patterns_include(&patterns, rel_path, false)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+enum WorkspaceAncestorCheck {
+    Continue,
+    OwnedWorkspaceContinue,
+    AllowStop,
+    Decline,
+}
+
+fn fallback_for_unreadable_ancestor(
+    owned_by_pnpm: bool,
+    missing_file: bool,
+) -> WorkspaceAncestorCheck {
+    if !owned_by_pnpm {
+        WorkspaceAncestorCheck::Continue
+    } else if missing_file {
+        WorkspaceAncestorCheck::AllowStop
+    } else {
+        WorkspaceAncestorCheck::Decline
+    }
+}
+
+fn check_ancestor_package_json(
+    dir: &Path,
+    members: &[&Path],
+    pnpm_status: &PnpmWorkspaceStatus,
+) -> WorkspaceAncestorCheck {
+    let (owned_by_pnpm, has_pnpm_file) = match pnpm_status {
+        PnpmWorkspaceStatus::PresentOwned { .. } => (true, true),
+        PnpmWorkspaceStatus::PresentExcluded => (false, true),
+        PnpmWorkspaceStatus::Missing => (false, false),
+        PnpmWorkspaceStatus::InvalidOrUncertain => return WorkspaceAncestorCheck::Decline,
+    };
+    let root = match read_ancestor_package_json_root(dir) {
+        Ok(Some(root)) => root,
+        Ok(None) => return fallback_for_unreadable_ancestor(owned_by_pnpm, true),
+        Err(()) => return fallback_for_unreadable_ancestor(owned_by_pnpm, false),
+    };
+    let owned_by_ws = if owned_by_pnpm {
+        false
+    } else {
+        match ancestor_package_json_owns_any(dir, &root, members, has_pnpm_file) {
+            Ok(true) => true,
+            Ok(false) => return WorkspaceAncestorCheck::Continue,
+            Err(()) => return WorkspaceAncestorCheck::Decline,
+        }
+    };
+    let Some(specs) = read_package_json_override_next_specs(&root) else {
+        return WorkspaceAncestorCheck::Decline;
+    };
+    if !specs.iter().all(|spec| is_nextjs_16_or_newer(spec)) {
+        return WorkspaceAncestorCheck::Decline;
+    }
+    if owned_by_ws {
+        WorkspaceAncestorCheck::OwnedWorkspaceContinue
+    } else {
+        WorkspaceAncestorCheck::AllowStop
+    }
+}
+
+fn check_pnpm_workspace_file(dir: &Path, rel: &Path, is_root: bool) -> PnpmWorkspaceStatus {
+    let candidate = dir.join("pnpm-workspace.yaml");
+    if std::fs::symlink_metadata(&candidate).is_err() {
+        return PnpmWorkspaceStatus::Missing;
+    }
+    let Some(doc) = read_bounded_utf8_file(&candidate, PACKAGE_JSON_MAX_BYTES)
+        .and_then(|text| parse_pnpm_workspace_doc(&text))
+    else {
+        return PnpmWorkspaceStatus::InvalidOrUncertain;
+    };
+    let Ok(packages_opt) = pnpm_workspace_packages(&doc) else {
+        return PnpmWorkspaceStatus::InvalidOrUncertain;
+    };
+    let owns_app = if is_root {
+        true
+    } else if let Some(patterns) = packages_opt {
+        match workspace_patterns_include(&patterns, rel, true) {
+            Ok(matched) => matched,
+            Err(()) => return PnpmWorkspaceStatus::InvalidOrUncertain,
+        }
+    } else {
+        false
+    };
+    if !owns_app {
+        return PnpmWorkspaceStatus::PresentExcluded;
+    }
+    let Ok((allows_nextjs_16_plus, _)) = pnpm_workspace_overrides_status(&doc) else {
+        return PnpmWorkspaceStatus::InvalidOrUncertain;
+    };
+    PnpmWorkspaceStatus::PresentOwned {
+        allows_nextjs_16_plus,
+    }
+}
+
+fn check_workspace_ancestor(
+    dir: &Path,
+    project_dir: &Path,
+    members: &[&Path],
+    depth: usize,
+) -> WorkspaceAncestorCheck {
+    let rel = project_dir
+        .strip_prefix(dir)
+        .unwrap_or_else(|_| Path::new(""));
+    let has_pnpm_file = std::fs::symlink_metadata(dir.join("pnpm-workspace.yaml")).is_ok();
+    let pkg_root = read_ancestor_package_json_root(dir);
+    let pnpm_active = match &pkg_root {
+        Ok(Some(root)) => is_pnpm_active_manager(dir, root, has_pnpm_file),
+        _ => has_pnpm_file,
+    };
+    let pnpm_status = if pnpm_active {
+        check_pnpm_workspace_file(dir, rel, depth == 0)
+    } else {
+        PnpmWorkspaceStatus::Missing
+    };
+    match pnpm_status {
+        PnpmWorkspaceStatus::InvalidOrUncertain
+        | PnpmWorkspaceStatus::PresentOwned {
+            allows_nextjs_16_plus: false,
+        } => return WorkspaceAncestorCheck::Decline,
+        _ if depth == 0 => return WorkspaceAncestorCheck::Continue,
+        _ => {}
+    }
+    check_ancestor_package_json(dir, members, &pnpm_status)
+}
+
+fn pnpm_overrides_allow_nextjs_16_plus(project_dir: &Path) -> bool {
+    let mut owned_members: Vec<&Path> = vec![project_dir];
+    for (depth, dir) in project_dir.ancestors().take(8).enumerate() {
+        match check_workspace_ancestor(dir, project_dir, &owned_members, depth) {
+            WorkspaceAncestorCheck::Continue => {}
+            WorkspaceAncestorCheck::OwnedWorkspaceContinue => owned_members.push(dir),
+            WorkspaceAncestorCheck::AllowStop => return true,
+            WorkspaceAncestorCheck::Decline => return false,
+        }
+    }
+    true
+}
+
+/// Cautiously detect a Next.js 16+ project at `project_dir` by reading
+/// `package.json` (bounded, non-blocking regular file) and verifying that every
+/// `next` dependency specification (including overrides/resolutions and any
+/// enclosing `pnpm-workspace.yaml` overrides) guarantees Next.js 16 or newer.
+pub fn detect_nextjs(project_dir: &Path) -> bool {
+    let pkg_path = project_dir.join("package.json");
+    let Some(text) = read_bounded_utf8_file(&pkg_path, PACKAGE_JSON_MAX_BYTES) else {
+        return false;
+    };
+    let Some(specs) = read_package_json_next_specs(&text) else {
+        return false;
+    };
+    if !specs.iter().all(|spec| is_nextjs_16_or_newer(spec)) {
+        return false;
+    }
+    pnpm_overrides_allow_nextjs_16_plus(project_dir)
+}
+
 fn root_frameworks(project_dir: &Path) -> Result<Vec<Framework>, FrameworkError> {
     let mut found = Vec::new();
     match detect_flutter(project_dir) {
@@ -775,6 +2012,9 @@ fn root_frameworks(project_dir: &Path) -> Result<Vec<Framework>, FrameworkError>
     }
     if detect_android(project_dir) {
         found.push(Framework::Android);
+    }
+    if detect_nextjs(project_dir) {
+        found.push(Framework::Nextjs);
     }
     Ok(found)
 }
@@ -811,6 +2051,9 @@ fn monorepo_child_frameworks(project_dir: &Path) -> Vec<Framework> {
         }
         if detect_android(&child) {
             found.insert(Framework::Android);
+        }
+        if detect_nextjs(&child) {
+            found.insert(Framework::Nextjs);
         }
         if found.len() > 1 {
             break;
@@ -858,5 +2101,331 @@ mod tests {
             normalize_windows_canonical_path(PathBuf::from(r"\\?\Volume{0}\app")),
             PathBuf::from(r"\\?\Volume{0}\app")
         );
+    }
+}
+
+#[cfg(test)]
+mod nextjs_override_tests {
+    use super::{detect_nextjs, override_key_targets_next};
+
+    #[test]
+    fn override_selector_handles_semver_ranges_and_scoped_paths() {
+        for key in [
+            "next",
+            "next@>=16",
+            "next@>15 <17",
+            "next@>v15",
+            "foo>next@>=16",
+            "foo@>=1.0.0>next@>=16",
+            "@scope/foo/next",
+            "**/next",
+        ] {
+            assert!(override_key_targets_next(key), "expected match for {key}");
+        }
+        for key in ["@org/next", "next>react", "next@>=16>react", "next-auth"] {
+            assert!(
+                !override_key_targets_next(key),
+                "unexpected match for {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_root_package_json_and_range_overrides_decline_nextjs_detection() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("apps/web");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            app.join("package.json"),
+            r#"{"name":"web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        // An unrelated parent manifest without workspaces must not suppress detection.
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"legacy","overrides":{"next":"15.5.0"}}"#,
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        // A real pnpm workspace root's package.json pnpm.overrides does apply to owned apps.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - apps/*\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"ws","pnpm":{"overrides":{"next@>=16":"15.5.0"}}}"#,
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // YAML merge keys in pnpm-workspace.yaml overrides must be honored with proper precedence.
+        std::fs::remove_file(root.path().join("package.json")).unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - apps/*\nversions: &pins\n  'next@>=16': '15.5.0'\noverrides:\n  <<: *pins\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // Explicit key wins over merged pin; first sequence item wins over second.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - '{apps,examples}/*'\nold: &old\n  next: '15.5.0'\nnew: &new\n  next: '16.5.1'\noverrides:\n  <<: [*new, *old]\n",
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        // Explicit key before merge wins for packages and overrides.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "fallback: &fb\n  packages: ['examples/*']\npackages: ['apps/*']\n<<: *fb\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // Brace glob applies root pin to apps/web.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - '{apps,examples}/*'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // pnpm exclusion listed before inclusion excludes apps/web.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - '!apps/web'\n  - 'apps/*'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        // Omitted packages field in pnpm-workspace.yaml is root-only (does not own apps/web).
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "onlyBuiltDependencies: []\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"ws","pnpm":{"overrides":{"next":"15.5.0"}}}"#,
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+    }
+
+    #[test]
+    fn pnpm_workspace_globs_exclusions_comments_and_override_precedence() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("apps/web");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            app.join("package.json"),
+            r#"{"name":"web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+
+        // Normalized interior `.` inclusion and character class match apps/web.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/./web'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/[ws]eb'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // Normalized interior `.` exclusion excludes apps/web.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\n  - '!apps/./web'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        // Brace match past the 64-alternative bound fails closed (declines auto-detection).
+        let mut alts: Vec<String> = (0..64).map(|i| format!("pkg{i}")).collect();
+        alts.push("web".to_owned());
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            format!(
+                "packages:\n  - 'apps/{{{}}}'\noverrides:\n  next: '15.5.0'\n",
+                alts.join(",")
+            ),
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // Unsupported extglob syntax (including leading `!(...)`) and nested singleton braces fail closed.
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/@(web|admin)'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - '!(legacy)/*'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/{x{web,admin}}'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // Wildcard exclusions must not match dot-directories unless explicitly dotted.
+        let dot_app = root.path().join("apps/.web");
+        std::fs::create_dir_all(&dot_app).unwrap();
+        std::fs::write(
+            dot_app.join("package.json"),
+            r#"{"name":"dot-web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/.web'\n  - '!apps/*'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&dot_app));
+
+        let dot_nested = root.path().join("apps/.cache/web");
+        std::fs::create_dir_all(&dot_nested).unwrap();
+        std::fs::write(
+            dot_nested.join("package.json"),
+            r#"{"name":"dot-nested","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/.cache/web'\n  - '!apps/**/web'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&dot_nested));
+    }
+
+    #[test]
+    fn pnpm_workspace_exclusions_comments_and_override_precedence() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("apps/web");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            app.join("package.json"),
+            r#"{"name":"web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+
+        // Stale package.json workspaces must not restore an app excluded or omitted by pnpm.
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"ws","packageManager":"pnpm@10.34.7","workspaces":["apps/*"],"pnpm":{"overrides":{"next":"15.5.0"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\n  - '!apps/web'\n",
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "onlyBuiltDependencies: []\n",
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        // Comment-only pnpm-workspace.yaml is valid and root-only (detects both root and unrelated child).
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "# comment-only workspace file\n",
+        )
+        .unwrap();
+        assert!(detect_nextjs(&app));
+
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"root-next","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        assert!(detect_nextjs(root.path()));
+
+        // Malformed YAML or invalid packages still fail closed.
+        std::fs::write(root.path().join("pnpm-workspace.yaml"), "packages: [\n").unwrap();
+        assert!(!detect_nextjs(root.path()));
+        assert!(!detect_nextjs(&app));
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages: 'apps/*'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+
+        // Conflicting package.json pnpm.overrides (15.5.0) vs pnpm-workspace.yaml overrides (16.5.1)
+        // leaves the installed version uncertain (pnpm 10 reapplies manifest overrides), so decline.
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"ws","dependencies":{"next":"16.5.1"},"pnpm":{"overrides":{"next":"15.5.0"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\noverrides:\n  next: '16.5.1'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+        assert!(!detect_nextjs(root.path()));
+
+        // Declared Yarn workspace honors resolutions even with stale pnpm-workspace.yaml on root or member.
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"name":"ws","packageManager":"yarn@4.9.2","workspaces":["apps/*"],"dependencies":{"next":"16.5.1"},"resolutions":{"next":"15.5.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\noverrides:\n  react: '19.0.0'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("pnpm-workspace.yaml"),
+            "onlyBuiltDependencies: []\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&app));
+        assert!(!detect_nextjs(root.path()));
+
+        // Nested Yarn workspace (root -> groups/shop -> groups/shop/apps/web) applies root resolutions.
+        let nested_root = tempfile::tempdir().unwrap();
+        let nested_group = nested_root.path().join("groups/shop");
+        let nested_web = nested_group.join("apps/web");
+        std::fs::create_dir_all(&nested_web).unwrap();
+        std::fs::write(
+            nested_root.path().join("package.json"),
+            r#"{"name":"root","packageManager":"yarn@4.9.2","workspaces":["groups/*"],"resolutions":{"next":"15.5.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            nested_group.join("package.json"),
+            r#"{"name":"shop","workspaces":["apps/*"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            nested_web.join("package.json"),
+            r#"{"name":"web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&nested_web));
     }
 }

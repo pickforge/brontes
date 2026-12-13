@@ -410,6 +410,7 @@ fn run_id_suffix(pack_name: &str) -> &'static str {
     match pack_name {
         "pickforge-flutter" => "flutter",
         "pickforge-android" => "android",
+        "pickforge-nextjs" => "nextjs",
         _ => "base",
     }
 }
@@ -418,6 +419,7 @@ fn report_heading_prefix(pack_name: &str) -> &'static str {
     match pack_name {
         "pickforge-flutter" => "Flutter evidence",
         "pickforge-android" => "Android evidence",
+        "pickforge-nextjs" => "Next.js evidence",
         _ => "Pickforge evidence",
     }
 }
@@ -608,7 +610,7 @@ fn receipt_identifies_project(receipt: &Receipt, project_path: &str, project_id:
 fn receipt_has_supported_pack(receipt: &Receipt) -> bool {
     matches!(
         receipt.pack.name.as_str(),
-        "pickforge-flutter" | "pickforge-android" | "pickforge-base"
+        "pickforge-flutter" | "pickforge-android" | "pickforge-nextjs" | "pickforge-base"
     ) && receipt.pack.version >= 1
         && !receipt.harnesses.is_empty()
 }
