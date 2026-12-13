@@ -40,6 +40,7 @@ export interface ProbeAndroidDisplayMappingOptions {
   sdk?: string | null;
   env?: EnvLike;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 interface Extent {
@@ -807,15 +808,18 @@ function isCompleteProbeResult(res: { ok: boolean; stdoutTruncated: boolean }): 
 export async function probeAndroidDisplayMapping(
   opts: ProbeAndroidDisplayMappingOptions,
 ): Promise<AndroidDisplayMapping | undefined> {
+  if (opts.signal?.aborted) return undefined;
   try {
     assertSerial(opts.serial);
     const adb = resolveAdb(opts);
     const timeoutMs = opts.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    const cmdOpts = { env: opts.env, timeoutMs, signal: opts.signal };
     const [windowDisplaysRes, displayRes, sizeRes] = await Promise.all([
-      runCommand(adb, buildWindowDisplaysArgs(opts.serial), { env: opts.env, timeoutMs }),
-      runCommand(adb, buildDisplayDumpArgs(opts.serial), { env: opts.env, timeoutMs }),
-      runCommand(adb, buildWmSizeArgs(opts.serial), { env: opts.env, timeoutMs }),
+      runCommand(adb, buildWindowDisplaysArgs(opts.serial), cmdOpts),
+      runCommand(adb, buildDisplayDumpArgs(opts.serial), cmdOpts),
+      runCommand(adb, buildWmSizeArgs(opts.serial), cmdOpts),
     ]);
+    if (opts.signal?.aborted) return undefined;
     if (![windowDisplaysRes, displayRes, sizeRes].every(isCompleteProbeResult)) {
       return undefined;
     }

@@ -340,6 +340,36 @@ function recordAndroidCaptureLink(
   });
 }
 
+const OPTIONAL_TAP_EVIDENCE_BUDGET_MS = 5_000;
+
+function remainingEvidenceBudgetMs(deadlineMs: number | undefined): number | undefined {
+  if (deadlineMs === undefined) return undefined;
+  return Math.max(0, deadlineMs - Date.now());
+}
+
+function throwIfRequestAborted(signal: AbortSignal | undefined, stage: string): void {
+  if (signal?.aborted) {
+    throw new Error(`Android tap request cancelled (${stage})`);
+  }
+}
+
+async function probeDisplayWithinBudget(
+  serial: string,
+  env: ServerContext["env"],
+  signal: AbortSignal | undefined,
+  deadlineMs: number | undefined,
+): Promise<AndroidDisplayMapping | undefined> {
+  if (signal?.aborted) return undefined;
+  const remaining = remainingEvidenceBudgetMs(deadlineMs);
+  if (remaining !== undefined && remaining <= 0) return undefined;
+  return probeAndroidDisplayMapping({
+    serial,
+    env,
+    timeoutMs: remaining,
+    signal,
+  });
+}
+
 async function captureAndroidPairedPng(params: {
   ctx: ServerContext;
   serial: string;
@@ -349,26 +379,49 @@ async function captureAndroidPairedPng(params: {
   artifacts: string[];
   record: EvidenceRecordMeta;
   beforeProbe?: AndroidDisplayMapping;
+  signal?: AbortSignal;
+  deadlineMs?: number;
 }): Promise<AndroidDisplayMapping | undefined> {
+  if (params.signal?.aborted) return undefined;
   try {
     const before =
       params.beforeProbe ??
-      (await probeAndroidDisplayMapping({ serial: params.serial, env: params.ctx.env }));
+      (await probeDisplayWithinBudget(
+        params.serial,
+        params.ctx.env,
+        params.signal,
+        params.deadlineMs,
+      ));
+    if (params.signal?.aborted) return undefined;
+    const captureBudget = remainingEvidenceBudgetMs(params.deadlineMs);
+    if (captureBudget !== undefined && captureBudget <= 0) return before;
     let pngSize: PngSize | undefined;
     const outPath = await captureRunArtifact(
       params.run,
       "screenshots",
       params.fileName,
       async (dest) => {
-        await screenshot({ serial: params.serial, outPath: dest, env: params.ctx.env });
+        await screenshot({
+          serial: params.serial,
+          outPath: dest,
+          env: params.ctx.env,
+          timeoutMs: captureBudget,
+          signal: params.signal,
+        });
         pngSize = await readValidatedPngSize(dest);
         if (pngSize === undefined) {
           throw new Error("Android paired capture did not produce a valid PNG");
         }
       },
     );
+    if (params.signal?.aborted) return undefined;
     params.artifacts.push(outPath);
-    const after = await probeAndroidDisplayMapping({ serial: params.serial, env: params.ctx.env });
+    const after = await probeDisplayWithinBudget(
+      params.serial,
+      params.ctx.env,
+      params.signal,
+      params.deadlineMs,
+    );
     if (pngSize !== undefined) {
       recordAndroidCaptureLink(params.record, outPath, params.phase, pngSize, before, after);
     }
@@ -471,43 +524,65 @@ function registerAndroidTool4(server: McpServer, ctx: ServerContext): void {
   );
 }
 
-async function runPairedAndroidTap(
+interface PairedTapRunOptions {
+  ctx: ServerContext;
+  target: AndroidTarget;
+  x: number;
+  y: number;
+  evidence: EvidenceOperationContext;
+  artifacts: string[];
+  signal?: AbortSignal;
+}
+
+interface PostTapEvidenceOptions {
+  ctx: ServerContext;
+  serial: string;
+  evidence: EvidenceOperationContext;
+  artifacts: string[];
+  beforeTap: AndroidDisplayMapping | undefined;
+  canPair: boolean;
+  tapError: unknown;
+  signal: AbortSignal | undefined;
+}
+
+async function capturePreTapDisplayMapping(
   ctx: ServerContext,
-  target: AndroidTarget,
-  x: number,
-  y: number,
+  serial: string,
   evidence: EvidenceOperationContext,
   artifacts: string[],
-): Promise<void> {
+  canPair: boolean,
+  signal: AbortSignal | undefined,
+): Promise<AndroidDisplayMapping | undefined> {
+  const preTapDeadline = Date.now() + OPTIONAL_TAP_EVIDENCE_BUDGET_MS;
   const { actionId, run, record } = evidence;
-  const canPair = run !== undefined && !(await isEvidenceTruncated(run).catch(() => true));
   let beforeTap: AndroidDisplayMapping | undefined;
   if (canPair && run !== undefined) {
     beforeTap = await captureAndroidPairedPng({
       ctx,
-      serial: target.serial,
+      serial,
       run,
       fileName: `${actionId}-before.png`,
       phase: "before",
       artifacts,
       record,
+      signal,
+      deadlineMs: preTapDeadline,
     });
   }
-  if (run !== undefined && beforeTap === undefined) {
-    beforeTap = await probeAndroidDisplayMapping({ serial: target.serial, env: ctx.env });
+  if (!signal?.aborted && run !== undefined && beforeTap === undefined) {
+    beforeTap = await probeDisplayWithinBudget(serial, ctx.env, signal, preTapDeadline);
   }
-  record.inputState = "attempted";
-  let tapError: unknown;
-  try {
-    await tap({ serial: target.serial, x, y, env: ctx.env });
-    record.inputState = "completed";
-  } catch (error) {
-    tapError = error;
-  }
+  return beforeTap;
+}
+
+async function finalizePostTapEvidence(opts: PostTapEvidenceOptions): Promise<void> {
+  const { ctx, serial, evidence, artifacts, beforeTap, canPair, tapError, signal } = opts;
+  const { actionId, run, record } = evidence;
+  const postTapDeadline = Date.now() + OPTIONAL_TAP_EVIDENCE_BUDGET_MS;
   const afterTap =
-    run === undefined
+    run === undefined || signal?.aborted
       ? undefined
-      : await probeAndroidDisplayMapping({ serial: target.serial, env: ctx.env });
+      : await probeDisplayWithinBudget(serial, ctx.env, signal, postTapDeadline);
   if (
     beforeTap !== undefined &&
     afterTap !== undefined &&
@@ -519,18 +594,54 @@ async function runPairedAndroidTap(
     };
   }
   if (tapError !== undefined) throw tapError;
-  if (canPair && run !== undefined) {
+  if (canPair && run !== undefined && !signal?.aborted) {
     await captureAndroidPairedPng({
       ctx,
-      serial: target.serial,
+      serial,
       run,
       fileName: `${actionId}-after.png`,
       phase: "after",
       artifacts,
       record,
       beforeProbe: afterTap,
+      signal,
+      deadlineMs: postTapDeadline,
     });
   }
+}
+
+async function runPairedAndroidTap(opts: PairedTapRunOptions): Promise<void> {
+  const { ctx, target, x, y, evidence, artifacts, signal } = opts;
+  throwIfRequestAborted(signal, "before evidence capture");
+  const canPair =
+    evidence.run !== undefined && !(await isEvidenceTruncated(evidence.run).catch(() => true));
+  const beforeTap = await capturePreTapDisplayMapping(
+    ctx,
+    target.serial,
+    evidence,
+    artifacts,
+    canPair,
+    signal,
+  );
+  throwIfRequestAborted(signal, "before sending tap");
+  evidence.record.inputState = "attempted";
+  let tapError: unknown;
+  try {
+    await tap({ serial: target.serial, x, y, env: ctx.env, signal });
+    evidence.record.inputState = "completed";
+  } catch (error) {
+    tapError = error;
+  }
+  await finalizePostTapEvidence({
+    ctx,
+    serial: target.serial,
+    evidence,
+    artifacts,
+    beforeTap,
+    canPair,
+    tapError,
+    signal,
+  });
 }
 
 function registerAndroidTool5(server: McpServer, ctx: ServerContext): void {
@@ -545,9 +656,12 @@ function registerAndroidTool5(server: McpServer, ctx: ServerContext): void {
         y: z.number().int().nonnegative().describe("Y coordinate"),
       },
     },
-    (args) =>
+    (args, extra) =>
       runTool(async () => {
+        const signal = extra.mcpReq.signal;
+        throwIfRequestAborted(signal, "before resolving target");
         const target = await resolveAndroidTarget(ctx, args);
+        throwIfRequestAborted(signal, "before loading config");
         const pairCaptures =
           target.sessionId !== undefined &&
           isAndroidTapCapturesEnabled(await loadConfig(ctx.projectDir, ctx.env).catch(() => ({})));
@@ -563,14 +677,24 @@ function registerAndroidTool5(server: McpServer, ctx: ServerContext): void {
           },
           async (evidence) => {
             if (pairCaptures) {
-              await runPairedAndroidTap(ctx, target, args.x, args.y, evidence, artifacts);
+              await runPairedAndroidTap({
+                ctx,
+                target,
+                x: args.x,
+                y: args.y,
+                evidence,
+                artifacts,
+                signal,
+              });
             } else {
+              throwIfRequestAborted(signal, "before sending tap");
               evidence.record.inputState = "attempted";
               await tap({
                 serial: target.serial,
                 x: args.x,
                 y: args.y,
                 env: ctx.env,
+                signal,
               });
               evidence.record.inputState = "completed";
             }

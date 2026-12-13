@@ -1150,6 +1150,7 @@ process.exit(0);
         '    if [ "$MODE" = "tap-fail" ]; then echo "tap rejected" >&2; exit 1; fi ;;',
         '  *"screencap -p"*)',
         '    if [ "$MODE" = "capture-fail" ]; then exit 1; fi',
+        '    if [ "$MODE" = "slow-capture" ]; then sleep 0.6; exit 1; fi',
         `    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then cat '${pngLandscape}'; else cat '${pngPortrait}'; fi ;;`,
         'esac',
         "exit 0",
@@ -1337,6 +1338,25 @@ process.exit(0);
       });
       expect(failCapRecords[0]!.artifacts).toBeUndefined();
       expect(failCapRecords[0]!.captures).toBeUndefined();
+
+      // 7. Cancelling/timing out an android_tap MCP request during a slow before capture
+      // must NOT send `input tap` after cancellation (#230).
+      const cancelSessionId = writeAndroidSessionRecord(tapDirs.home, tapDirs.projectDir);
+      const tapsBeforeCancel = adbLogLines(tapAdbLog).filter((l) => l.includes("input tap")).length;
+      fs.writeFileSync(modeFile, "slow-capture");
+      await expect(
+        tapLab.client.callTool(
+          {
+            name: "android_tap",
+            arguments: { session: cancelSessionId, x: 73, y: 83 },
+          },
+          { timeout: 250 },
+        ),
+      ).rejects.toThrow();
+      // Wait past the 600ms fake screencap duration to verify no late tap fires.
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      const tapsAfterCancel = adbLogLines(tapAdbLog).filter((l) => l.includes("input tap")).length;
+      expect(tapsAfterCancel).toBe(tapsBeforeCancel);
     } finally {
       await tapLab.close();
       removeLabDirs(tapDirs);
