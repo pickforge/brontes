@@ -484,7 +484,7 @@ function registerDesktopRecordCommands(desktop: Command): void {
         .command("start")
         .description("Start recording the session's own Xvfb display with ffmpeg")
         .option("--max-seconds <n>", "duration cap in seconds (default 60, max 600)")
-        .option("--max-mib <n>", "file size cap in MiB (default 50, max 90)"),
+        .option("--max-mib <n>", "file size cap in MiB (default 50, max 90); can pass it by about 1 s of video"),
     ),
   ).action(lazy(() => import("./commands/desktop.js").then((m) => m.runDesktopRecordStart)));
   withJson(

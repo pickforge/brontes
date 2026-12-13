@@ -1237,6 +1237,12 @@ async function measureRunEvidenceBytes(
   return (await measureRunArtifactBytes(dir)) + journalBytes;
 }
 
+/** Bytes a run's journal and artifacts already use toward the evidence cap. */
+export async function measureRunEvidenceUsage(run: RunHandle): Promise<number> {
+  return withBoundRunDir(run.binding, async (dir) =>
+    measureRunEvidenceBytes(dir, (await dir.lstatChild(EVIDENCE_ACTION_LOG))?.size ?? 0));
+}
+
 async function repairTornJournalTail(
   handle: fs.promises.FileHandle,
 ): Promise<void> {

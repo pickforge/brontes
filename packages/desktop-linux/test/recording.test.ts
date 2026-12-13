@@ -176,3 +176,27 @@ it("keeps the recording when storing fails, so a later stop can retry", async ()
   expect(retried.endedBy).toBe("request");
   expect(fs.statSync(retried.path).size).toBe(1024);
 });
+
+it("saves the recorder before the startup wait, so a takeover then still stops it", async () => {
+  const state = path.join(core.sessionDataDir(sessionId, env), "recording", "recording.json");
+  const starting = startDesktopRecording({ sessionId, env });
+  await vi.waitFor(() => expect(fs.existsSync(state)).toBe(true), { timeout: 2_000, interval: 10 });
+  const pid = recorderPid();
+  expect(await interruptDesktopRecording(sessionId, env, "takeover")).toBe(true);
+  expect(core.isPidAlive(pid)).toBe(false);
+  await expect(starting).rejects.toThrow(/ffmpeg exited before recording started/);
+});
+
+it("stores a video that would pass the run budget in a one-shot run, with a warning", async () => {
+  await startDesktopRecording({ sessionId, env });
+  const first = await stop();
+  // A sparse file fills the active run to just under its cap.
+  const filler = path.join(first.runDir, "logs", "filler.bin");
+  fs.writeFileSync(filler, "");
+  fs.truncateSync(filler, core.EVIDENCE_MAX_BYTES - 32 * 1024);
+  await startDesktopRecording({ sessionId, env });
+  const second = await stop();
+  expect(second.runId).toContain("desktop-video");
+  expect(second.warnings).toEqual([expect.stringMatching(/does not fit the remaining 100 MiB evidence budget/)]);
+  expect(await core.readActions(second.runDir)).toContainEqual(expect.objectContaining({ status: "ok", artifacts: [path.relative(second.runDir, second.path)] }));
+});

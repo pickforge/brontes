@@ -138,6 +138,7 @@ export {
   finalizeActiveEvidenceRun,
   isEvidenceRun,
   isEvidenceTruncated,
+  measureRunEvidenceUsage,
   isTruncationRecord,
   parseActionsJournal,
   pruneFinalizedEvidenceRuns,

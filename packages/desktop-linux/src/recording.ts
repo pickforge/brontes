@@ -7,9 +7,12 @@ import {
   beginEvidenceRun,
   captureRunArtifact,
   createRun,
+  EVIDENCE_MAX_BYTES,
+  EVIDENCE_MAX_LINE_BYTES,
   getSession,
   isEvidenceEnabled,
   loadConfig,
+  measureRunEvidenceUsage,
   processIdentityMatches,
   readProcessIdentity,
   sanitizeErrorText,
@@ -192,12 +195,13 @@ export async function startDesktopRecording(opts: StartDesktopRecordingOptions):
         logDir: dir, name: LOG_NAME, env: { ...env, DISPLAY: display }, owned: true,
       });
       const identity = readProcessIdentity(daemon.pid);
+      if (identity === undefined) throw new Error(`ffmpeg exited before recording started${await logTail(dir)}`);
+      // Saved before the startup wait, so a cancelled start still leaves a recorder that stop and takeover find.
+      await writeState(dir, { ...identity, display, startedAt, maxSeconds, maxBytes });
       await sleep(STARTUP_CHECK_MS);
-      if (identity === undefined || daemon.child.exitCode !== null || daemon.child.signalCode !== null) {
+      if (daemon.child.exitCode !== null || daemon.child.signalCode !== null) {
         throw new Error(`ffmpeg exited before recording started${await logTail(dir)}`);
       }
-      const state: RecordingState = { ...identity, display, startedAt, maxSeconds, maxBytes };
-      await writeState(dir, state);
       daemon.release();
       return { sessionId, display, startedAt, maxSeconds, maxBytes };
     } catch (error) {
@@ -248,9 +252,13 @@ async function storeVideo(
   // An ended session's evidence run is already finalized; a new one would never be.
   const running = (await getSession(sessionId, env).catch(() => undefined))?.status === "running";
   const evidence = running && isEvidenceEnabled(await loadConfig(projectDir, env));
-  const run = evidence
-    ? (await beginEvidenceRun(projectDir, sessionId, { slug: "computer-use" }, env)).run
-    : await createRun(projectDir, "desktop-video", { sessionId, evidence: true }, env);
+  let active = evidence ? (await beginEvidenceRun(projectDir, sessionId, { slug: "computer-use" }, env)).run : undefined;
+  // The journal refuses an artifact action once a run reaches its cap, so a video that would cross it goes elsewhere.
+  if (active !== undefined && (await measureRunEvidenceUsage(active)) + outcome.bytes + EVIDENCE_MAX_LINE_BYTES >= EVIDENCE_MAX_BYTES) {
+    warnings.push(`The video does not fit the remaining ${EVIDENCE_MAX_BYTES / MIB} MiB evidence budget of run ${active.runId}, so it is stored in a one-shot run`);
+    active = undefined;
+  }
+  const run = active ?? await createRun(projectDir, "desktop-video", { sessionId, evidence: true }, env);
   const name = `desktop-${state.startedAt.replace(/[^0-9TZ]/g, "")}.mp4`;
   const outPath = await captureRunArtifact(run, "videos", name, (out) => fs.promises.copyFile(video, out));
   const relative = path.relative(run.dir, outPath);
@@ -260,11 +268,11 @@ async function storeVideo(
     artifacts: [relative],
     video: { path: relative, endedBy, maxSeconds: state.maxSeconds, maxBytes: state.maxBytes, bytes: outcome.bytes },
   };
-  if (warnings.length > 0) action.error = warnings[0];
+  if (endedBy === "exited") action.error = warnings[0];
   if ((await appendAction(run, action)).outcome === "capped") {
     warnings.push("The evidence run cap is reached; the video is in the run but not in its report");
   }
-  if (!evidence) {
+  if (active === undefined) {
     // A one-shot run is complete now, so its report can show the link and the reason.
     await run.addArtifact("other", name, outPath);
     await run.finish("completed");

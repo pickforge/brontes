@@ -23,7 +23,7 @@ export function registerDesktopRecordingTools(server: McpServer, ctx: ServerCont
         maxSeconds: z.number().int().min(1).max(MAX_RECORDING_SECONDS).optional()
           .describe(`Duration cap in seconds (default 60, max ${MAX_RECORDING_SECONDS})`),
         maxMiB: z.number().int().min(1).max(MAX_RECORDING_MIB).optional()
-          .describe(`File size cap in MiB (default 50, max ${MAX_RECORDING_MIB})`),
+          .describe(`File size cap in MiB (default 50, max ${MAX_RECORDING_MIB}); the file can pass it by about one second of video`),
       },
     },
     (args) =>
