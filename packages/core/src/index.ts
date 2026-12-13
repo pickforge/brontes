@@ -381,6 +381,7 @@ export {
   isSessionProcessAlive,
   listSessions,
   sessionDataDir,
+  assertValidSessionId,
   sessionInputClosedName,
   updateSession,
   type AndroidSessionInfo,

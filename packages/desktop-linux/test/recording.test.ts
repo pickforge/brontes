@@ -97,6 +97,20 @@ it.each([
   await expect(stop()).rejects.toThrow(/has no recording to stop/);
 });
 
+it("rejects a malformed session id before it reaches a path", async () => {
+  await expect(startDesktopRecording({ sessionId: "../../x", env })).rejects.toThrow(/Invalid session id/);
+  await expect(stopDesktopRecording({ sessionId: "../../x", projectDir: root, env, source: "test" })).rejects.toThrow(/Invalid session id/);
+});
+
+it.each([
+  ["browser", { type: "browser" as const }, /DevTools screencast path \(#233\)/],
+  ["writable VNC", { desktop: { display: ":2992", vncControl: true } }, /writable VNC \(--vnc-control\)/],
+])("start refuses a %s session", async (_name, overrides, message) => {
+  const record = await core.createSession({ type: "desktop", status: "running", projectDir: root,
+    desktop: { display: ":2992" }, ...overrides }, env);
+  await expect(startDesktopRecording({ sessionId: record.id, env })).rejects.toThrow(message);
+});
+
 it.each([
   ["cap", "running", "size-cap"],
   ["exit", "running", "exited"],
@@ -133,12 +147,32 @@ it("an interrupt stops ffmpeg and needs an explicit stop and start", async () =>
   await startDesktopRecording({ sessionId, env });
 });
 
-it("stores the video in a one-shot run when evidence is off", async () => {
+it("stores the video in a one-shot run with a report when evidence is off", async () => {
   fs.mkdirSync(path.join(root, ".picklab"), { recursive: true });
   fs.writeFileSync(path.join(root, ".picklab", "config.json"), JSON.stringify({ evidence: { enabled: false } }));
   await startDesktopRecording({ sessionId, env });
   const stopped = await stop();
+  const relative = path.relative(stopped.runDir, stopped.path);
   const manifest = JSON.parse(fs.readFileSync(path.join(stopped.runDir, "manifest.json"), "utf8")) as core.RunManifest;
   expect(manifest).toMatchObject({ slug: "desktop-video", status: "completed" });
-  expect(manifest.artifacts).toEqual([expect.objectContaining({ type: "other", path: path.relative(stopped.runDir, stopped.path) })]);
+  expect(manifest.artifacts).toContainEqual(expect.objectContaining({ type: "other", path: relative }));
+  const report = fs.readFileSync(path.join(stopped.runDir, core.EVIDENCE_REPORT), "utf8");
+  expect(report).toContain(`href="${relative}"`);
+  expect(report).toContain("stopped on request");
+});
+
+it("keeps the recording when storing fails, so a later stop can retry", async () => {
+  await startDesktopRecording({ sessionId, env });
+  // The second stop reuses the session's evidence run; a read-only videos folder fails the copy.
+  const videos = path.join((await stop()).runDir, "videos");
+  await startDesktopRecording({ sessionId, env });
+  fs.chmodSync(videos, 0o500);
+  try {
+    await expect(stop()).rejects.toThrow(/it is kept, so stop again to retry/);
+  } finally {
+    fs.chmodSync(videos, 0o700);
+  }
+  const retried = await stop();
+  expect(retried.endedBy).toBe("request");
+  expect(fs.statSync(retried.path).size).toBe(1024);
 });

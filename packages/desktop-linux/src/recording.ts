@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   appendAction,
+  assertValidSessionId,
   beginEvidenceRun,
   captureRunArtifact,
   createRun,
@@ -17,6 +18,7 @@ import {
   stopOwnedDaemonGroup,
   stopPid,
   withAgentPermit,
+  writeEvidenceReport,
   writeFileAtomic,
   type EnvLike,
   type EvidenceAction,
@@ -85,6 +87,7 @@ export interface DesktopRecordingStopped {
 }
 
 function recordingDir(sessionId: string, env: EnvLike): string {
+  assertValidSessionId(sessionId);
   return path.join(sessionDataDir(sessionId, env), "recording");
 }
 
@@ -105,7 +108,10 @@ export function buildRecordingArgs(display: string, outPath: string, maxSeconds:
     "-t", String(maxSeconds), "-fs", String(maxBytes),
     // H.264 needs even dimensions. Fragmented MP4 stays playable when ffmpeg is killed.
     "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+    // No lookahead and a one-second GOP keep muxer buffering small, so -fs holds
+    // within about one fragment (measured 4-13% over on an animated display).
+    "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-g", String(RECORDING_FPS),
+    "-pix_fmt", "yuv420p",
     "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
     outPath,
   ];
@@ -134,8 +140,12 @@ async function readState(dir: string): Promise<RecordingState | undefined> {
 async function stopRecorder(state: RecordingState): Promise<boolean> {
   if (!processIdentityMatches({ pid: state.pid, startTicks: state.startTicks })) return false;
   // ffmpeg finishes the file on SIGTERM; stopPid escalates to SIGKILL after 5 s.
-  await stopPid(state.pid);
+  if (!(await stopPid(state.pid))) throw new Error(`ffmpeg (pid ${state.pid}) did not exit; the recording is kept`);
   return true;
+}
+
+function writeState(dir: string, state: RecordingState): Promise<void> {
+  return writeFileAtomic(path.join(dir, STATE_FILE), `${JSON.stringify(state)}\n`);
 }
 
 /**
@@ -147,10 +157,17 @@ export async function startDesktopRecording(opts: StartDesktopRecordingOptions):
   const { sessionId } = opts;
   const maxSeconds = boundedInteger(opts.maxSeconds, DEFAULT_RECORDING_SECONDS, MAX_RECORDING_SECONDS, "maxSeconds");
   const maxBytes = boundedInteger(opts.maxMiB, DEFAULT_RECORDING_MIB, MAX_RECORDING_MIB, "maxMiB") * MIB;
+  assertValidSessionId(sessionId);
   const record = await getSession(sessionId, env);
   const display = record?.desktop?.display;
   if (record?.status !== "running" || display === undefined) {
     throw new Error(`Desktop session ${sessionId} is not running`);
+  }
+  if (record.type === "browser") {
+    throw new Error("Browser sessions are not recorded as desktop video; browser recording belongs to the DevTools screencast path (#233)");
+  }
+  if (record.desktop?.vncControl === true) {
+    throw new Error(`Session ${sessionId} has writable VNC (--vnc-control), so a person can type without a takeover; recording is refused`);
   }
   if (findOnPath("ffmpeg", env) === null) {
     throw new Error("ffmpeg is missing from PATH; install ffmpeg to record the desktop");
@@ -180,7 +197,7 @@ export async function startDesktopRecording(opts: StartDesktopRecordingOptions):
         throw new Error(`ffmpeg exited before recording started${await logTail(dir)}`);
       }
       const state: RecordingState = { ...identity, display, startedAt, maxSeconds, maxBytes };
-      await writeFileAtomic(path.join(dir, STATE_FILE), `${JSON.stringify(state)}\n`);
+      await writeState(dir, state);
       daemon.release();
       return { sessionId, display, startedAt, maxSeconds, maxBytes };
     } catch (error) {
@@ -204,7 +221,7 @@ export async function interruptDesktopRecording(
   const dir = recordingDir(sessionId, env);
   const state = await readState(dir);
   if (state === undefined || state.endedBy !== undefined || !(await stopRecorder(state))) return false;
-  await writeFileAtomic(path.join(dir, STATE_FILE), `${JSON.stringify({ ...state, endedBy })}\n`);
+  await writeState(dir, { ...state, endedBy });
   return true;
 }
 
@@ -233,24 +250,25 @@ async function storeVideo(
   const evidence = running && isEvidenceEnabled(await loadConfig(projectDir, env));
   const run = evidence
     ? (await beginEvidenceRun(projectDir, sessionId, { slug: "computer-use" }, env)).run
-    : await createRun(projectDir, "desktop-video", { sessionId }, env);
+    : await createRun(projectDir, "desktop-video", { sessionId, evidence: true }, env);
   const name = `desktop-${state.startedAt.replace(/[^0-9TZ]/g, "")}.mp4`;
   const outPath = await captureRunArtifact(run, "videos", name, (out) => fs.promises.copyFile(video, out));
   const relative = path.relative(run.dir, outPath);
-  if (evidence) {
-    const action: EvidenceAction = {
-      actionId: crypto.randomUUID(), source: opts.source, tool: "desktop_record_stop", sessionId,
-      startedAt: state.startedAt, durationMs: outcome.durationMs, status: endedBy === "exited" ? "error" : "ok",
-      artifacts: [relative],
-      video: { path: relative, endedBy, maxSeconds: state.maxSeconds, maxBytes: state.maxBytes, bytes: outcome.bytes },
-    };
-    if (warnings.length > 0) action.error = warnings[0];
-    if ((await appendAction(run, action)).outcome === "capped") {
-      warnings.push("The evidence run cap is reached; the video is in the run but not in its report");
-    }
-  } else {
+  const action: EvidenceAction = {
+    actionId: crypto.randomUUID(), source: opts.source, tool: "desktop_record_stop", sessionId,
+    startedAt: state.startedAt, durationMs: outcome.durationMs, status: endedBy === "exited" ? "error" : "ok",
+    artifacts: [relative],
+    video: { path: relative, endedBy, maxSeconds: state.maxSeconds, maxBytes: state.maxBytes, bytes: outcome.bytes },
+  };
+  if (warnings.length > 0) action.error = warnings[0];
+  if ((await appendAction(run, action)).outcome === "capped") {
+    warnings.push("The evidence run cap is reached; the video is in the run but not in its report");
+  }
+  if (!evidence) {
+    // A one-shot run is complete now, so its report can show the link and the reason.
     await run.addArtifact("other", name, outPath);
     await run.finish("completed");
+    await writeEvidenceReport(run);
   }
   return { path: outPath, runId: run.runId, runDir: run.dir };
 }
@@ -264,6 +282,9 @@ export async function stopDesktopRecording(opts: StopDesktopRecordingOptions): P
   const env = opts.env ?? process.env;
   const { sessionId } = opts;
   const dir = recordingDir(sessionId, env);
+  // Stop ffmpeg before the claim, so a takeover never sees no recording while it runs.
+  const running = await readState(dir);
+  const stoppedHere = running !== undefined && running.endedBy === undefined && (await stopRecorder(running));
   // Claiming the directory by rename makes a second stop report no recording.
   const claimed = `${dir}-${crypto.randomUUID()}`;
   try {
@@ -272,21 +293,30 @@ export async function stopDesktopRecording(opts: StopDesktopRecordingOptions): P
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     throw new Error(`Session ${sessionId} has no recording to stop`);
   }
+  let keep = false;
   try {
     const state = await readState(claimed);
     if (state === undefined) throw new Error(`Recording state for session ${sessionId} is unreadable; the recording was discarded`);
-    let endedBy = state.endedBy;
-    if (endedBy === undefined && (await stopRecorder(state))) endedBy = "request";
     const video = path.join(claimed, VIDEO_FILE);
     const stat = await fs.promises.stat(video).catch(() => undefined);
     if (stat === undefined || stat.size === 0) throw new Error(`ffmpeg wrote no video${await logTail(claimed)}`);
-    endedBy ??= await inferredEnd(sessionId, env, state, stat.size, stat.mtimeMs);
+    const endedBy = state.endedBy ?? (stoppedHere ? "request" : await inferredEnd(sessionId, env, state, stat.size, stat.mtimeMs));
     const durationMs = Math.max(0, Math.round(stat.mtimeMs - Date.parse(state.startedAt)));
     const warnings = endedBy === "exited" ? [`ffmpeg exited early${await logTail(claimed)}`] : [];
-
-    const stored = await storeVideo(opts, env, state, video, { endedBy, bytes: stat.size, durationMs, warnings });
+    keep = true;
+    let stored: Awaited<ReturnType<typeof storeVideo>>;
+    try {
+      stored = await storeVideo(opts, env, state, video, { endedBy, bytes: stat.size, durationMs, warnings });
+    } catch (error) {
+      // Keep the only copy under the original name, so a later stop can retry.
+      await writeState(claimed, { ...state, endedBy });
+      await fs.promises.rename(claimed, dir);
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Could not store the recording (${detail}); it is kept, so stop again to retry`);
+    }
+    keep = false;
     return { sessionId, ...stored, endedBy, bytes: stat.size, durationMs, warnings };
   } finally {
-    await fs.promises.rm(claimed, { recursive: true, force: true });
+    if (!keep) await fs.promises.rm(claimed, { recursive: true, force: true });
   }
 }
