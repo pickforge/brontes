@@ -1716,7 +1716,7 @@ function sliceLogAfterRunMarker(logs, logMarker) {
     };
   }
   const safeMarker = redactSecrets(logMarker);
-  const lines = logs.split(/\r?\n/);
+  const lines = logs.split(/\r\n|\n|\r/);
   const matches = [];
   for (let i = 0; i < lines.length; i += 1) {
     if (extractRunMarkerLine(lines[i].trim()) === logMarker) matches.push(i);
@@ -1746,7 +1746,7 @@ function sliceLogAfterRunMarker(logs, logMarker) {
 
 function hasExercisedSaveLogRecord(logs) {
   const lines = logs
-    .split(/\r?\n/)
+    .split(/\r\n|\n|\r/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith("--------- beginning of "));
   return lines.some((line) => THREADTIME_SAVE_RE.test(line) || BRIEF_SAVE_RE.test(line));
@@ -1994,6 +1994,30 @@ function errorReason(error) {
   return "filesystem error reading capture file";
 }
 
+function closeFdQuietly(fd) {
+  try {
+    fs.closeSync(fd);
+    return undefined;
+  } catch (error) {
+    return errorReason(error);
+  }
+}
+
+function readVerifiedFdBody(fd, before) {
+  const opened = fs.fstatSync(fd);
+  if (!opened.isFile() || !sameFileStat(before, opened)) {
+    return { reason: "source changed while opening" };
+  }
+  if (opened.nlink > 1) return { reason: "hardlinked source is refused" };
+  const readResult = readBoundedBytes(fd, MAX_TEXT_ARTIFACT_BYTES);
+  if (readResult.oversized) return { reason: "text artifact exceeds 4 MiB" };
+  const after = fs.fstatSync(fd);
+  if (!sameFileStat(opened, after) || after.size !== readResult.buffer.length) {
+    return { reason: "source changed while copying" };
+  }
+  return { opened, buffer: readResult.buffer };
+}
+
 function openAndReadVerifiedFd(absolutePath, before) {
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
   let fd;
@@ -2002,22 +2026,17 @@ function openAndReadVerifiedFd(absolutePath, before) {
   } catch (error) {
     return { reason: errorReason(error) };
   }
+  let result;
   try {
-    const opened = fs.fstatSync(fd);
-    if (!opened.isFile() || !sameFileStat(before, opened)) {
-      return { reason: "source changed while opening" };
-    }
-    if (opened.nlink > 1) return { reason: "hardlinked source is refused" };
-    const readResult = readBoundedBytes(fd, MAX_TEXT_ARTIFACT_BYTES);
-    if (readResult.oversized) return { reason: "text artifact exceeds 4 MiB" };
-    const after = fs.fstatSync(fd);
-    if (!sameFileStat(opened, after) || after.size !== readResult.buffer.length) {
-      return { reason: "source changed while copying" };
-    }
-    return { opened, buffer: readResult.buffer };
-  } finally {
-    fs.closeSync(fd);
+    result = readVerifiedFdBody(fd, before);
+  } catch (error) {
+    result = { reason: errorReason(error) };
   }
+  const closeReason = closeFdQuietly(fd);
+  if (result.reason === undefined && closeReason !== undefined) {
+    return { reason: closeReason };
+  }
+  return result;
 }
 
 function verifyPathAfterRead(absolutePath, opened) {
