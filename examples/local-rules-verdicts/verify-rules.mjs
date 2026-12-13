@@ -465,6 +465,11 @@ function pushBodyLine(state, text) {
   if (current) current.bodyLines.push(text);
 }
 
+function markSectionCodeBlock(state) {
+  const current = state.sections.at(-1);
+  if (current) current.hasCodeBlock = true;
+}
+
 function flushParagraph(state) {
   if (state.paraLines.length === 0) return;
   const withoutLinkDefs = stripLeadingLinkRefDefs(state.paraLines.join("\n"));
@@ -493,12 +498,14 @@ function matchExistingContainers(line, containers) {
       col = next.col;
       matched += 1;
     } else if (/^[ \t]*$/.test(rest)) {
+      if (frame.startedEmpty) break;
       frame.sawBlank = true;
       matched += 1;
     } else if (leadingColumnsFrom(rest, col) >= frame.indent) {
       const stripped = stripIndentColumnsFrom(rest, col, frame.indent);
       rest = stripped.rest;
       col = stripped.col;
+      frame.startedEmpty = false;
       frame.sawBlank = false;
       matched += 1;
     } else {
@@ -523,12 +530,19 @@ function openNestedContainers(rest, containers, inPara, startCol = 0) {
       para = false;
       continue;
     }
+    const expanded = expandLeadingIndent(inner, col);
+    if (THEMATIC_BREAK_RE.test(expanded)) break;
     const indent = listMarkerIndent(inner, col);
-    if (indent !== null && (!para || canListMarkerInterruptParagraph(expandLeadingIndent(inner, col)))) {
+    if (indent !== null && (!para || canListMarkerInterruptParagraph(expanded))) {
       const stripped = listItemFirstLineInner(inner, indent, col);
       inner = stripped.rest;
       col = stripped.col;
-      containers.push({ kind: "list", indent, sawBlank: false });
+      containers.push({
+        kind: "list",
+        indent,
+        sawBlank: false,
+        startedEmpty: /^[ \t]*$/.test(inner),
+      });
       opened = true;
       para = false;
       continue;
@@ -539,9 +553,11 @@ function openNestedContainers(rest, containers, inPara, startCol = 0) {
 }
 
 function canLazyContinue(state, matched, rest, col) {
-  if (state.containerParaLines.length === 0 || canInterruptParagraph(expandLeadingIndent(rest, col))) {
+  if (state.containerParaLines.length === 0) return false;
+  if (state.containers[matched]?.kind === "list" && listMarkerIndent(rest, col) !== null) {
     return false;
   }
+  if (canInterruptParagraph(expandLeadingIndent(rest, col))) return false;
   for (let i = matched; i < state.containers.length; i += 1) {
     if (state.containers[i].kind === "list" && state.containers[i].sawBlank) return false;
   }
@@ -673,6 +689,7 @@ function stepLiteralBlock(line, state) {
   if (opening) {
     flushParagraph(state);
     state.fence = opening;
+    markSectionCodeBlock(state);
     pushBodyLine(state, line);
     return true;
   }
@@ -690,7 +707,7 @@ function tryConsumeSetext(line, state) {
   if (/^[ ]{0,3}-+[ \t]*$/.test(line)) {
     const text = normalizeClause(stripClosedInlineComments(remaining));
     state.paraLines = [];
-    if (text.length > 0) state.sections.push({ headingText: text, bodyLines: [] });
+    if (text.length > 0) state.sections.push({ headingText: text, bodyLines: [], hasCodeBlock: false });
     return true;
   }
   const visibleHeading = stripClosedInlineComments(remaining);
@@ -716,8 +733,14 @@ function startContainerOrInterrupt(line, state) {
     pushBodyLine(state, line);
     return true;
   }
-  if (THEMATIC_BREAK_RE.test(line) || (!inPara && leadingColumns(line) >= 4)) {
+  if (THEMATIC_BREAK_RE.test(line)) {
     flushParagraph(state);
+    pushBodyLine(state, line);
+    return true;
+  }
+  if (!inPara && leadingColumns(line) >= 4) {
+    flushParagraph(state);
+    markSectionCodeBlock(state);
     pushBodyLine(state, line);
     return true;
   }
@@ -731,8 +754,9 @@ function stepHeadingLine(line, state) {
   const atx = parseAtxHeading(line);
   if (atx) {
     flushParagraph(state);
-    if (atx.level === 2 && atx.text.length > 0) {
-      state.sections.push({ headingText: atx.text, bodyLines: [] });
+    const visibleAtx = atx.level === 2 ? normalizeClause(stripClosedInlineComments(atx.text)) : "";
+    if (atx.level === 2 && visibleAtx.length > 0) {
+      state.sections.push({ headingText: visibleAtx, bodyLines: [], hasCodeBlock: false });
     } else {
       pushBodyLine(state, line);
     }
@@ -772,7 +796,7 @@ function parseSections(rawSections, rulesPath) {
       throw new Error(`Rules file ${rulesPath} defines duplicate rule heading "## ${id}:"`);
     }
     const body = normalizeClause(entry.bodyLines.join(" "));
-    sections.set(id, { title, body });
+    sections.set(id, { title, body, hasCodeBlock: entry.hasCodeBlock });
   }
   return sections;
 }
@@ -808,7 +832,7 @@ export function parseMarkdownRules(rulesPath, projectDir = EXAMPLE_DIR) {
     rules.set(id, section.title);
     const fixed = IMPLEMENTED_RULE_CLAUSES.get(id);
     const sameVersion = version === IMPLEMENTED_RULES_VERSION;
-    const sameClause = section.title === fixed.title && section.body === fixed.body;
+    const sameClause = !section.hasCodeBlock && section.title === fixed.title && section.body === fixed.body;
     matchesImplemented.set(id, sameVersion && sameClause);
   }
   const requiredSet = new Set(REQUIRED_RULE_IDS);
