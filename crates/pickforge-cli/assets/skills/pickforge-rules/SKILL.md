@@ -76,31 +76,36 @@ For the three core local rules on Android:
    `pickforge-lab android logcat --clear` and then always writing
    `adb shell log -t PickforgeRulesStart "<unique-run-id>"` before exercising
    the flow). Capture the log stream with a large enough window so that exact
-   marker is present, and discard all lines at or before that marker; if the
-   marker is missing (evicted or omitted), mark the rule `unverified` (never
-   `passed`). Because `pickforge-lab android logcat` redacts secrets before
-   returning output (for example turning `token=PAT-SYNTH-0042` into
-   `token=[REDACTED]`), search the unredacted run-scoped stream for the known
-   synthetic canaries **before** redaction while keeping redaction enabled for
-   any output or stored evidence artifact (`pickforge evidence record` always
-   redacts ingested text files before storing them). Save the run-scoped logcat
-   stream to a file, compute its SHA-256 digest (`sha256sum /absolute/path/logcat.txt`)
-   and search those exact bytes, then pass that `sourceSha256` on the
-   `android-logcat` artifact in `pickforge evidence record` so the recorded
-   verdict is bound to the exact log bytes checked. If only redacted log text
-   is available and it cannot confirm whether a canary appeared before masking
-   (for example `[REDACTED]` appears in the run-scoped interval), mark the rule
-   `unverified`. Before marking a log-search rule `passed`, confirm positive
-   evidence inside the marked run-scoped interval that the scoped action or
-   flow actually completed (for example, an app submission/save log event or
-   paired post-action state after the run-start marker); if only the run-start
-   marker is present with no evidence that the flow ran, mark the rule
-   `unverified` (never `passed`), and keep both the run-start marker and the
-   completion evidence in the recorded log. If any canary matches after the
-   run-start marker, mark `failed`; if none match across the confirmed
-   unredacted run interval after the flow completed, mark `passed` and state
-   `"not found in this run"` (never claim proof of absence across untested
-   code paths).
+   marker appears **exactly once**, discard all lines at or before that marker,
+   and **stop at the next `PickforgeRulesStart` run-start marker** (if another
+   run starts later in the same log capture) so a later run's canary or save
+   event can never decide the current run; if the current run's marker is
+   missing (evicted or omitted) or appears more than once, mark the rule
+   `unverified` (never `passed`). Because `pickforge-lab android logcat` redacts
+   secrets before returning output (for example turning `token=PAT-SYNTH-0042`
+   into `token=[REDACTED]`), search only the unredacted slice between the
+   current run's start marker and the next run-start marker (or end of log) for
+   the known synthetic canaries **before** redaction while keeping redaction
+   enabled for any output or stored evidence artifact (`pickforge evidence record`
+   always redacts ingested text files before storing them). Save the run-scoped
+   logcat stream to a file, compute its SHA-256 digest
+   (`sha256sum /absolute/path/logcat.txt`) and search those exact bytes, then
+   pass that `sourceSha256` on the `android-logcat` artifact in
+   `pickforge evidence record` so the recorded verdict is bound to the exact log
+   bytes checked. If only redacted log text is available and it cannot confirm
+   whether a canary appeared before masking (for example `[REDACTED]` appears in
+   the run-scoped interval), mark the rule `unverified`. Before marking a
+   log-search rule `passed`, confirm positive evidence inside that same bounded
+   interval (after the current run's start marker and before any next run-start
+   marker) that the scoped action or flow actually completed (for example, an
+   app submission/save log event or paired post-action state inside the
+   interval); if only the run-start marker is present with no completion
+   evidence before the next run-start marker, mark the rule `unverified` (never
+   `passed`), and keep both the run-start marker and the completion evidence in
+   the recorded log. If any canary matches inside that bounded interval, mark
+   `failed`; if none match across the confirmed unredacted interval after the
+   flow completed, mark `passed` and state `"not found in this run"` (never
+   claim proof of absence across untested code paths).
 
 ## 4. Fix and re-verify
 
