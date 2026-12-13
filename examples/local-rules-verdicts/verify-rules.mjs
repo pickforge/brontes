@@ -104,7 +104,7 @@ function normalizeClause(text) {
 }
 
 function parseOpeningFence(line) {
-  const match = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  const match = /^[ ]{0,3}(`{3,}|~{3,})([\s\S]*)$/.exec(line);
   if (!match) return null;
   const marker = match[1];
   const info = match[2];
@@ -118,7 +118,7 @@ function isClosingFence(line, fence) {
 }
 
 function parseAtxHeading(line) {
-  const match = /^[ ]{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/.exec(line);
+  const match = /^[ ]{0,3}(#{1,6})(?:[ \t]+([\s\S]*?))?[ \t]*$/.exec(line);
   if (!match) return null;
   const level = match[1].length;
   const text = (match[2] ?? "").replace(/[ \t]+#+[ \t]*$/, "").replace(/^#+$/, "").trim();
@@ -1016,7 +1016,7 @@ function parseSections(rawSections, rulesPath) {
   const sections = new Map();
   for (let i = 0; i < rawSections.length; i += 1) {
     const entry = rawSections[i];
-    const named = /^([^:\s][^:]*?):\s+(.+)$/.exec(entry.headingText);
+    const named = /^([^:\s][^:]*?):\s+([\s\S]+)$/.exec(entry.headingText);
     const id = named ? named[1].trim() : `RULE-HEADING-${i + 1}`;
     const title = named ? named[2].trim() : entry.headingText;
     if (sections.has(id)) {
