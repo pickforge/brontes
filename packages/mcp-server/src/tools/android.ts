@@ -286,13 +286,29 @@ function registerAndroidTool3(server: McpServer, ctx: ServerContext): void {
 }
 
 async function readValidatedPngSize(filePath: string): Promise<PngSize | undefined> {
+  let handle: fs.promises.FileHandle | undefined;
   try {
-    const stat = await fs.promises.stat(filePath);
+    handle = await fs.promises.open(
+      filePath,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+    );
+    const stat = await handle.stat();
     if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_SHARE_IMAGE_BYTES) return undefined;
-    const bytes = await fs.promises.readFile(filePath);
-    return completePngSize(bytes);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(Math.min(stat.size + 1, 65_536));
+    while (true) {
+      const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > MAX_SHARE_IMAGE_BYTES) return undefined;
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return total > 0 ? completePngSize(Buffer.concat(chunks, total)) : undefined;
   } catch {
     return undefined;
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }
 
@@ -310,11 +326,10 @@ function recordAndroidCaptureLink(
   record: EvidenceRecordMeta,
   outPath: string,
   phase: "before" | "after",
-  pngSize: PngSize | undefined,
+  pngSize: PngSize,
   before: AndroidDisplayMapping | undefined,
   after: AndroidDisplayMapping | undefined,
 ): void {
-  if (pngSize === undefined) return;
   const verified = isVerifiedCaptureMapping(pngSize, before, after);
   record.captures.push({
     path: outPath,
@@ -339,20 +354,24 @@ async function captureAndroidPairedPng(params: {
     const before =
       params.beforeProbe ??
       (await probeAndroidDisplayMapping({ serial: params.serial, env: params.ctx.env }));
+    let pngSize: PngSize | undefined;
     const outPath = await captureRunArtifact(
       params.run,
       "screenshots",
       params.fileName,
       async (dest) => {
         await screenshot({ serial: params.serial, outPath: dest, env: params.ctx.env });
+        pngSize = await readValidatedPngSize(dest);
+        if (pngSize === undefined) {
+          throw new Error("Android paired capture did not produce a valid PNG");
+        }
       },
     );
     params.artifacts.push(outPath);
-    const [pngSize, after] = await Promise.all([
-      readValidatedPngSize(outPath),
-      probeAndroidDisplayMapping({ serial: params.serial, env: params.ctx.env }),
-    ]);
-    recordAndroidCaptureLink(params.record, outPath, params.phase, pngSize, before, after);
+    const after = await probeAndroidDisplayMapping({ serial: params.serial, env: params.ctx.env });
+    if (pngSize !== undefined) {
+      recordAndroidCaptureLink(params.record, outPath, params.phase, pngSize, before, after);
+    }
     return after;
   } catch {
     return undefined;
@@ -404,7 +423,7 @@ function registerAndroidTool4(server: McpServer, ctx: ServerContext): void {
             artifacts: (result) =>
               typeof result.data?.path === "string" ? [result.data.path] : [],
           },
-          async ({ actionId, run, record }) => {
+          async ({ actionId, run }) => {
             const capture = async (outPath: string): Promise<void> => {
               await screenshot({
                 serial: target.serial,
@@ -419,10 +438,6 @@ function registerAndroidTool4(server: McpServer, ctx: ServerContext): void {
             let data: Record<string, unknown>;
             let outPath: string;
             if (intoEvidenceRun && run !== undefined) {
-              const beforeMap = await probeAndroidDisplayMapping({
-                serial: target.serial,
-                env: ctx.env,
-              });
               // Bound to the evidence run's verified directory. `captureToTarget`
               // is not used here because it finalizes its run, and the evidence
               // run stays open for later actions.
@@ -432,11 +447,6 @@ function registerAndroidTool4(server: McpServer, ctx: ServerContext): void {
                 `${actionId}.png`,
                 capture,
               );
-              const [pngSize, afterMap] = await Promise.all([
-                readValidatedPngSize(outPath),
-                probeAndroidDisplayMapping({ serial: target.serial, env: ctx.env }),
-              ]);
-              recordAndroidCaptureLink(record, outPath, "after", pngSize, beforeMap, afterMap);
               data = { path: outPath, runId: run.runId, runDir: run.dir };
             } else {
               const destination = await resolveScreenshotTarget(

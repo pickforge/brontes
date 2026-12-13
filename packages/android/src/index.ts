@@ -257,6 +257,7 @@ export {
   applyDeviceStateChange,
   assertEmulatorSerial,
   buildDeviceStateArgs,
+  buildDisplayDumpArgs,
   buildEmuFoldArgs,
   buildEmuPostureArgs,
   buildEmuResizeDisplayArgs,

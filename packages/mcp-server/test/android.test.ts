@@ -715,6 +715,8 @@ describe("android tools (fake adb)", () => {
     ).toEqual([
       path.join("screenshots", path.basename(report.path as string)),
     ]);
+    // Standalone android_screenshot stays on its fast path without extra display probes (#230).
+    expect(adbLogLines(adbLog).some((line) => /dumpsys|wm size/.test(line))).toBe(false);
   });
 
   it("uses an explicit serial without a session", async () => {
@@ -1116,25 +1118,39 @@ process.exit(0);
         '  *"dumpsys window displays"*)',
         `    N="$(cat '${countFile}')"`,
         `    N=$((N + 1)); printf '%s' "$N" > '${countFile}'`,
-        '    if [ "$MODE" = "landscape-override" ]; then',
-        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=200x100 type INTERNAL uniqueId \"local:0\"' '    mCurrentRotation=ROTATION_90'",
+        '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then',
+        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=200x100' '  DisplayRotation' '    mRotation=1' '    mCurrentRotation=ROTATION_90'",
         '    elif [ "$MODE" = "flip-180" ]; then',
         '      if [ "$N" -le 2 ]; then ROT=ROTATION_0; else ROT=ROTATION_180; fi',
-        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=100x200 type INTERNAL uniqueId \"local:0\"' \"    mCurrentRotation=$ROT\"",
+        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=100x200' \"    mCurrentRotation=$ROT\"",
         '    elif [ "$MODE" = "ambiguous" ]; then',
-        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=100x200 type INTERNAL uniqueId \"local:0\"' '    mCurrentRotation=ROTATION_0' '  Display: mDisplayId=1' '    cur=100x200 type EXTERNAL uniqueId \"ext:1\"' '    mCurrentRotation=ROTATION_0'",
+        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=100x200' '    mCurrentRotation=ROTATION_0' '  Display: mDisplayId=1' '    cur=100x200' '    mCurrentRotation=ROTATION_0'",
+        '    else',
+        '      exit 1',
+        '    fi ;;',
+        '  *"dumpsys display"*)',
+        `    N="$(cat '${countFile}')"`,
+        '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then',
+        "      printf '%s\\n' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' '    mBaseDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId \"local:0\"}' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 200 x 100, rotation 1, type INTERNAL, uniqueId \"local:0\"}'",
+        '    elif [ "$MODE" = "flip-180" ]; then',
+        '      if [ "$N" -le 2 ]; then ROTI=0; else ROTI=2; fi',
+        "      printf '%s\\n' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' \"    mOverrideDisplayInfo=DisplayInfo{\\\"Built-in\\\", displayId 0, real 100 x 200, rotation $ROTI, type INTERNAL, uniqueId \\\"local:0\\\"}\"",
+        '    elif [ "$MODE" = "ambiguous" ]; then',
+        "      printf '%s\\n' '  Logical Displays: size=2' '  Display 0:' '    mDisplayId=0' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 100 x 200, rotation 0, type INTERNAL, uniqueId \"local:0\"}' '  Display 1:' '    mDisplayId=1' '    mBaseDisplayInfo=DisplayInfo{\"HDMI\", displayId 1, real 100 x 200, rotation 0, type EXTERNAL, uniqueId \"ext:1\"}'",
         '    else',
         '      exit 1',
         '    fi ;;',
         '  *"wm size"*)',
-        '    if [ "$MODE" = "landscape-override" ]; then',
+        '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then',
         "      printf '%s\\n' 'Physical size: 1080x2400' 'Override size: 100x200'",
         '    else',
         "      echo 'Physical size: 100x200'",
         '    fi ;;',
+        '  *"input tap"*)',
+        '    if [ "$MODE" = "tap-fail" ]; then echo "tap rejected" >&2; exit 1; fi ;;',
         '  *"screencap -p"*)',
         '    if [ "$MODE" = "capture-fail" ]; then exit 1; fi',
-        `    if [ "$MODE" = "landscape-override" ]; then cat '${pngLandscape}'; else cat '${pngPortrait}'; fi ;;`,
+        `    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then cat '${pngLandscape}'; else cat '${pngPortrait}'; fi ;;`,
         'esac',
         "exit 0",
       ].join("\n"),
@@ -1196,10 +1212,19 @@ process.exit(0);
       );
       expect(failCapTap.ok).toBe(true);
 
+      // 5. Before capture succeeds then input tap fails: preserves MCP error and accounts for before PNG.
+      fs.writeFileSync(modeFile, "tap-fail");
+      const failedTapRes = await tapLab.client.callTool({
+        name: "android_tap",
+        arguments: { session: tapSessionId, x: 33, y: 44 },
+      });
+      expect((failedTapRes as { isError?: boolean }).isError).toBe(true);
+      expect(parseToolJson(failedTapRes).errors.join("\n")).toContain("tap rejected");
+
       const [manifest] = await listRuns(tapDirs.projectDir);
       const runDir = path.join(tapDirs.projectDir, ".picklab", "runs", manifest!.runId);
       const records = (await readActions(runDir)).filter((r): r is EvidenceAction => "tool" in r);
-      expect(records).toHaveLength(4);
+      expect(records).toHaveLength(5);
       expect(records[0]!.target).toEqual({
         x: 40,
         y: 50,
@@ -1216,6 +1241,19 @@ process.exit(0);
       expect(records[1]!.target).toEqual({ x: 20, y: 30 });
       expect(records[2]!.target).toEqual({ x: 15, y: 25 });
       expect(records[3]!.target).toEqual({ x: 5, y: 6 });
+      expect(records[4]).toMatchObject({
+        status: "error",
+        inputState: "attempted",
+        target: {
+          x: 33,
+          y: 44,
+          coordinateSpace: "android-logical",
+          display: { displayId: 0, rotation: 90, width: 200, height: 100 },
+        },
+      });
+      expect(records[4]!.artifacts).toHaveLength(1);
+      expect(records[4]!.captures).toHaveLength(1);
+      expect(records[4]!.captures?.[0]?.phase).toBe("before");
 
       const present = new Set(records.flatMap((r) => r.artifacts ?? []));
       const sizes = new Map<string, { width: number; height: number }>(
@@ -1226,6 +1264,7 @@ process.exit(0);
       const html = renderEvidenceHtml(manifest!, records, present, undefined, sizes);
       expect(html).toContain("Touch: tap at 40, 50 · before · completed");
       expect(html).toContain("Touch: tap at 40, 50 · after · completed");
+      expect(html).toContain("Touch: tap at 33, 44 · before · attempted");
       expect(html).not.toContain("Touch: tap at 20, 30");
       expect(html).not.toContain("Touch: tap at 15, 25");
     } finally {
