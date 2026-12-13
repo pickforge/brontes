@@ -104,6 +104,19 @@ export function sanitizeTypedValue(
 /** Maximum characters retained for one target descriptor field. */
 const MAX_TARGET_FIELD_LENGTH = 200;
 
+export type ActionCoordinateSpace = "xvfb-root" | "android-logical";
+
+export type DisplayRotationDegrees = 0 | 90 | 180 | 270;
+
+export interface SanitizedDisplayMapping {
+  /** Default Android logical display id (only 0 is verified for `input tap`). */
+  displayId: 0;
+  rotation: DisplayRotationDegrees;
+  /** Logical display dimensions in the current rotated orientation. */
+  width: number;
+  height: number;
+}
+
 export interface SanitizedActionTarget {
   role?: string;
   name?: string;
@@ -114,8 +127,10 @@ export interface SanitizedActionTarget {
   /** Drag start; `x`/`y` stay the destination. */
   fromX?: number;
   fromY?: number;
-  /** Set only when the input target was verified as the session's owned Xvfb. */
-  coordinateSpace?: "xvfb-root";
+  /** Set only when the input target was verified against a known coordinate space. */
+  coordinateSpace?: ActionCoordinateSpace;
+  /** Verified Android default-display mapping around the input (#230). */
+  display?: SanitizedDisplayMapping;
   /** Signed wheel steps: positive scrolls right or down, negative left or up. */
   wheelX?: number;
   wheelY?: number;
@@ -185,11 +200,42 @@ function inRange(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
 
+const VALID_ROTATIONS = new Set<number>([0, 90, 180, 270]);
+
+/** Exact verified Android default-display mapping, or undefined if incomplete/invalid. */
+export function sanitizeDisplayMapping(value: unknown): SanitizedDisplayMapping | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { displayId, rotation, width, height } = value as Record<string, unknown>;
+  if (displayId !== 0) return undefined;
+  if (typeof rotation !== "number" || !VALID_ROTATIONS.has(rotation)) return undefined;
+  if (!inRange(width, 1, MAX_ROOT_EXTENT) || !inRange(height, 1, MAX_ROOT_EXTENT)) return undefined;
+  return { displayId: 0, rotation: rotation as DisplayRotationDegrees, width, height };
+}
+
 /**
- * Drag start, wheel steps, focus and coordinate space are exact facts: kept
- * only when the raw values already have the right shape, never rounded,
- * clamped or completed.
+ * Drag start, wheel steps, focus, display mapping and coordinate space are
+ * exact facts: kept only when the raw values already have the right shape,
+ * never rounded, clamped or completed.
  */
+function applyVerifiedCoordinateSpace(
+  source: Record<string, unknown>,
+  result: SanitizedActionTarget,
+  start: boolean,
+  noStart: boolean,
+): void {
+  const noPoint = source.x === undefined && source.y === undefined && noStart;
+  if (isRootPoint(source) && (start || noStart)) {
+    result.coordinateSpace = "xvfb-root";
+  } else if (source.coordinateSpace === "xvfb-root" && noPoint && result.focus !== undefined) {
+    result.coordinateSpace = "xvfb-root";
+  }
+  const display = sanitizeDisplayMapping(source.display);
+  if (isAndroidLogicalPoint(source, display) && noStart) {
+    result.coordinateSpace = "android-logical";
+    result.display = display;
+  }
+}
+
 function sanitizePointer(source: Record<string, unknown>): SanitizedActionTarget {
   const { fromX, fromY, wheelX, wheelY } = source;
   const result: SanitizedActionTarget = {};
@@ -206,15 +252,24 @@ function sanitizePointer(source: Record<string, unknown>): SanitizedActionTarget
   const focus = focusRect(source.focus);
   if (focus !== undefined) result.focus = focus;
   const noStart = fromX === undefined && fromY === undefined;
-  // A verified record needs a root point, or no point at all and a focus rect.
-  const noPoint = source.x === undefined && source.y === undefined && noStart;
-  if (isRootPoint(source) && (start || noStart)) result.coordinateSpace = "xvfb-root";
-  if (source.coordinateSpace === "xvfb-root" && noPoint && focus !== undefined) result.coordinateSpace = "xvfb-root";
+  applyVerifiedCoordinateSpace(source, result, start, noStart);
   return result;
 }
 
 function isRootPoint(source: Record<string, unknown>): boolean {
   return source.coordinateSpace === "xvfb-root" && pixelIndex(source.x) && pixelIndex(source.y);
+}
+
+function isAndroidLogicalPoint(
+  source: Record<string, unknown>,
+  display: SanitizedDisplayMapping | undefined,
+): display is SanitizedDisplayMapping {
+  return (
+    source.coordinateSpace === "android-logical" &&
+    display !== undefined &&
+    pixelIndex(source.x) &&
+    pixelIndex(source.y)
+  );
 }
 
 /** The whole rect or nothing; unknown keys are never copied. */
@@ -233,11 +288,16 @@ export function isSafeScreenshotPath(value: unknown): value is string {
 
 function captureLink(entry: unknown): EvidenceCaptureLink[] {
   if (typeof entry !== "object" || entry === null) return [];
-  const { path, phase, width, height } = entry as Record<string, unknown>;
+  const { path, phase, width, height, display } = entry as Record<string, unknown>;
   const size = captureSize(width, height);
-  return isSafeScreenshotPath(path) && isCapturePhase(phase) && size !== undefined
-    ? [{ path, phase, ...size }]
-    : [];
+  if (!isSafeScreenshotPath(path) || !isCapturePhase(phase) || size === undefined) return [];
+  const sanitizedDisplay = sanitizeDisplayMapping(display);
+  return [{
+    path,
+    phase,
+    ...size,
+    ...(sanitizedDisplay === undefined ? {} : { display: sanitizedDisplay }),
+  }];
 }
 
 function isCapturePhase(value: unknown): value is EvidenceCaptureLink["phase"] {

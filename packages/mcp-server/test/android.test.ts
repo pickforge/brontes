@@ -715,6 +715,8 @@ describe("android tools (fake adb)", () => {
     ).toEqual([
       path.join("screenshots", path.basename(report.path as string)),
     ]);
+    // Standalone android_screenshot stays on its fast path without extra display probes (#230).
+    expect(adbLogLines(adbLog).some((line) => /dumpsys|wm size/.test(line))).toBe(false);
   });
 
   it("uses an explicit serial without a session", async () => {
@@ -1078,6 +1080,342 @@ process.exit(0);
     } finally {
       await devLab.close();
       removeLabDirs(devDirs);
+    }
+  }, 30_000);
+
+  it("keeps android_tap schema/output unchanged and marks opt-in paired captures only when display mapping is verified (#230)", async () => {
+    const tools = await lab.client.listTools();
+    const tapTool = tools.tools.find((tool) => tool.name === "android_tap");
+    expect(Object.keys((tapTool?.inputSchema as { properties?: Record<string, unknown> })?.properties ?? {}).sort()).toEqual([
+      "serial",
+      "session",
+      "x",
+      "y",
+    ]);
+
+    const { encodePng, renderEvidenceHtml, globalConfigPath } = await import("@pickforge/lab-core");
+    const tapDirs = makeLabDirs();
+    const tapAdbLog = path.join(tapDirs.root, "tap-adb.log");
+    const tapSdk = writeFakeAdbSdk(tapDirs.root, tapAdbLog);
+    const tapSessionId = writeAndroidSessionRecord(tapDirs.home, tapDirs.projectDir);
+    const pngPortrait = path.join(tapDirs.root, "portrait.png");
+    const pngLandscape = path.join(tapDirs.root, "landscape.png");
+    const pngLarge = path.join(tapDirs.root, "large.png");
+    fs.writeFileSync(pngPortrait, encodePng({ width: 100, height: 200, pixels: Buffer.alloc(100 * 200 * 4, 255) }));
+    fs.writeFileSync(pngLandscape, encodePng({ width: 200, height: 100, pixels: Buffer.alloc(200 * 100 * 4, 255) }));
+    const noisyPixels = Buffer.alloc(200 * 100 * 4);
+    let seed = 0x12345678;
+    for (let i = 0; i < noisyPixels.length; i += 1) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      noisyPixels[i] = (seed >>> 24) & 0xff;
+    }
+    const pngLargeBytes = encodePng({ width: 200, height: 100, pixels: noisyPixels });
+    expect(pngLargeBytes.length).toBeGreaterThan(10 * 1024);
+    fs.writeFileSync(pngLarge, pngLargeBytes);
+
+    const modeFile = path.join(tapDirs.root, "display-mode");
+    const countFile = path.join(tapDirs.root, "probe-count");
+    const capturedMarker = path.join(tapDirs.root, "slow-captured");
+    const flippedMarker = path.join(tapDirs.root, "flip-tapped");
+    fs.writeFileSync(modeFile, "landscape-override");
+    fs.writeFileSync(countFile, "0");
+
+    writeScript(
+      path.join(tapSdk, "platform-tools", "adb"),
+      [
+        'PATH="/usr/bin:/bin:$PATH"',
+        `printf '%s\\n' "$*" >> "${tapAdbLog}"`,
+        `MODE="$(cat '${modeFile}')"`,
+        'case "$*" in',
+        '  *"dumpsys window displays"*)',
+        `    N="$(cat '${countFile}')"`,
+        `    N=$((N + 1)); printf '%s' "$N" > '${countFile}'`,
+        '    if [ "$MODE" = "slow-capture" ]; then',
+        `      if [ -f '${capturedMarker}' ]; then sleep 2; fi`,
+        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=200x100' '  DisplayRotation' '    mRotation=1' '    mCurrentRotation=ROTATION_90'",
+        '    elif [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then',
+        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=200x100' '  DisplayRotation' '    mRotation=1' '    mCurrentRotation=ROTATION_90'",
+        '    elif [ "$MODE" = "flip-180" ]; then',
+        `      if [ -f '${flippedMarker}' ]; then ROT=ROTATION_180; else ROT=ROTATION_0; fi`,
+        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=100x200' \"    mCurrentRotation=$ROT\"",
+        '    elif [ "$MODE" = "ambiguous" ]; then',
+        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=100x200' '    mCurrentRotation=ROTATION_0' '  Display: mDisplayId=1' '    cur=100x200' '    mCurrentRotation=ROTATION_0'",
+        '    else',
+        '      exit 1',
+        '    fi ;;',
+        '  *"dumpsys display"*)',
+        `    N="$(cat '${countFile}')"`,
+        '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ] || [ "$MODE" = "slow-capture" ]; then',
+        "      printf '%s\\n' '  Display Devices: size=1' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:0\", 1080 x 2400, type INTERNAL}' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' '    mBaseDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId \"local:0\"}' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 200 x 100, rotation 1, type INTERNAL, uniqueId \"local:0\"}'",
+        '    elif [ "$MODE" = "flip-180" ]; then',
+        `      if [ -f '${flippedMarker}' ]; then ROTI=2; else ROTI=0; fi`,
+        "      printf '%s\\n' '  Display Devices: size=1' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:0\", 1080 x 2400, type INTERNAL}' '  Logical Displays: size=1' '  Display 0:' '    mDisplayId=0' \"    mOverrideDisplayInfo=DisplayInfo{\\\"Built-in\\\", displayId 0, real 100 x 200, rotation $ROTI, type INTERNAL, uniqueId \\\"local:0\\\"}\"",
+        '    elif [ "$MODE" = "ambiguous" ]; then',
+        "      printf '%s\\n' '  Display Devices: size=2' '    DisplayDeviceInfo{\"Built-in\": uniqueId=\"local:0\", 1080 x 2400, type INTERNAL}' '    DisplayDeviceInfo{\"HDMI\": uniqueId=\"ext:1\", 100 x 200, type EXTERNAL}' '  Logical Displays: size=2' '  Display 0:' '    mDisplayId=0' '    mOverrideDisplayInfo=DisplayInfo{\"Built-in\", displayId 0, real 100 x 200, rotation 0, type INTERNAL, uniqueId \"local:0\"}' '  Display 1:' '    mDisplayId=1' '    mBaseDisplayInfo=DisplayInfo{\"HDMI\", displayId 1, real 100 x 200, rotation 0, type EXTERNAL, uniqueId \"ext:1\"}'",
+        '    else',
+        '      exit 1',
+        '    fi ;;',
+        '  *"wm size"*)',
+        '    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ] || [ "$MODE" = "slow-capture" ]; then',
+        "      printf '%s\\n' 'Physical size: 1080x2400' 'Override size: 100x200'",
+        '    else',
+        "      echo 'Physical size: 100x200'",
+        '    fi ;;',
+        '  *"input tap"*)',
+        '    if [ "$MODE" = "tap-fail" ]; then echo "tap rejected" >&2; exit 1; fi',
+        `    if [ "$MODE" = "flip-180" ]; then touch '${flippedMarker}'; fi ;;`,
+        '  *"screencap -p"*)',
+        '    if [ "$MODE" = "capture-fail" ]; then exit 1; fi',
+        `    if [ "$MODE" = "slow-capture" ]; then touch '${capturedMarker}'; cat '${pngLarge}'; exit 0; fi`,
+        `    if [ "$MODE" = "landscape-override" ] || [ "$MODE" = "tap-fail" ]; then cat '${pngLandscape}'; else cat '${pngPortrait}'; fi ;;`,
+        'esac',
+        "exit 0",
+      ].join("\n"),
+    );
+
+    const cfgPath = globalConfigPath({ PICKFORGE_HOME: tapDirs.home });
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    fs.writeFileSync(cfgPath, JSON.stringify({ evidence: { enabled: true, androidTapCaptures: true } }), "utf8");
+
+    const tapLab = await connectLab({
+      projectDir: tapDirs.projectDir,
+      env: { PICKFORGE_HOME: tapDirs.home, PATH: tapDirs.binDir, ANDROID_HOME: tapSdk },
+    });
+    try {
+      // 1. Verified landscape override tap: exact same MCP payload, both paired captures marked.
+      const okTap = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_tap",
+          arguments: { session: tapSessionId, x: 40, y: 50 },
+        }),
+      );
+      expect(okTap).toEqual({
+        ok: true,
+        errors: [],
+        serial: FAKE_SERIAL,
+        sessionId: tapSessionId,
+        x: 40,
+        y: 50,
+      });
+
+      // 2. Rotation changes 0 -> 180 at the tap (same 100x200 dims): tap succeeds, stays unmarked.
+      fs.writeFileSync(modeFile, "flip-180");
+      fs.writeFileSync(countFile, "0");
+      const flipTap = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_tap",
+          arguments: { session: tapSessionId, x: 20, y: 30 },
+        }),
+      );
+      expect(flipTap.ok).toBe(true);
+
+      // 3. Ambiguous multi-display: tap succeeds, stays unmarked.
+      fs.writeFileSync(modeFile, "ambiguous");
+      const ambTap = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_tap",
+          arguments: { session: tapSessionId, x: 15, y: 25 },
+        }),
+      );
+      expect(ambTap.ok).toBe(true);
+
+      // 4. Screencap failure during paired capture: android_tap still succeeds cleanly.
+      fs.writeFileSync(modeFile, "capture-fail");
+      const failCapTap = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_tap",
+          arguments: { session: tapSessionId, x: 5, y: 6 },
+        }),
+      );
+      expect(failCapTap.ok).toBe(true);
+
+      // 5. Before capture succeeds then input tap fails: preserves MCP error and accounts for before PNG.
+      fs.writeFileSync(modeFile, "tap-fail");
+      const failedTapRes = await tapLab.client.callTool({
+        name: "android_tap",
+        arguments: { session: tapSessionId, x: 33, y: 44 },
+      });
+      expect((failedTapRes as { isError?: boolean }).isError).toBe(true);
+      expect(parseToolJson(failedTapRes).errors.join("\n")).toContain("tap rejected");
+
+      const [manifest] = await listRuns(tapDirs.projectDir);
+      const runDir = path.join(tapDirs.projectDir, ".picklab", "runs", manifest!.runId);
+      const records = (await readActions(runDir)).filter((r): r is EvidenceAction => "tool" in r);
+      expect(records).toHaveLength(5);
+      expect(records[0]!.target).toEqual({
+        x: 40,
+        y: 50,
+        coordinateSpace: "android-logical",
+        display: { displayId: 0, rotation: 90, width: 200, height: 100 },
+      });
+      expect(records[0]!.captures).toHaveLength(2);
+      expect(records[0]!.captures?.[0]?.display).toEqual({
+        displayId: 0,
+        rotation: 90,
+        width: 200,
+        height: 100,
+      });
+      expect(records[1]!.target).toEqual({ x: 20, y: 30 });
+      expect(records[2]!.target).toEqual({ x: 15, y: 25 });
+      expect(records[3]!.target).toEqual({ x: 5, y: 6 });
+      expect(records[4]).toMatchObject({
+        status: "error",
+        inputState: "attempted",
+        target: {
+          x: 33,
+          y: 44,
+          coordinateSpace: "android-logical",
+          display: { displayId: 0, rotation: 90, width: 200, height: 100 },
+        },
+      });
+      expect(records[4]!.artifacts).toHaveLength(1);
+      expect(records[4]!.captures).toHaveLength(1);
+      expect(records[4]!.captures?.[0]?.phase).toBe("before");
+
+      const present = new Set(records.flatMap((r) => r.artifacts ?? []));
+      const sizes = new Map<string, { width: number; height: number }>(
+        records.flatMap((r) =>
+          (r.captures ?? []).map((c) => [c.path, { width: c.width, height: c.height }] as const),
+        ),
+      );
+      const html = renderEvidenceHtml(manifest!, records, present, undefined, sizes);
+      expect(html).toContain("Touch: tap at 40, 50 · before · completed");
+      expect(html).toContain("Touch: tap at 40, 50 · after · completed");
+      expect(html).toContain("Touch: tap at 33, 44 · before · attempted");
+      expect(html).not.toContain("Touch: tap at 20, 30");
+      expect(html).not.toContain("Touch: tap at 15, 25");
+
+      // 6. Crossing the 100 MiB run cap with paired captures removes dropped PNGs and keeps tap metadata
+      // on both success (existing run) and failure (fresh run so the before capture executes and is removed).
+      const { EVIDENCE_MAX_BYTES } = await import("@pickforge/lab-core");
+      const filler = path.join(runDir, "logs", "cap-filler.bin");
+      fs.mkdirSync(path.dirname(filler), { recursive: true });
+      const fd = fs.openSync(filler, "w");
+      fs.ftruncateSync(fd, EVIDENCE_MAX_BYTES - 16);
+      fs.closeSync(fd);
+      const screenshotsDir = path.join(runDir, "screenshots");
+      const shotsBeforeCap = new Set(fs.readdirSync(screenshotsDir));
+
+      fs.writeFileSync(modeFile, "landscape-override");
+      const cappedOk = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_tap",
+          arguments: { session: tapSessionId, x: 61, y: 71 },
+        }),
+      );
+      expect(cappedOk.ok).toBe(true);
+      expect(new Set(fs.readdirSync(screenshotsDir))).toEqual(shotsBeforeCap);
+      const allAfterCap = (await readActions(runDir)).filter((r): r is EvidenceAction => "tool" in r);
+      expect(allAfterCap).toHaveLength(6);
+      expect(allAfterCap[5]).toMatchObject({
+        tool: "android_tap",
+        status: "ok",
+        target: { x: 61, y: 71, coordinateSpace: "android-logical" },
+      });
+      expect(allAfterCap[5]!.artifacts).toBeUndefined();
+      expect(allAfterCap[5]!.captures).toBeUndefined();
+
+      // Fresh session/run for capped failure so before capture runs, crosses cap, and gets cleaned up.
+      const failCapSessionId = writeAndroidSessionRecord(tapDirs.home, tapDirs.projectDir);
+      const { beginEvidenceRun } = await import("@pickforge/lab-core");
+      const failCapRun = (
+        await beginEvidenceRun(
+          tapDirs.projectDir,
+          failCapSessionId,
+          { slug: "computer-use" },
+          { PICKFORGE_HOME: tapDirs.home, PICKFORGE_STORAGE_MODE: "project-local" },
+        )
+      ).run;
+      const failFiller = path.join(failCapRun.dir, "logs", "cap-filler.bin");
+      fs.mkdirSync(path.dirname(failFiller), { recursive: true });
+      const failFd = fs.openSync(failFiller, "w");
+      fs.ftruncateSync(failFd, EVIDENCE_MAX_BYTES - 16);
+      fs.closeSync(failFd);
+
+      const screencapCountBefore = adbLogLines(tapAdbLog).filter((l) => l.includes("screencap -p")).length;
+      fs.writeFileSync(modeFile, "tap-fail");
+      const cappedErr = await tapLab.client.callTool({
+        name: "android_tap",
+        arguments: { session: failCapSessionId, x: 62, y: 72 },
+      });
+      expect((cappedErr as { isError?: boolean }).isError).toBe(true);
+      expect(parseToolJson(cappedErr).errors.join("\n")).toContain("tap rejected");
+      const screencapCountAfter = adbLogLines(tapAdbLog).filter((l) => l.includes("screencap -p")).length;
+      expect(screencapCountAfter).toBe(screencapCountBefore + 1);
+      const failShotsDir = path.join(failCapRun.dir, "screenshots");
+      expect(fs.existsSync(failShotsDir) ? fs.readdirSync(failShotsDir) : []).toEqual([]);
+      const failCapRecords = (await readActions(failCapRun.dir)).filter((r): r is EvidenceAction => "tool" in r);
+      expect(failCapRecords).toHaveLength(1);
+      expect(failCapRecords[0]).toMatchObject({
+        tool: "android_tap",
+        status: "error",
+        inputState: "attempted",
+        target: { x: 62, y: 72, coordinateSpace: "android-logical" },
+      });
+      expect(failCapRecords[0]!.artifacts).toBeUndefined();
+      expect(failCapRecords[0]!.captures).toBeUndefined();
+
+      // 7. Cancelling/timing out an android_tap MCP request during a slow before capture
+      // must NOT send `input tap`, leave any PNG in screenshots/, or trip evidenceTruncated
+      // even when another action appends concurrently to the same run (#230).
+      const cancelSessionId = writeAndroidSessionRecord(tapDirs.home, tapDirs.projectDir);
+      const { isEvidenceTruncated } = await import("@pickforge/lab-core");
+      const cancelRun = (
+        await beginEvidenceRun(
+          tapDirs.projectDir,
+          cancelSessionId,
+          { slug: "computer-use" },
+          { PICKFORGE_HOME: tapDirs.home, PICKFORGE_STORAGE_MODE: "project-local" },
+        )
+      ).run;
+      const cancelFiller = path.join(cancelRun.dir, "logs", "cap-filler.bin");
+      fs.mkdirSync(path.dirname(cancelFiller), { recursive: true });
+      const cancelFd = fs.openSync(cancelFiller, "w");
+      // Leave 8 KiB free: plenty for action records, less than a paired PNG if leaked into runDir.
+      fs.ftruncateSync(cancelFd, EVIDENCE_MAX_BYTES - 8 * 1024);
+      fs.closeSync(cancelFd);
+      const tapsBeforeCancel = adbLogLines(tapAdbLog).filter((l) => l.includes("input tap")).length;
+      fs.rmSync(capturedMarker, { force: true });
+      fs.writeFileSync(modeFile, "slow-capture");
+      const cancelController = new AbortController();
+      const cancelTapPromise = tapLab.client.callTool(
+        {
+          name: "android_tap",
+          arguments: { session: cancelSessionId, x: 73, y: 83 },
+        },
+        { signal: cancelController.signal },
+      );
+      cancelTapPromise.catch(() => {});
+      // Wait until screencap has emitted the >10 KiB PNG and post-capture probe is paused.
+      for (let i = 0; i < 200 && !fs.existsSync(capturedMarker); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(fs.existsSync(capturedMarker)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      // Overlapping action appends to the same run while the captured PNG is held before tap.
+      const backWhileCapturing = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_back",
+          arguments: { session: cancelSessionId },
+        }),
+      );
+      expect(backWhileCapturing.ok).toBe(true);
+      cancelController.abort();
+      await expect(cancelTapPromise).rejects.toThrow();
+      // Wait briefly to verify no late tap fires or orphan PNG appears.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const tapsAfterCancel = adbLogLines(tapAdbLog).filter((l) => l.includes("input tap")).length;
+      expect(tapsAfterCancel).toBe(tapsBeforeCancel);
+      const cancelShotsDir = path.join(cancelRun.dir, "screenshots");
+      expect(fs.existsSync(cancelShotsDir) ? fs.readdirSync(cancelShotsDir) : []).toEqual([]);
+      const allCancelEntries = await readActions(cancelRun.dir);
+      expect(allCancelEntries.some((r) => "evidenceTruncated" in r && r.evidenceTruncated)).toBe(
+        false,
+      );
+      expect(await isEvidenceTruncated(cancelRun)).toBe(false);
+    } finally {
+      await tapLab.close();
+      removeLabDirs(tapDirs);
     }
   }, 30_000);
 });

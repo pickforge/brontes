@@ -229,6 +229,11 @@ export function buildWindowDisplaysArgs(serial: string): string[] {
   return ["-s", serial, "shell", "dumpsys", "window", "displays"];
 }
 
+export function buildDisplayDumpArgs(serial: string): string[] {
+  assertSerial(serial);
+  return ["-s", serial, "shell", "dumpsys", "display"];
+}
+
 /**
  * Emulator console commands (`adb emu ...`) often exit with code 0 even when
  * the console rejected the request with a `KO: ...` line.

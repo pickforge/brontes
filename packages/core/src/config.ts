@@ -39,7 +39,7 @@ export interface PickforgeConfig {
   android?: { avdName?: string; [key: string]: unknown };
   labUser?: { name?: string; home?: string; [key: string]: unknown };
   viewer?: { mode?: ViewerMode; [key: string]: unknown };
-  evidence?: { enabled?: boolean; [key: string]: unknown };
+  evidence?: { enabled?: boolean; androidTapCaptures?: boolean; [key: string]: unknown };
   storage?: StorageConfig;
   [key: string]: unknown;
 }
@@ -48,7 +48,7 @@ export const resolvedDefaults = {
   android: { avdName: "pickforge-avd" },
   labUser: { name: "pickforge-lab", home: "/var/lib/pickforge/lab-home" },
   viewer: { mode: "manual" },
-  evidence: { enabled: true },
+  evidence: { enabled: true, androidTapCaptures: false },
   storage: { mode: "home" },
 } as const satisfies PickforgeConfig;
 
@@ -60,6 +60,15 @@ export const resolvedDefaults = {
  */
 export function isEvidenceEnabled(config: PickforgeConfig): boolean {
   return config.evidence?.enabled !== false;
+}
+
+/**
+ * Whether `android_tap` captures evidence-only before/after screenshots into
+ * the active evidence run. Default off so Android tap latency and pixel
+ * capture remain opt-in; requires evidence to be enabled.
+ */
+export function isAndroidTapCapturesEnabled(config: PickforgeConfig): boolean {
+  return isEvidenceEnabled(config) && config.evidence?.androidTapCaptures === true;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

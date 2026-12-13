@@ -410,6 +410,7 @@ interface ExecAdbRunOptions {
   killGraceMs?: number;
   binary?: boolean;
   maxOutputBytes?: number;
+  signal?: AbortSignal;
 }
 
 async function execAdb(
@@ -433,6 +434,7 @@ async function execAdb(
     timeoutMs: runOpts.timeoutMs ?? ADB_TIMEOUT_MS,
     killGraceMs: runOpts.killGraceMs,
     maxOutputBytes: runOpts.maxOutputBytes,
+    signal: runOpts.signal,
   };
   if (runOpts.binary === true) {
     return runCommand(adb, args, { ...baseOpts, binary: true });
@@ -617,14 +619,21 @@ export async function launchApp(opts: LaunchAppOptions): Promise<LaunchAppResult
 }
 
 export async function screenshot(
-  opts: AdbTargetOptions & { outPath: string },
+  opts: AdbTargetOptions & { outPath: string; timeoutMs?: number; signal?: AbortSignal },
 ): Promise<{ path: string }> {
+  if (opts.signal?.aborted) {
+    throw new Error("Android screenshot cancelled before execution");
+  }
   const args = buildScreenshotArgs(opts.serial);
   const result = await execAdb(opts, args, {
-    timeoutMs: SCREENSHOT_TIMEOUT_MS,
+    timeoutMs: opts.timeoutMs ?? SCREENSHOT_TIMEOUT_MS,
     binary: true,
     maxOutputBytes: SCREENSHOT_MAX_BYTES,
+    signal: opts.signal,
   });
+  if (opts.signal?.aborted) {
+    throw new Error("Android screenshot cancelled");
+  }
   if (!result.ok) {
     throw commandFailure("screenshot", args, result);
   }
@@ -646,10 +655,13 @@ export async function screenshot(
 }
 
 export async function tap(
-  opts: AdbTargetOptions & { x: number; y: number },
+  opts: AdbTargetOptions & { x: number; y: number; signal?: AbortSignal },
 ): Promise<void> {
+  if (opts.signal?.aborted) {
+    throw new Error("Android tap cancelled before execution");
+  }
   const args = buildTapArgs(opts.serial, opts.x, opts.y);
-  const result = await execAdb(opts, args);
+  const result = await execAdb(opts, args, { signal: opts.signal });
   if (!result.ok) {
     throw commandFailure(`tap at (${opts.x}, ${opts.y})`, args, result);
   }

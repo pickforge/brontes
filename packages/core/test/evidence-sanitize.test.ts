@@ -263,6 +263,37 @@ describe("sanitizeCaptureLinks", () => {
     expect(sanitizeCaptureLinks([before, after, { phase: "after", width: 0 }])).toEqual([before]);
     expect(sanitizeCaptureLinks([before, null, "x", after])).toEqual([before, after]);
   });
+
+  it("keeps verified android-logical display mappings and drops invalid ones (#230)", () => {
+    const display = { displayId: 0, rotation: 90, width: 2400, height: 1080 };
+    expect(sanitizeActionTarget({ x: 50, y: 60, coordinateSpace: "android-logical", display })).toEqual({
+      x: 50,
+      y: 60,
+      coordinateSpace: "android-logical",
+      display,
+    });
+    expect(
+      sanitizeActionTarget({ x: 50, y: 60, coordinateSpace: "android-logical", display: { ...display, displayId: 1 } }),
+    ).toEqual({ x: 50, y: 60 });
+    expect(
+      sanitizeActionTarget({ x: 50, y: 60, coordinateSpace: "android-logical", display: { ...display, rotation: 45 } }),
+    ).toEqual({ x: 50, y: 60 });
+    expect(sanitizeActionTarget({ x: 50, y: 60, coordinateSpace: "android-logical" })).toEqual({ x: 50, y: 60 });
+    expect(
+      sanitizeCaptureLinks([
+        { path: "screenshots/tap-before.png", phase: "before", width: 2400, height: 1080, display: { ...display, uniqueId: "strip-me" } },
+      ]),
+    ).toEqual([
+      { path: "screenshots/tap-before.png", phase: "before", width: 2400, height: 1080, display },
+    ]);
+    expect(
+      sanitizeCaptureLinks([
+        { path: "screenshots/tap-before.png", phase: "before", width: 2400, height: 1080, display: { displayId: 1, rotation: 0, width: 2400, height: 1080 } },
+      ]),
+    ).toEqual([
+      { path: "screenshots/tap-before.png", phase: "before", width: 2400, height: 1080 },
+    ]);
+  });
 });
 
 describe("sanitizeNetworkFailure", () => {
