@@ -76,9 +76,16 @@ export interface EvidenceCaptureLink {
   /** Run-relative path, also listed in the action's `artifacts`. */
   path: string;
   phase: "before" | "after";
-  /** PNG dimensions in pixels; equal to the captured root window. */
+  /** PNG dimensions in pixels; equal to the captured root window or logical display. */
   width: number;
   height: number;
+  /** Verified Android default-display mapping around this capture, when applicable (#230). */
+  display?: {
+    displayId: 0;
+    rotation: 0 | 90 | 180 | 270;
+    width: number;
+    height: number;
+  };
 }
 
 /**

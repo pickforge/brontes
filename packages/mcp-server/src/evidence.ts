@@ -9,10 +9,12 @@ import {
   isEvidenceRun,
   loadConfig,
   sanitizeActionTarget,
+  sanitizeDisplayMapping,
   sanitizeErrorText,
   sanitizeTypedValue,
   unavailableTextArtifact,
   writeEvidenceReport,
+  type ActionCoordinateSpace,
   type EvidenceAction,
   type EvidenceCaptureLink,
   type EvidenceInputState,
@@ -23,6 +25,14 @@ import {
 import type { OwnedDisplayIdentity } from "@pickforge/lab-desktop-linux";
 import type { ServerContext, ToolReport } from "./context.js";
 
+/** Neutral evidence-only verifier for any coordinate space (#230). */
+export interface CoordinateSpaceVerifier<S = unknown> {
+  space: ActionCoordinateSpace;
+  probe: () => Promise<S | undefined>;
+  matches: (before: S, after: S) => boolean;
+  targetFields?: (verified: S) => Record<string, unknown>;
+}
+
 /** Private record metadata. It is never copied into tool results. */
 export interface EvidenceRecordMeta {
   inputState?: EvidenceInputState;
@@ -32,6 +42,11 @@ export interface EvidenceRecordMeta {
   textArtifacts: EvidenceTextArtifactRecord[];
   /** Focused window rect learned during the operation; only the sanitized target keeps it. */
   focus?: { x: number; y: number; width: number; height: number };
+  /** Verified coordinate-space mapping settled directly around input inside the operation. */
+  verifiedMapping?: {
+    coordinateSpace: ActionCoordinateSpace;
+    fields?: Record<string, unknown>;
+  };
 }
 
 export interface EvidenceOperationContext {
@@ -40,7 +55,7 @@ export interface EvidenceOperationContext {
   record: EvidenceRecordMeta;
 }
 
-export interface McpEvidenceOptions<T> {
+export interface McpEvidenceOptions<T, S = unknown> {
   sessionId?: string;
   tool: string;
   target?: Record<string, unknown>;
@@ -51,6 +66,8 @@ export interface McpEvidenceOptions<T> {
   input?: boolean;
   /** Evidence-only owned display check, run before and after the operation. */
   ownedDisplay?: () => Promise<OwnedDisplayIdentity | undefined>;
+  /** Neutral evidence-only coordinate-space check, run before and after the operation. */
+  coordinateSpace?: CoordinateSpaceVerifier<S>;
   /** Opt-in: report dropped or unconfirmed attachments without losing input results. */
   onRecordingFailure?: (result: T, reason: "capped" | "unconfirmed") => T;
 }
@@ -149,11 +166,19 @@ function confirmedCaptures(
   artifacts: readonly string[],
 ): EvidenceCaptureLink[] {
   const size = (value: number) => Number.isSafeInteger(value) && value > 0;
-  return captures.flatMap(({ path: file, phase, width, height }) => {
+  return captures.flatMap(({ path: file, phase, width, height, display }) => {
     const relative = runRelative(run, file);
-    return relative !== undefined && artifacts.includes(relative) && size(width) && size(height)
-      ? [{ path: relative, phase, width, height }]
-      : [];
+    if (relative === undefined || !artifacts.includes(relative) || !size(width) || !size(height)) {
+      return [];
+    }
+    const sanitizedDisplay = sanitizeDisplayMapping(display);
+    return [{
+      path: relative,
+      phase,
+      width,
+      height,
+      ...(sanitizedDisplay === undefined ? {} : { display: sanitizedDisplay }),
+    }];
   });
 }
 
@@ -220,9 +245,9 @@ interface EvidenceAttempt {
   record: EvidenceRecordMeta;
 }
 
-async function startEvidenceAttempt<T>(
+async function startEvidenceAttempt<T, S>(
   ctx: ServerContext,
-  options: McpEvidenceOptions<T>,
+  options: McpEvidenceOptions<T, S>,
 ): Promise<EvidenceAttempt> {
   let run: RunHandle | undefined;
   if (options.sessionId !== undefined) {
@@ -254,33 +279,74 @@ async function startEvidenceAttempt<T>(
   };
 }
 
-async function ownedDisplay<T>(
+function resolveCoordinateVerifier<T, S>(
+  options: McpEvidenceOptions<T, S>,
+): CoordinateSpaceVerifier<unknown> | undefined {
+  if (options.coordinateSpace !== undefined) {
+    const custom = options.coordinateSpace;
+    return {
+      space: custom.space,
+      probe: custom.probe,
+      matches: (before, after) => custom.matches(before as S, after as S),
+      targetFields:
+        custom.targetFields === undefined
+          ? undefined
+          : (verified) => custom.targetFields!(verified as S),
+    };
+  }
+  const check = options.ownedDisplay;
+  if (check === undefined) return undefined;
+  return {
+    space: "xvfb-root",
+    probe: check,
+    matches: (before, after) => {
+      const b = before as OwnedDisplayIdentity;
+      const a = after as OwnedDisplayIdentity;
+      return a.display === b.display && a.pid === b.pid && a.startTicks === b.startTicks;
+    },
+  };
+}
+
+async function probeCoordinateSpace(
   attempt: EvidenceAttempt,
-  options: McpEvidenceOptions<T>,
-): Promise<OwnedDisplayIdentity | undefined> {
-  if (attempt.run === undefined || options.ownedDisplay === undefined) return undefined;
+  verifier: CoordinateSpaceVerifier<unknown> | undefined,
+): Promise<unknown> {
+  if (attempt.run === undefined || verifier === undefined) return undefined;
   try {
-    return await options.ownedDisplay();
+    return await verifier.probe();
   } catch {
     return undefined;
   }
 }
 
 /**
- * Adds the focus learned during the operation, and marks the target as
- * xvfb-root only when both checks saw the same server.
+ * Adds the focus learned during the operation and stamps the verified
+ * coordinate space (plus any allowlisted mapping fields) only when the mapping
+ * was verified both before and after the input.
  */
-async function settleTarget<T>(
+async function settleTarget<T, S>(
   attempt: EvidenceAttempt,
-  options: McpEvidenceOptions<T>,
-  before: OwnedDisplayIdentity | undefined,
+  options: McpEvidenceOptions<T, S>,
+  verifier: CoordinateSpaceVerifier<unknown> | undefined,
+  before: unknown,
 ): Promise<void> {
-  const { focus } = attempt.record;
-  const after = before === undefined ? undefined : await ownedDisplay(attempt, options);
-  const verified = after !== undefined && after.display === before?.display && after.pid === before.pid && after.startTicks === before.startTicks;
-  if (!verified && focus === undefined) return;
-  const target = { ...options.target, ...(focus === undefined ? {} : { focus }) };
-  attempt.target = sanitizedTarget(verified ? { ...target, coordinateSpace: "xvfb-root" } : target, attempt.typedValue);
+  const { focus, verifiedMapping } = attempt.record;
+  let verifiedSpace: ActionCoordinateSpace | undefined = verifiedMapping?.coordinateSpace;
+  let mappingFields: Record<string, unknown> = verifiedMapping?.fields ?? {};
+  if (verifiedSpace === undefined && verifier !== undefined && before !== undefined) {
+    const after = await probeCoordinateSpace(attempt, verifier);
+    if (after !== undefined && verifier.matches(before, after)) {
+      verifiedSpace = verifier.space;
+      mappingFields = verifier.targetFields?.(after) ?? {};
+    }
+  }
+  if (verifiedSpace === undefined && focus === undefined) return;
+  const target = {
+    ...options.target,
+    ...(focus === undefined ? {} : { focus }),
+    ...(verifiedSpace === undefined ? {} : { ...mappingFields, coordinateSpace: verifiedSpace }),
+  };
+  attempt.target = sanitizedTarget(target, attempt.typedValue);
 }
 
 function baseAction(
@@ -301,9 +367,9 @@ function baseAction(
   return action;
 }
 
-async function successAction<T extends ToolReport>(
+async function successAction<T extends ToolReport, S>(
   attempt: EvidenceAttempt,
-  options: McpEvidenceOptions<T>,
+  options: McpEvidenceOptions<T, S>,
   result: T,
   run: RunHandle,
 ): Promise<EvidenceAction> {
@@ -358,9 +424,9 @@ function cappedTextArtifacts(
   );
 }
 
-async function handleCappedSuccess<T extends ToolReport>(
+async function handleCappedSuccess<T extends ToolReport, S>(
   attempt: EvidenceAttempt,
-  options: McpEvidenceOptions<T>,
+  options: McpEvidenceOptions<T, S>,
   result: T,
   action: EvidenceAction,
   run: RunHandle,
@@ -394,9 +460,9 @@ async function handleCappedSuccess<T extends ToolReport>(
   return next;
 }
 
-async function recordSuccess<T extends ToolReport>(
+async function recordSuccess<T extends ToolReport, S>(
   attempt: EvidenceAttempt,
-  options: McpEvidenceOptions<T>,
+  options: McpEvidenceOptions<T, S>,
   result: T,
 ): Promise<T> {
   const run = attempt.run;
@@ -461,13 +527,14 @@ async function recordFailure(
   });
 }
 
-export async function withMcpEvidence<T extends ToolReport>(
+export async function withMcpEvidence<T extends ToolReport, S = unknown>(
   ctx: ServerContext,
-  options: McpEvidenceOptions<T>,
+  options: McpEvidenceOptions<T, S>,
   operation: (evidence: EvidenceOperationContext) => Promise<T>,
 ): Promise<T> {
   const attempt = await startEvidenceAttempt(ctx, options);
-  const before = await ownedDisplay(attempt, options);
+  const verifier = resolveCoordinateVerifier(options);
+  const before = await probeCoordinateSpace(attempt, verifier);
   let result: T;
   try {
     result = await operation({
@@ -476,10 +543,10 @@ export async function withMcpEvidence<T extends ToolReport>(
       record: attempt.record,
     });
   } catch (error) {
-    await settleTarget(attempt, options, before);
+    await settleTarget(attempt, options, verifier, before);
     await recordFailure(attempt, error);
     throw error;
   }
-  await settleTarget(attempt, options, before);
+  await settleTarget(attempt, options, verifier, before);
   return await recordSuccess(attempt, options, result);
 }

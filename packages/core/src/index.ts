@@ -61,6 +61,7 @@ export {
 
 export {
   deepMerge,
+  isAndroidTapCapturesEnabled,
   isEvidenceEnabled,
   loadConfig,
   loadGlobalConfig,
@@ -221,14 +222,23 @@ export {
 } from "./redact.js";
 
 export {
+  completePngSize,
+  type PngSize,
+} from "./evidence-png.js";
+
+export {
   MAX_ERROR_TEXT_LENGTH,
   sanitizeActionTarget,
   sanitizeCaptureLinks,
+  sanitizeDisplayMapping,
   sanitizeErrorText,
   sanitizeNetworkFailure,
   sanitizeTypedValue,
   sanitizeUrlForEvidence,
+  type ActionCoordinateSpace,
+  type DisplayRotationDegrees,
   type SanitizedActionTarget,
+  type SanitizedDisplayMapping,
   type SanitizedHttpMethod,
   type SanitizedNetworkFailure,
   type SanitizedResourceType,

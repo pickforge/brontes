@@ -203,3 +203,83 @@ describe("run pointer glyphs", () => {
     expect(runPointerGlyphs([older], sizes([BEFORE, AFTER])).size).toBe(0);
   });
 });
+
+describe("android_tap glyphs (#230)", () => {
+  const DISPLAY_0 = { displayId: 0 as const, rotation: 0 as const, width: 1080, height: 2400 };
+  const SIZE_0 = { width: 1080, height: 2400 };
+  const tapAction = (overrides: Partial<EvidenceAction> = {}): EvidenceAction => ({
+    actionId: "tap-1",
+    source: "mcp",
+    tool: "android_tap",
+    startedAt: "2026-10-03T12:00:00.000Z",
+    status: "ok",
+    inputState: "completed",
+    target: { x: 120, y: 340, coordinateSpace: "android-logical", display: DISPLAY_0 },
+    artifacts: [BEFORE, AFTER],
+    captures: [
+      { path: BEFORE, phase: "before", width: 1080, height: 2400, display: DISPLAY_0 },
+      { path: AFTER, phase: "after", width: 1080, height: 2400, display: DISPLAY_0 },
+    ],
+    ...overrides,
+  });
+
+  it("draws a tap glyph in verified android-logical coordinates without density scaling", () => {
+    const tapAt = { x: 120.5, y: 340.5 };
+    expect(pointerGlyph(tapAction(), BEFORE, SIZE_0)).toEqual({
+      version: POINTER_GLYPH_VERSION,
+      kind: "tap",
+      width: 1080,
+      height: 2400,
+      phase: "before",
+      state: "completed",
+      parts: [ring(tapAt)],
+      label: "Touch: tap at 120, 340 · before · completed",
+    });
+    expect(pointerGlyph(tapAction(), AFTER, SIZE_0)).toEqual({
+      version: POINTER_GLYPH_VERSION,
+      kind: "tap",
+      width: 1080,
+      height: 2400,
+      phase: "after",
+      state: "completed",
+      parts: [ring(tapAt), dot(tapAt)],
+      label: "Touch: tap at 120, 340 · after · completed",
+    });
+    expect(pointerGlyph(tapAction({ inputState: "attempted" }), BEFORE, SIZE_0)?.parts).toEqual([
+      ring(tapAt, 7, true),
+    ]);
+  });
+
+  it.each<[string, Partial<EvidenceAction>, { width: number; height: number }]>([
+    ["missing coordinateSpace", { target: { x: 120, y: 340, display: DISPLAY_0 } }, SIZE_0],
+    ["xvfb-root on android_tap", { target: { x: 120, y: 340, coordinateSpace: "xvfb-root", display: DISPLAY_0 } }, SIZE_0],
+    ["missing target display", { target: { x: 120, y: 340, coordinateSpace: "android-logical" } }, SIZE_0],
+    [
+      "missing capture display",
+      { captures: [{ path: BEFORE, phase: "before", width: 1080, height: 2400 }] },
+      SIZE_0,
+    ],
+    [
+      "rotation mismatch with identical 0 vs 180 dimensions",
+      {
+        captures: [
+          { path: BEFORE, phase: "before", width: 1080, height: 2400, display: { ...DISPLAY_0, rotation: 180 } },
+        ],
+      },
+      SIZE_0,
+    ],
+    ["PNG dimensions mismatch display", {}, { width: 720, height: 1280 }],
+    [
+      "out-of-bounds tap coordinate",
+      { target: { x: 1080, y: 340, coordinateSpace: "android-logical", display: DISPLAY_0 } },
+      SIZE_0,
+    ],
+    [
+      "android-logical placed on desktop_click",
+      { tool: "desktop_click", target: { x: 120, y: 340, coordinateSpace: "android-logical", display: DISPLAY_0 } },
+      SIZE_0,
+    ],
+  ])("draws nothing for %s", (_label, change, size) => {
+    expect(pointerGlyph(tapAction(change), BEFORE, size)).toBeUndefined();
+  });
+});

@@ -1080,4 +1080,157 @@ process.exit(0);
       removeLabDirs(devDirs);
     }
   }, 30_000);
+
+  it("keeps android_tap schema/output unchanged and marks opt-in paired captures only when display mapping is verified (#230)", async () => {
+    const tools = await lab.client.listTools();
+    const tapTool = tools.tools.find((tool) => tool.name === "android_tap");
+    expect(Object.keys((tapTool?.inputSchema as { properties?: Record<string, unknown> })?.properties ?? {}).sort()).toEqual([
+      "serial",
+      "session",
+      "x",
+      "y",
+    ]);
+
+    const { encodePng, renderEvidenceHtml, globalConfigPath } = await import("@pickforge/lab-core");
+    const tapDirs = makeLabDirs();
+    const tapAdbLog = path.join(tapDirs.root, "tap-adb.log");
+    const tapSdk = writeFakeAdbSdk(tapDirs.root, tapAdbLog);
+    const tapSessionId = writeAndroidSessionRecord(tapDirs.home, tapDirs.projectDir);
+    const pngPortrait = path.join(tapDirs.root, "portrait.png");
+    const pngLandscape = path.join(tapDirs.root, "landscape.png");
+    fs.writeFileSync(pngPortrait, encodePng({ width: 100, height: 200, pixels: Buffer.alloc(100 * 200 * 4, 255) }));
+    fs.writeFileSync(pngLandscape, encodePng({ width: 200, height: 100, pixels: Buffer.alloc(200 * 100 * 4, 255) }));
+
+    const modeFile = path.join(tapDirs.root, "display-mode");
+    const countFile = path.join(tapDirs.root, "probe-count");
+    fs.writeFileSync(modeFile, "landscape-override");
+    fs.writeFileSync(countFile, "0");
+
+    writeScript(
+      path.join(tapSdk, "platform-tools", "adb"),
+      [
+        'PATH="/usr/bin:/bin:$PATH"',
+        `printf '%s\\n' "$*" >> "${tapAdbLog}"`,
+        `MODE="$(cat '${modeFile}')"`,
+        'case "$*" in',
+        '  *"dumpsys window displays"*)',
+        `    N="$(cat '${countFile}')"`,
+        `    N=$((N + 1)); printf '%s' "$N" > '${countFile}'`,
+        '    if [ "$MODE" = "landscape-override" ]; then',
+        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=200x100 type INTERNAL uniqueId \"local:0\"' '    mCurrentRotation=ROTATION_90'",
+        '    elif [ "$MODE" = "flip-180" ]; then',
+        '      if [ "$N" -le 2 ]; then ROT=ROTATION_0; else ROT=ROTATION_180; fi',
+        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=100x200 type INTERNAL uniqueId \"local:0\"' \"    mCurrentRotation=$ROT\"",
+        '    elif [ "$MODE" = "ambiguous" ]; then',
+        "      printf '%s\\n' '  Display: mDisplayId=0' '    cur=100x200 type INTERNAL uniqueId \"local:0\"' '    mCurrentRotation=ROTATION_0' '  Display: mDisplayId=1' '    cur=100x200 type EXTERNAL uniqueId \"ext:1\"' '    mCurrentRotation=ROTATION_0'",
+        '    else',
+        '      exit 1',
+        '    fi ;;',
+        '  *"wm size"*)',
+        '    if [ "$MODE" = "landscape-override" ]; then',
+        "      printf '%s\\n' 'Physical size: 1080x2400' 'Override size: 100x200'",
+        '    else',
+        "      echo 'Physical size: 100x200'",
+        '    fi ;;',
+        '  *"screencap -p"*)',
+        '    if [ "$MODE" = "capture-fail" ]; then exit 1; fi',
+        `    if [ "$MODE" = "landscape-override" ]; then cat '${pngLandscape}'; else cat '${pngPortrait}'; fi ;;`,
+        'esac',
+        "exit 0",
+      ].join("\n"),
+    );
+
+    const cfgPath = globalConfigPath({ PICKFORGE_HOME: tapDirs.home });
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    fs.writeFileSync(cfgPath, JSON.stringify({ evidence: { enabled: true, androidTapCaptures: true } }), "utf8");
+
+    const tapLab = await connectLab({
+      projectDir: tapDirs.projectDir,
+      env: { PICKFORGE_HOME: tapDirs.home, PATH: tapDirs.binDir, ANDROID_HOME: tapSdk },
+    });
+    try {
+      // 1. Verified landscape override tap: exact same MCP payload, both paired captures marked.
+      const okTap = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_tap",
+          arguments: { session: tapSessionId, x: 40, y: 50 },
+        }),
+      );
+      expect(okTap).toEqual({
+        ok: true,
+        errors: [],
+        serial: FAKE_SERIAL,
+        sessionId: tapSessionId,
+        x: 40,
+        y: 50,
+      });
+
+      // 2. Rotation changes 0 -> 180 mid-tap (same 100x200 dims): tap succeeds, stays unmarked.
+      fs.writeFileSync(modeFile, "flip-180");
+      fs.writeFileSync(countFile, "0");
+      const flipTap = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_tap",
+          arguments: { session: tapSessionId, x: 20, y: 30 },
+        }),
+      );
+      expect(flipTap.ok).toBe(true);
+
+      // 3. Ambiguous multi-display: tap succeeds, stays unmarked.
+      fs.writeFileSync(modeFile, "ambiguous");
+      const ambTap = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_tap",
+          arguments: { session: tapSessionId, x: 15, y: 25 },
+        }),
+      );
+      expect(ambTap.ok).toBe(true);
+
+      // 4. Screencap failure during paired capture: android_tap still succeeds cleanly.
+      fs.writeFileSync(modeFile, "capture-fail");
+      const failCapTap = parseToolJson(
+        await tapLab.client.callTool({
+          name: "android_tap",
+          arguments: { session: tapSessionId, x: 5, y: 6 },
+        }),
+      );
+      expect(failCapTap.ok).toBe(true);
+
+      const [manifest] = await listRuns(tapDirs.projectDir);
+      const runDir = path.join(tapDirs.projectDir, ".picklab", "runs", manifest!.runId);
+      const records = (await readActions(runDir)).filter((r): r is EvidenceAction => "tool" in r);
+      expect(records).toHaveLength(4);
+      expect(records[0]!.target).toEqual({
+        x: 40,
+        y: 50,
+        coordinateSpace: "android-logical",
+        display: { displayId: 0, rotation: 90, width: 200, height: 100 },
+      });
+      expect(records[0]!.captures).toHaveLength(2);
+      expect(records[0]!.captures?.[0]?.display).toEqual({
+        displayId: 0,
+        rotation: 90,
+        width: 200,
+        height: 100,
+      });
+      expect(records[1]!.target).toEqual({ x: 20, y: 30 });
+      expect(records[2]!.target).toEqual({ x: 15, y: 25 });
+      expect(records[3]!.target).toEqual({ x: 5, y: 6 });
+
+      const present = new Set(records.flatMap((r) => r.artifacts ?? []));
+      const sizes = new Map<string, { width: number; height: number }>(
+        records.flatMap((r) =>
+          (r.captures ?? []).map((c) => [c.path, { width: c.width, height: c.height }] as const),
+        ),
+      );
+      const html = renderEvidenceHtml(manifest!, records, present, undefined, sizes);
+      expect(html).toContain("Touch: tap at 40, 50 · before · completed");
+      expect(html).toContain("Touch: tap at 40, 50 · after · completed");
+      expect(html).not.toContain("Touch: tap at 20, 30");
+      expect(html).not.toContain("Touch: tap at 15, 25");
+    } finally {
+      await tapLab.close();
+      removeLabDirs(tapDirs);
+    }
+  }, 30_000);
 });

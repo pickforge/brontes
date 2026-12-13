@@ -304,5 +304,14 @@ export {
   type RotationDegrees,
 } from "./device-controls.js";
 
+export {
+  parseVerifiedAndroidDisplayMapping,
+  probeAndroidDisplayMapping,
+  sameAndroidDisplayMapping,
+  toSanitizedDisplayMapping,
+  type AndroidDisplayMapping,
+  type ProbeAndroidDisplayMappingOptions,
+} from "./display-mapping.js";
+
 export { clearSdkLookupCache } from "./sdk.js";
 export { findOnPath } from "./util.js";

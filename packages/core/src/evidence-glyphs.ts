@@ -14,7 +14,7 @@ export const POINTER_GLYPH_VERSION = 1;
 
 export { GLYPH_COLOR, GLYPH_DASH, GLYPH_HALO_COLOR, GLYPH_HALO_WIDTH, GLYPH_STROKE_WIDTH } from "./evidence-glyph-style.js";
 
-export type PointerGlyphKind = "click" | "double-click" | "drag" | "scroll" | "type-focus";
+export type PointerGlyphKind = "click" | "double-click" | "tap" | "drag" | "scroll" | "type-focus";
 
 /**
  * A point in capture pixels. Pixel (i, j) covers [i, i + 1) x [j, j + 1), so
@@ -101,6 +101,7 @@ const KINDS: ReadonlyMap<unknown, PointerGlyphKind> = new Map([
   ["desktop_drag", "drag"],
   ["desktop_scroll", "scroll"],
   ["desktop_type", "type-focus"],
+  ["android_tap", "tap"],
 ]);
 
 interface GlyphInput {
@@ -120,6 +121,34 @@ type Drawing = Pick<PointerGlyph, "parts" | "label">;
  * `artifact`; without it, or when the capture link disagrees with it, nothing
  * is drawn. Journal fields are re-validated because the journal is on-disk data.
  */
+function hasVerifiedAndroidDisplay(
+  target: SanitizedActionTarget,
+  link: EvidenceCaptureLink,
+): boolean {
+  if (target.coordinateSpace !== "android-logical") return false;
+  const tapDisplay = target.display;
+  const capDisplay = link.display;
+  if (tapDisplay === undefined || capDisplay === undefined) return false;
+  if (tapDisplay.displayId !== 0 || capDisplay.displayId !== 0) return false;
+  if (tapDisplay.rotation !== capDisplay.rotation) return false;
+  return (
+    tapDisplay.width === capDisplay.width &&
+    tapDisplay.height === capDisplay.height &&
+    capDisplay.width === link.width &&
+    capDisplay.height === link.height
+  );
+}
+
+function hasVerifiedCoordinateSpace(
+  kind: PointerGlyphKind,
+  target: SanitizedActionTarget,
+  link: EvidenceCaptureLink,
+): boolean {
+  return kind === "tap"
+    ? hasVerifiedAndroidDisplay(target, link)
+    : target.coordinateSpace === "xvfb-root";
+}
+
 export function pointerGlyph(
   record: EvidenceAction,
   artifact: string,
@@ -131,7 +160,7 @@ export function pointerGlyph(
   const link = sizedLink(record, artifact, size);
   if (link === undefined) return undefined;
   const target = sanitizeActionTarget(record.target);
-  if (target.coordinateSpace !== "xvfb-root") return undefined;
+  if (!hasVerifiedCoordinateSpace(kind, target, link)) return undefined;
   const { width, height, phase } = link;
   const drawing = draw({ kind, target, width, height, phase, dashed: state === "attempted" });
   if (drawing === undefined) return undefined;
@@ -156,8 +185,10 @@ function draw(input: GlyphInput): Drawing | undefined {
   if (input.kind === "drag") return drag(input, at);
   if (input.kind === "scroll") return scroll(input, at);
   const rings = input.kind === "double-click" ? [RING_RADIUS, OUTER_RING_RADIUS] : [RING_RADIUS];
-  const verb = input.kind === "double-click" ? "double click" : "click";
-  return { parts: [...rings.map((radius) => ring(at, radius, input.dashed)), ...landed(input, at)], label: `Pointer: ${verb} at ${x}, ${y}` };
+  const label = input.kind === "tap"
+    ? `Touch: tap at ${x}, ${y}`
+    : `Pointer: ${input.kind === "double-click" ? "double click" : "click"} at ${x}, ${y}`;
+  return { parts: [...rings.map((radius) => ring(at, radius, input.dashed)), ...landed(input, at)], label };
 }
 
 /** Intent marks the press point and the path; the result marks both ends. */
