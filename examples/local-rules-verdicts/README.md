@@ -69,10 +69,14 @@ To verify a fix and rerun:
 
 ## Replay saved fixtures (no emulator required)
 
-Build the workspace once (`bun run build`), then pipe the presets into
-`pickforge evidence record`:
+Build the workspace once (`bun run build`), initialize a base project receipt
+for the example directory (no Android SDK or emulator needed), then pipe the
+presets into `pickforge evidence record`:
 
 ```sh
+# 0. Initialize the example project once (choose your installed harness, e.g. codex or claude)
+pickforge init --pack base --harness codex --project-dir examples/local-rules-verdicts
+
 # 1. Detect all three seeded failures (plus one uncheckable rule marked unverified)
 node examples/local-rules-verdicts/verify-rules.mjs --preset seeded-failure \
   | pickforge evidence record --project-dir examples/local-rules-verdicts --input -

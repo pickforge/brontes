@@ -7,6 +7,7 @@
  * Uses only synthetic patient canaries (`PAT-SYNTH-0042`, `SYNTH-MRN-9001`).
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs as parseCliArgs } from "node:util";
@@ -20,6 +21,7 @@ const EXAMPLE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_RULES_PATH = path.join(EXAMPLE_DIR, "rules.md");
 const SYNTHETIC_CANARIES = ["PAT-SYNTH-0042", "SYNTH-MRN-9001"];
 const MAX_RULE_SUMMARY_CHARS = 2000;
+const MAX_TEXT_ARTIFACT_BYTES = 4 * 1024 * 1024;
 const IMPLEMENTED_RULES_VERSION = "1.0";
 const REQUIRED_RULE_IDS = [
   "R-A11Y-LABEL",
@@ -149,8 +151,15 @@ export function parseMarkdownRules(rulesPath, projectDir = EXAMPLE_DIR) {
     const sameClause = section.title === fixed.title && section.body === fixed.body;
     matchesImplemented.set(id, sameVersion && sameClause);
   }
+  const requiredSet = new Set(REQUIRED_RULE_IDS);
+  const extraRules = [];
+  for (const [id, section] of sections) {
+    if (!requiredSet.has(id)) {
+      extraRules.push({ id, title: section.title });
+    }
+  }
   const source = resolveRuleSource(absolute, projectDir);
-  return { source, version, rules, matchesImplemented };
+  return { source, version, rules, matchesImplemented, extraRules };
 }
 
 function parseOptionalNumber(raw, flag) {
@@ -625,7 +634,7 @@ function buildLogcatRule(meta, decodedLog) {
   if (!meta.matchesImplemented.get(id)) {
     return unverifiedRuleMismatch(id, meta, "log-search", scope, "Intake logcat");
   }
-  if (!decodedLog.validUtf8) {
+  if (!decodedLog.ok) {
     return {
       id,
       title: meta.rules.get(id),
@@ -636,7 +645,7 @@ function buildLogcatRule(meta, decodedLog) {
       scope,
       phase: "before",
       evidence: ["Intake logcat"],
-      summary: "Captured logcat file is not valid UTF-8; synthetic canary check could not be verified.",
+      summary: decodedLog.summary,
     };
   }
   const logs = decodedLog.text;
@@ -700,69 +709,122 @@ function buildContrastRule(meta) {
   };
 }
 
-function resolveOutcome(ruleResults) {
+function buildUnsupportedRule(extra, meta) {
+  return {
+    id: extra.id,
+    title: extra.title,
+    source: meta.source,
+    version: meta.version,
+    method: "uncheckable",
+    status: "unverified",
+    scope: "Local rules file",
+    evidence: [],
+    summary: `Rule ${extra.id} is not implemented by verify-rules.mjs and was not verified.`,
+  };
+}
+
+function resolveOutcome(ruleResults, hasUnsupportedRules) {
   if (ruleResults.some((r) => r.status === "failed")) return "failed";
+  if (hasUnsupportedRules) return "inconclusive";
   if (ruleResults.some((r) => r.method !== "uncheckable" && r.status === "unverified")) {
     return "inconclusive";
   }
   return "passed";
 }
 
-function fileTimestamp(filePath, explicit) {
-  if (explicit !== undefined) return explicit;
-  return fs.statSync(filePath).mtime.toISOString();
+function readBoundedBytes(fd, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  for (;;) {
+    const toRead = Math.min(buf.length, maxBytes + 1 - total);
+    const bytesRead = fs.readSync(fd, buf, 0, toRead, total);
+    if (bytesRead === 0) break;
+    chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    total += bytesRead;
+    if (total > maxBytes) return { oversized: true, buffer: undefined };
+  }
+  return { oversized: false, buffer: Buffer.concat(chunks, total) };
 }
 
-function readStrictUtf8File(filePath) {
-  const raw = fs.readFileSync(filePath);
+function writePrivateSnapshot(buffer, fileName) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pickforge-rules-snap-"));
+  fs.chmodSync(dir, 0o700);
+  const snapPath = path.join(dir, fileName);
+  fs.writeFileSync(snapPath, buffer, { mode: 0o400, flag: "wx" });
+  return snapPath;
+}
+
+function readCheckedCaptureFile(filePath, label, snapName, explicitTimestamp) {
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY);
+  let capturedAt;
+  let readResult;
   try {
+    const stat = fs.fstatSync(fd);
+    capturedAt = explicitTimestamp ?? stat.mtime.toISOString();
+    readResult = readBoundedBytes(fd, MAX_TEXT_ARTIFACT_BYTES);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (readResult.oversized) {
     return {
-      text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw),
-      validUtf8: true,
+      ok: false,
+      capturedAt,
+      unavailableReason: `Captured ${label} file exceeds the 4 MiB evidence limit`,
+      summary: `Captured ${label} file exceeds the 4 MiB evidence limit; dependent rule(s) could not be verified.`,
     };
+  }
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      readResult.buffer,
+    );
+    const snapshotPath = writePrivateSnapshot(readResult.buffer, snapName);
+    return { ok: true, text, snapshotPath, capturedAt };
   } catch {
-    return { text: undefined, validUtf8: false };
+    return {
+      ok: false,
+      capturedAt,
+      unavailableReason: `Captured ${label} file contains invalid UTF-8 bytes`,
+      summary: `Captured ${label} file is not valid UTF-8; dependent rule(s) could not be verified.`,
+    };
   }
 }
 
 function buildTextArtifact(decoded, spec) {
-  if (decoded.validUtf8) {
+  if (decoded.ok) {
     return {
       kind: spec.kind,
       origin: spec.origin,
       label: spec.label,
-      source: spec.source,
-      capturedAt: spec.capturedAt,
+      source: decoded.snapshotPath,
+      capturedAt: decoded.capturedAt,
     };
   }
   return {
     kind: spec.kind,
     origin: spec.origin,
     label: spec.label,
-    unavailable: spec.invalidReason,
-    capturedAt: spec.capturedAt,
+    unavailable: decoded.unavailableReason,
+    capturedAt: decoded.capturedAt,
   };
 }
 
 function resolveAfterSummary(outcome) {
   if (outcome === "passed") return "All checkable rules passed on rerun; uncheckable rules remain unverified.";
   if (outcome === "failed") return "Detected rule failure(s) tied to runtime artifacts.";
-  return "One or more checkable rules could not be verified from the supplied artifacts.";
+  return "One or more rules could not be verified from the supplied artifacts or evaluator.";
 }
 
 export function evaluateLocalRules(options) {
   const { scenario, uiTree, logcat, observed = {}, appBuild, capturedAt, projectDir } = options;
   const meta = parseMarkdownRules(options.rulesPath ?? DEFAULT_RULES_PATH, projectDir);
-  const decodedTree = readStrictUtf8File(uiTree);
-  const decodedLog = readStrictUtf8File(logcat);
+  const decodedTree = readCheckedCaptureFile(uiTree, "UI tree", "ui-tree.xml", capturedAt);
+  const decodedLog = readCheckedCaptureFile(logcat, "logcat", "logcat.txt", capturedAt);
   const density = observed.density;
   const hasDensity = typeof density === "number" && Number.isFinite(density) && density > 0;
-  const inspected = decodedTree.validUtf8
+  const inspected = decodedTree.ok
     ? inspectAndFilterIntakeTree(decodedTree.text)
-    : {
-        intakeXml: undefined,
-        error: "Captured UI tree file is not valid UTF-8; tree rules could not be verified.",
-      };
+    : { intakeXml: undefined, error: decodedTree.summary };
   const report = analyzeUiTreeAccessibility(
     inspected.intakeXml ?? "",
     hasDensity ? { density } : {},
@@ -781,25 +843,18 @@ export function evaluateLocalRules(options) {
     buildTreeRule("R-A11Y-TARGET-48DP", meta, byCheck.get(ANDROID_A11Y_HEURISTIC_CHECKS.smallTouchTarget), smallTargets, treeCaptureError),
     buildLogcatRule(meta, decodedLog),
     buildContrastRule(meta),
+    ...meta.extraRules.map((extra) => buildUnsupportedRule(extra, meta)),
   ];
-  const outcome = resolveOutcome(ruleResults);
-  const treeTs = fileTimestamp(uiTree, capturedAt);
-  const logTs = fileTimestamp(logcat, capturedAt);
+  const outcome = resolveOutcome(ruleResults, meta.extraRules.length > 0);
   const treeArtifact = buildTextArtifact(decodedTree, {
     kind: "tree",
     origin: "android-ui-tree",
     label: "Intake UI tree",
-    source: uiTree,
-    capturedAt: treeTs,
-    invalidReason: "Captured UI tree file contains invalid UTF-8 bytes",
   });
   const logArtifact = buildTextArtifact(decodedLog, {
     kind: "log",
     origin: "android-logcat",
     label: "Intake logcat",
-    source: logcat,
-    capturedAt: logTs,
-    invalidReason: "Captured logcat file contains invalid UTF-8 bytes",
   });
   const checks =
     treeCaptureError === undefined
