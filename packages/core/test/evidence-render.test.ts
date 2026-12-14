@@ -84,8 +84,8 @@ describe("renderRunReport", () => {
     ]);
     const report = lines.join("\n");
 
-    expect(report.indexOf("Step 1 — mcp / desktop_click")).toBeLessThan(
-      report.indexOf("Step 2 — mcp / desktop_type"),
+    expect(report.indexOf("Step 1: mcp / desktop_click")).toBeLessThan(
+      report.indexOf("Step 2: mcp / desktop_type"),
     );
     expect(report).toContain('Target: {"a":"token=[REDACTED]","z":1}');
     expect(report).not.toContain(TOKEN);

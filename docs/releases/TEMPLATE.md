@@ -1,15 +1,15 @@
 # Pickforge <version>
 
-<One paragraph on what this release is for.>
+<One paragraph summarizing this release.>
 
 ## Changes
 
-- <User-visible change, in the language of someone using Pickforge.>
+- <User-visible change, stated concisely in plain language.>
 
 ## Validation
 
-- <What was actually run, and where its evidence lives. Nothing aspirational.>
+- <What was run and where its evidence lives. Nothing aspirational.>
 
 ## Known limits
 
-- <What this release does not do, and what is not proven yet.>
+- <What this release does not support or has not verified yet.>

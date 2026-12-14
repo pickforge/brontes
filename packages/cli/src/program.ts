@@ -68,9 +68,9 @@ function registerProvisioningCommands(program: Command): void {
   program
     .command("doctor")
     .description(
-      "Check dependencies and dedicated lab resources. In text and JSON modes, " +
-        "exit 1 if any required check is missing or --fix fails; otherwise exit 0. " +
-        "Warnings alone do not fail. Checks describe the state before repairs.",
+      "Check dependencies and dedicated lab resources. Exits 1 in text or JSON mode " +
+        "if any required check is missing or --fix fails, otherwise 0. " +
+        "Warnings do not fail. Checks report state before repairs.",
     )
     .option("--json", "machine-readable output")
     .option("--fix", "apply repairs (privileged ones need --yes or a prompt)")

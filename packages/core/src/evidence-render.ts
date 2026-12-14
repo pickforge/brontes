@@ -202,7 +202,7 @@ export function renderRunReport(
   }
   for (const artifact of manifest.artifacts) {
     lines.push(
-      `- [${safeText(artifact.type)}] ${safeText(artifact.name)} — ` +
+      `- [${safeText(artifact.type)}] ${safeText(artifact.name)}: ` +
         `${safeText(artifact.path)} (${safeText(artifact.createdAt)})`,
     );
   }
@@ -221,7 +221,7 @@ export function renderRunReport(
     const step = index + 1;
     if (isTruncationRecord(record)) {
       lines.push(
-        `### Step ${step} — Evidence truncated`,
+        `### Step ${step}: Evidence truncated`,
         "",
         `- Recorded: ${safeText(record.recordedAt)}`,
         `- Bytes: ${record.bytes} / ${record.maxBytes}`,
@@ -230,7 +230,7 @@ export function renderRunReport(
       return;
     }
     lines.push(
-      `### Step ${step} — ${actionTitle(record)}`,
+      `### Step ${step}: ${actionTitle(record)}`,
       "",
       `- Started: ${safeText(record.startedAt)}`,
       `- Status: ${safeText(record.status)}`,
@@ -996,7 +996,7 @@ function renderStep(
   const textSummaries = (record.textArtifacts ?? []).map((item) =>
     item.status === "captured"
       ? `${item.origin} (${item.kind}, ${item.format ?? "text"}): ${item.path ?? ""}`
-      : `${item.origin} (${item.kind}): unavailable — ${item.reason ?? "unavailable"}`,
+      : `${item.origin} (${item.kind}): unavailable (${item.reason ?? "unavailable"})`,
   );
   if (textSummaries.length > 0) {
     metadata.push(renderMetadata("Text artifacts", textSummaries.join("; ")));

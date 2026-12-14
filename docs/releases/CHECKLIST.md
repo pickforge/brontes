@@ -1,20 +1,18 @@
 # Pickforge release checklist
 
-Owner-only steps for any Pickforge release. Nothing here is pinned to one
-version: set `VERSION` once and run the commands as written. Stop on the first
-failure. Do not reuse or move a release tag. Do not publish the GitHub draft
-until every gate below is green.
+Owner-only release procedure. Set `VERSION` once and run the steps in order. Stop on the
+first failure, never move or reuse a tag, and keep the GitHub release as a draft until
+every gate passes.
 
 ```sh
 export VERSION=0.4.0      # the version being released
 export TAG="v${VERSION}"
-export REPO=pickforge/pickforge
-cd ~/Projects/Pickforge/picklab
+export REPO=pickforge/brontes
+cd ~/Projects/Pickforge/pickforge
 ```
 
-Prereleases (`X.Y.Z-*`) publish to the npm `next` dist-tag and create a GitHub
-*prerelease* draft. Stable versions publish to `latest` and create a normal
-draft. Everything else in this checklist is identical.
+Prereleases (`X.Y.Z-*`) publish to npm `next` and create a GitHub prerelease draft. Stable
+versions publish to `latest` and create a standard draft. Every other step is identical.
 
 ## 1. Prepare a clean release checkout
 
@@ -26,11 +24,11 @@ test -z "$(git status --porcelain)"
 test "$(node scripts/check-release-versions.mjs "$TAG")" = "$VERSION"
 ```
 
-`scripts/check-release-versions.mjs` is the single source of truth for version
-consistency: it checks every workspace package, the root manifest, the Cargo
-workspace, and the tag. The release workflow runs the same script.
+`scripts/check-release-versions.mjs` is the single check for version consistency across all
+workspace packages, root manifest, Cargo workspace, and tag; the release workflow runs the
+same script.
 
-Confirm the tag does not exist locally or remotely:
+Verify the tag does not exist locally or on `origin`:
 
 ```sh
 ! git rev-parse "$TAG" >/dev/null 2>&1
@@ -54,42 +52,37 @@ test "$(./target/release/pickforge --version)" = "pickforge $VERSION"
 
 ## 3. Run the opt-in live Flutter test
 
-Use a real Flutter SDK and a disposable Flutter project. This test is never
-silently replaced by a mock. It creates the project with
-`flutter create --offline`, so the pub cache must already hold the app
-template's packages such as `flutter_lints` and `cupertino_icons`. On a fresh
-machine or after a Flutter upgrade, run one online `flutter create` in a
-scratch directory first, or the test fails at fixture creation.
+Requires a real Flutter SDK and disposable project (never replaced by a mock). Because the
+test runs `flutter create --offline`, the pub cache must already hold template packages
+such as `flutter_lints` and `cupertino_icons`. On a fresh machine or after upgrading
+Flutter, run one online `flutter create` in a scratch directory first.
 
 ```sh
 PICKFORGE_LIVE_FLUTTER=1 cargo test -p pickforge-brontes --test live_flutter
 ```
 
-Stop if the live target is absent, skipped, or fails.
+Stop if the live target is missing, skipped, or fails.
 
 ## 4. Run the device pass
 
-Use the workspace `device-pass` skill on the same real Flutter flow documented
-in the README:
+Run the workspace `device-pass` skill on the real Flutter flow from the README:
 
 1. Run `pickforge doctor`, then `pickforge init`.
 2. Start the app with `pickforge-lab desktop exec` inside a desktop session.
-3. Inspect, click, edit only the intended Dart source, hot reload, and repeat
-   the same runtime scenario.
+3. Inspect, click, edit only the intended Dart source, hot reload, and repeat the
+   scenario.
 4. Capture before and after screenshots and run `pickforge evidence record`.
-5. Ask the skill for its independent vision verdict.
+5. Get an independent vision verdict from the skill.
 
-Record the device, OS, Flutter version, evidence report path, and screenshot
-paths in the release log. Continue only with an explicit `PASS` vision verdict.
-`INCONCLUSIVE`, a missing screenshot, a skipped visual review, or a dirty
-project tree is a release failure.
+Record device, OS, Flutter version, evidence report path, and screenshot paths in the
+release log. Proceed only on an explicit `PASS` verdict; `INCONCLUSIVE`, a missing
+screenshot, a skipped review, or a dirty project tree fails the release.
 
 ## 5. Optional: run the candidate smoke locally
 
-The release workflow runs this automatically (steps 7 and 8). Run it locally
-only when you are debugging the gate itself. It installs *only* candidate
-artifacts into an isolated home, and touches neither your real home nor the
-generated project tree.
+The release workflow runs this automatically (steps 7 and 8); run locally only when
+debugging the gate itself. It installs candidate artifacts into an isolated home without
+touching your real home or the generated project tree.
 
 ```sh
 bun run build
@@ -131,18 +124,15 @@ docker run --rm --platform linux/amd64 \
 cat /tmp/smoke-evidence/summary.md
 ```
 
-The image digest is the one `.github/workflows/candidate-artifacts.yml` pins:
-change it in both places in one commit and re-run this smoke. The image already
-ships `curl`, `tar`, `xz` and CA certificates, so nothing is installed into it.
+Keep the image digest in sync with `.github/workflows/candidate-artifacts.yml` in a single
+commit and rerun this smoke after any change. The image already includes `curl`, `tar`,
+`xz`, and CA certificates.
 
-CI does not run those three Node.js lines. Its runner is the same Ubuntu 24.04
-as the image, so it mounts the runner's Node at `/opt/node` read-only and
-fetches nothing at all. This checklist downloads a pinned, checksummed Node
-instead, because your machine is probably neither Ubuntu 24.04 nor x86_64. To
-refresh that pin, take the version and its `linux-x64.tar.xz` line from
-`https://nodejs.org/dist/v<version>/SHASUMS256.txt`.
+CI skips the Node download by bind-mounting the Ubuntu 24.04 runner's Node read-only at
+`/opt/node`. Update the pinned Node version and checksum from
+`https://nodejs.org/dist/v<version>/SHASUMS256.txt` when refreshing.
 
-On an Apple silicon Mac, run the same script against a downloaded asset:
+On Apple silicon macOS, run the smoke against the downloaded asset:
 
 ```sh
 PICKFORGE_SMOKE_VERSION="$VERSION" \
@@ -154,10 +144,9 @@ PICKFORGE_SMOKE_EXPECT_ARCH=arm64 \
 
 ## 6. Write the release notes
 
-`docs/releases/UNRELEASED.md` is the release description. It must read as
-public notes: no drafting instructions, no "to be updated" placeholders, and no
-claim about validation that has not actually happened. The publish job passes
-this file to `gh release create --notes-file`.
+`docs/releases/UNRELEASED.md` becomes the GitHub release body via
+`gh release create --notes-file`. Remove all drafting notes, placeholders, and unrun
+validation claims:
 
 ```sh
 $EDITOR docs/releases/UNRELEASED.md
@@ -168,14 +157,12 @@ git push origin main
 
 ## 7. Optional: dry-run the release workflow
 
-A manual dispatch with an empty (or non-matching) `confirm` input builds the
-candidate artifacts, runs both smokes and every gate, and publishes nothing.
-The publish job is the only job with `contents: write` and `id-token: write`,
-and it does not run unless `confirm` is exactly `$TAG` on `main`.
+A manual dispatch with an empty or non-matching `confirm` input builds artifacts, runs all
+smokes and gates, and publishes nothing. Only the publish job holds `contents: write` and
+`id-token: write`, and it runs only when `confirm` exactly matches `$TAG` on `main`.
 
-Record the head commit first, then select the run by that commit and by this
-event. `--limit 1` alone can return an unrelated `release.yml` run — including
-the tag run of step 8 — and `gh run watch` would then report on the wrong one.
+Filter the workflow run by commit SHA and event rather than `--limit 1`, which could match
+an unrelated `release.yml` run such as the tag run in step 8:
 
 ```sh
 HEAD_SHA="$(git rev-parse HEAD)"
@@ -189,8 +176,7 @@ test -n "$RUN_ID"
 gh run watch "$RUN_ID" --repo "$REPO" --exit-status
 ```
 
-Download the evidence the smokes uploaded. Two `-n` names extract into one
-directory per artifact, so read each summary at its own path:
+Download and inspect both smoke summaries:
 
 ```sh
 rm -rf /tmp/candidate-evidence
@@ -202,9 +188,8 @@ cat /tmp/candidate-evidence/candidate-smoke-macos/summary.md
 
 ## 8. Create the tag and wait for the release workflow
 
-The owner creates and pushes the tag. This is the point at which the workflow
-may publish through npm OIDC — and only after the clean Linux container smoke,
-the Apple silicon smoke, and the lab and Rust gates have all passed.
+Only the owner creates and pushes the tag. The workflow publishes through npm OIDC only
+after the Linux container smoke, Apple silicon smoke, and lab and Rust gates all pass:
 
 ```sh
 test -z "$(git status --porcelain)"
@@ -214,10 +199,8 @@ git tag -a "$TAG" -m "Pickforge $VERSION"
 git push origin "$TAG"
 ```
 
-Select the run by the tag *and* its commit. A dry run from step 7 is a run of
-the same workflow, and it is often newer than the tag run for the first few
-seconds: `--limit 1` would watch that dry run, exit green immediately, and send
-step 9 to inspect a draft the tag run has not created yet.
+Match the workflow run by both tag and commit SHA so a recent step 7 dry run is never
+mistaken for the tag run:
 
 ```sh
 TAG_SHA="$(git rev-parse "$TAG^{commit}")"
@@ -236,7 +219,7 @@ gh run view "$RUN_ID" --repo "$REPO" --json event,headBranch,headSha --jq \
 gh run watch "$RUN_ID" --repo "$REPO" --exit-status
 ```
 
-Confirm the printed line is `push`, `$TAG`, and `$TAG_SHA` before continuing.
+Confirm the printed line matches `push`, `$TAG`, and `$TAG_SHA` before continuing.
 
 ## 9. Inspect the draft and its assets
 
@@ -266,7 +249,7 @@ for name in pickforge-linux-x86_64 pickforge-viewer-linux-x86_64 pickforge-macos
 done
 ```
 
-The asset list must be exactly:
+Expected assets:
 
 - `pickforge-linux-x86_64`
 - `pickforge-linux-x86_64.sha256`
@@ -277,9 +260,7 @@ The asset list must be exactly:
 - `update.json`
 - `update.json.minisig`
 
-The workflow already executed both binaries on their own platforms. Confirm the
-published assets are the smoked ones by comparing the checksums above with the
-evidence from the *same* `$RUN_ID`:
+Verify the draft checksums match the smoked artifacts from the same `$RUN_ID`:
 
 ```sh
 rm -rf /tmp/tag-evidence
@@ -290,12 +271,12 @@ grep -h 'sha256' /tmp/tag-evidence/candidate-smoke-linux/facts.txt \
 (cd "$ASSET_DIR" && sha256sum pickforge-linux-x86_64 pickforge-macos-arm64)
 ```
 
-Each `asset sha256` line must match the corresponding published asset, and the
-Linux `npm tarball sha256` must match the checksum the publish job verified.
+Every `asset sha256` line must match its draft asset, and the Linux `npm tarball sha256`
+must match the checksum verified by the publish job.
 
 ## 10. Publish and verify the public paths
 
-Only after every earlier step is green:
+Run only after every earlier step succeeds:
 
 ```sh
 gh release edit "$TAG" --repo "$REPO" --draft=false
@@ -310,19 +291,20 @@ npm view @pickforge/brontes dist-tags --json
 curl -fsSL https://pickforge.dev/install.sh | head -n 5
 ```
 
-Require all of these final facts:
+Confirm all final checks:
 
-- The GitHub release is public, and marked prerelease exactly when `$VERSION`
-  is a prerelease.
-- `npm view @pickforge/brontes@$VERSION version` matches `$VERSION`, and `latest` moved
+- The GitHub release is public and marked prerelease if and only if `$VERSION` is a
+  prerelease.
+- `npm view @pickforge/brontes@$VERSION version` equals `$VERSION`, and `latest` moved
   only for a stable release.
-- Both Rust targets and both checksum files are public.
-- `brontes-bundle-linux-x86_64.tar.gz` and its checksum file are public, and
-  the signed `update.json` lists the bundle.
+- Both Rust targets and checksum files are public.
+- `brontes-bundle-linux-x86_64.tar.gz` and its checksum file are public, and signed
+  `update.json` lists the bundle.
 - `https://pickforge.dev/install.sh` serves the canonical installer.
 
-When the publish run's Sentry step uploaded sourcemaps, send one opted-in fatal
-report from the published package and open it in the Sentry `picklab` project:
+If Sentry sourcemaps were uploaded, send one opted-in fatal event from the published
+package and verify stack frames in the Sentry `picklab` project resolve to `src/`
+TypeScript files under `@pickforge/brontes@$VERSION` (not `dist/` chunks):
 
 ```sh
 PICKFORGE_TELEMETRY=1 npx --yes -p "@pickforge/brontes@$VERSION" \
@@ -330,13 +312,11 @@ PICKFORGE_TELEMETRY=1 npx --yes -p "@pickforge/brontes@$VERSION" \
   --lease pf-symbolication-check --interval invalid
 ```
 
-It exits 1 with `error: Invalid --interval "invalid"`. That event's frames must
-resolve to `src/` TypeScript files under release `@pickforge/brontes@$VERSION`, not to
-`dist/` chunks.
+It exits `1` with `error: Invalid --interval "invalid"`.
 
 ## 11. Reset the notes for the next release
 
-The published GitHub release text is now the source of truth for `$VERSION`.
+The published GitHub release text is now authoritative for `$VERSION`:
 
 ```sh
 cp docs/releases/TEMPLATE.md docs/releases/UNRELEASED.md
@@ -344,19 +324,16 @@ git commit -am "docs(release): reset unreleased notes after $VERSION"
 git push origin main
 ```
 
-If anything fails after the npm publish or the tag push, leave the GitHub
-release as a draft and fix forward with a new version and tag. Never move or
-overwrite a published tag. The publish job enforces this: once the release for
-`$TAG` is no longer a draft, a re-run fails instead of replacing public assets.
+If anything fails after the npm publish or tag push, keep the GitHub release as a draft
+and fix forward with a new version and tag. Never move or overwrite a published tag; once
+a release is public, rerunning the publish job fails rather than replacing assets.
 
-## One-time setup (done; kept for recovery)
+## One-time setup (completed; kept for recovery)
 
-Not part of a normal release:
-
-- The first `pickforge` publish was done by hand from a verified tree, because
-  a trusted publisher cannot create a new npm package.
-- npm trusted publishing is configured on the `pickforge` package with
-  organization `pickforge`, repository `pickforge`, workflow `release.yml`, and
-  no environment. Re-check these values if a publish fails OIDC.
-- The macOS signing and notarization policy lives in
-  [SIGNING.md](SIGNING.md) and is enforced by the macOS candidate smoke.
+- Initial `pickforge` publish ran manually from a verified tree because npm trusted
+  publishing cannot create a new package.
+- npm trusted publishing is configured on `pickforge` for org `pickforge`, repo
+  `pickforge`, workflow `release.yml`, and no environment. Check these settings if OIDC
+  publishing fails.
+- macOS signing and notarization policy lives in [SIGNING.md](SIGNING.md) and is enforced
+  by the macOS candidate smoke.
