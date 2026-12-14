@@ -433,6 +433,7 @@ fn init_context(request: &InitRequest, env: &Environment) -> Result<InitContext,
 
 fn missing_tool_diagnostic(pack_name: &str, tool: &str) -> String {
     match tool {
+        "next-devtools-mcp" => tools::NEXTJS_SETUP.into(),
         "dart" => format!(
             "{pack_name} requires {tool} on PATH; install the Dart/Flutter SDK or fix PATH, then run `pickforge doctor`"
         ),
@@ -465,7 +466,13 @@ fn require_pack_tools(
             tool,
         )));
     }
-    if request.pack.name == "pickforge-nextjs" {
+    if request.pack.name == "pickforge-nextjs"
+        && request
+            .pack
+            .required_tools
+            .iter()
+            .any(|tool| tool == "node")
+    {
         if let Some(node_path) = tools::find_on_path(env, "node") {
             match tools::check_node_version(&node_path, tools::NEXTJS_MIN_NODE_VERSION) {
                 tools::NodeVersionCheck::Supported(_) => {}

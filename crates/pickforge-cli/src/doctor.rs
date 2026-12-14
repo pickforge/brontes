@@ -18,7 +18,7 @@ use crate::state::{project_state_dir, state_root, StateError, HOME_ENV_VAR};
 /// Required build tools per framework, in report order.
 const FLUTTER_TOOLS: [&str; 2] = ["flutter", "dart"];
 const ANDROID_TOOLS: [&str; 2] = ["android", "adb"];
-const NEXTJS_TOOLS: [&str; 2] = ["node", "npx"];
+const NEXTJS_TOOLS: [&str; 2] = ["node", "next-devtools-mcp"];
 /// Supported agent harnesses, in report order. At least one must exist.
 const HARNESSES: [&str; 3] = ["claude", "codex", "pi"];
 
@@ -52,8 +52,19 @@ pub fn diagnose_with_pack(
     checks.push(fw_check);
 
     let is_nextjs = framework_name.as_deref() == Some("nextjs");
-    for tool in required_tools {
-        checks.push(required_tool_check(env, tool, is_nextjs));
+    if let Some(launcher) = is_nextjs.then(crate::tools::bundled_nextjs).flatten() {
+        checks.push(
+            Check::new(
+                "tool.next-devtools-mcp",
+                CheckStatus::Pass,
+                "Next.js MCP bundled with Brontes",
+            )
+            .with_detail(launcher),
+        );
+    } else {
+        for tool in required_tools {
+            checks.push(required_tool_check(env, tool, is_nextjs));
+        }
     }
     let mut found_harnesses = Vec::new();
     for harness in HARNESSES {
@@ -264,7 +275,8 @@ fn tool_remediation(tool: &str) -> &'static str {
         "flutter" | "dart" => "install the Flutter SDK and put its bin directory on PATH",
         "android" => "install Google's Android CLI (https://developer.android.com/tools/android-cli) and put it on PATH",
         "adb" => "install Android SDK platform-tools and put adb on PATH",
-        "node" | "npx" => "install Node.js v20.19.0 or newer LTS (including npx) and put it on PATH",
+        "node" => "install Node.js v20.19.0 or newer LTS and put it on PATH",
+        "next-devtools-mcp" => crate::tools::NEXTJS_SETUP,
         _ => "install the required tool and put it on PATH",
     }
 }

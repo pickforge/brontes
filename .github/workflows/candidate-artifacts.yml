@@ -181,7 +181,7 @@ jobs:
           node-version: "24"
 
       # The bundle holds the bytes of the smoked npm tarball and of the Rust
-      # release assets, and a Bun runtime pinned by version and SHA-256.
+      # release assets, and a Node.js runtime pinned by version and SHA-256.
       - name: Build the bundle from the candidate artifacts
         env:
           TARBALL: ${{ needs.npm-tarball.outputs.tarball }}

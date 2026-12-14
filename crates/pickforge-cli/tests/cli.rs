@@ -895,7 +895,7 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
     )
     .unwrap();
 
-    // Doctor auto-detects nextjs and requires node + npx.
+    // Doctor auto-detects nextjs and requires node + next-devtools-mcp outside the bundle.
     let missing_tools = pickforge(temp.path(), &["claude"])
         .args(["doctor", "--json", "--project-dir"])
         .arg(&app)
@@ -906,7 +906,7 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
     assert_eq!(missing_json["ready"], false);
     assert_eq!(missing_json["project"]["framework"], "nextjs");
 
-    let ready = pickforge(temp.path(), &["node", "npx", "claude"])
+    let ready = pickforge(temp.path(), &["node", "next-devtools-mcp", "claude"])
         .args(["doctor", "--json", "--project-dir"])
         .arg(&app)
         .assert()
@@ -922,8 +922,8 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
     std::fs::create_dir_all(unmanaged_rules.parent().unwrap()).unwrap();
     std::fs::write(&unmanaged_rules, "# custom user rules skill\n").unwrap();
 
-    // Init wires pickforge-nextjs (npx -y next-devtools-mcp@latest) and installs only pickforge-nextjs skill.
-    let init = pickforge(temp.path(), &["node", "npx", "claude"])
+    // Init wires pickforge-nextjs (next-devtools-mcp) and installs only pickforge-nextjs skill.
+    let init = pickforge(temp.path(), &["node", "next-devtools-mcp", "claude"])
         .args(["init", "--json", "--project-dir"])
         .arg(&app)
         .assert()
@@ -942,18 +942,18 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
     .unwrap();
     assert_eq!(
         claude_json["mcpServers"]["pickforge-nextjs"]["command"],
-        "npx"
+        "next-devtools-mcp"
     );
     assert_eq!(
         claude_json["mcpServers"]["pickforge-nextjs"]["args"],
-        serde_json::json!(["-y", "next-devtools-mcp@latest"])
+        serde_json::json!([])
     );
     let codex_toml = std::fs::read_to_string(temp.path().join("home/.codex/config.toml")).unwrap();
     assert!(codex_toml.contains("pickforge-nextjs"));
-    assert!(codex_toml.contains("next-devtools-mcp@latest"));
+    assert!(codex_toml.contains("next-devtools-mcp"));
     let pi_mcp = std::fs::read_to_string(temp.path().join("home/.config/mcp/mcp.json")).unwrap();
     assert!(pi_mcp.contains("pickforge-nextjs"));
-    assert!(pi_mcp.contains("next-devtools-mcp@latest"));
+    assert!(pi_mcp.contains("next-devtools-mcp"));
 
     let skill_path = temp
         .path()
@@ -980,7 +980,7 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
         ],
         "limitations": []
     });
-    pickforge(temp.path(), &["node", "npx", "claude"])
+    pickforge(temp.path(), &["node", "next-devtools-mcp", "claude"])
         .args(["evidence", "record", "--json", "--project-dir"])
         .arg(&app)
         .write_stdin(evidence_doc.to_string())
@@ -995,7 +995,7 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
         r#"{"name":"next15-app","dependencies":{"next":"^15.5.0"}}"#,
     )
     .unwrap();
-    let next15_auto = pickforge(temp.path(), &["node", "npx", "claude"])
+    let next15_auto = pickforge(temp.path(), &["node", "next-devtools-mcp", "claude"])
         .args(["init", "--dry-run", "--json", "--project-dir"])
         .arg(&next15)
         .assert()
@@ -1004,7 +1004,7 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
         serde_json::from_slice(&next15_auto.get_output().stdout).unwrap();
     assert_eq!(next15_auto_json["plan"]["pack"]["name"], "pickforge-base");
 
-    let next15_explicit = pickforge(temp.path(), &["node", "npx", "claude"])
+    let next15_explicit = pickforge(temp.path(), &["node", "next-devtools-mcp", "claude"])
         .args([
             "init",
             "--dry-run",
@@ -1031,7 +1031,7 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
         r#"{"name":"next-opt-override","dependencies":{"next":"16.5.1"},"optionalDependencies":{"next":"15.5.0"}}"#,
     )
     .unwrap();
-    let opt_auto = pickforge(temp.path(), &["node", "npx", "claude"])
+    let opt_auto = pickforge(temp.path(), &["node", "next-devtools-mcp", "claude"])
         .args(["init", "--dry-run", "--json", "--project-dir"])
         .arg(&next_opt_override)
         .assert()
@@ -1054,7 +1054,7 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
         r#"{"name":"web","dependencies":{"next":"16.5.1"}}"#,
     )
     .unwrap();
-    let pnpm_auto = pickforge(temp.path(), &["node", "npx", "claude"])
+    let pnpm_auto = pickforge(temp.path(), &["node", "next-devtools-mcp", "claude"])
         .args(["init", "--dry-run", "--json", "--project-dir"])
         .arg(&pnpm_app)
         .assert()
@@ -1069,7 +1069,7 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
         use std::os::unix::fs::PermissionsExt;
         let old_node_dir = temp.path().join("old-node-bin");
         std::fs::create_dir_all(&old_node_dir).unwrap();
-        for tool in ["npx", "claude"] {
+        for tool in ["next-devtools-mcp", "claude"] {
             let p = old_node_dir.join(tool);
             std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1127,7 +1127,7 @@ fn nextjs_16_pack_detects_wires_mcp_and_installs_skill() {
         r#"{"name":"hybrid-next","dependencies":{"next":"16.0.0"}}"#,
     )
     .unwrap();
-    let hybrid_doc = pickforge(temp.path(), &["dart", "node", "npx"])
+    let hybrid_doc = pickforge(temp.path(), &["dart", "node", "next-devtools-mcp"])
         .args(["doctor", "--json", "--project-dir"])
         .arg(&hybrid_next)
         .assert()

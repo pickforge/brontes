@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pickforgeHome, readPickforgeEnv, type EnvLike } from "@pickforge/lab-core";
 import { z } from "zod";
+import { MIGRATE, supportsLab } from "./install.js";
 import { leftBehind, lock } from "./lock.js";
 import { isNewer, latestRelease, type Fetch } from "./release.js";
 
@@ -37,6 +38,7 @@ function isSet(value: string | undefined): boolean {
  * that proxy and keep its time limit; `pickforge-lab update` does use it.
  */
 function offReason(env: EnvLike): string | undefined {
+  if (!supportsLab(process.platform, process.arch)) return "the standalone lab is Linux x86_64 only";
   if (isSet(env.CI) || isSet(readPickforgeEnv(env, "NO_UPDATE_CHECK"))) {
     return `CI or ${NO_CHECK_VAR} is set`;
   }
@@ -106,8 +108,9 @@ function dayPassed(now: number, then: number): boolean {
   return now - then >= DAY_MS || now < then;
 }
 
-function available(latest: string, current: string): string {
-  return `pickforge ${latest} is available (this is ${current}); run 'pickforge-lab update'`;
+function available(latest: string, current: string, legacy = false): string {
+  const action = legacy ? `migrate with ${MIGRATE}` : "run 'brontes update'";
+  return `pickforge ${latest} is available (this is ${current}); ${action}`;
 }
 
 export interface NoticeDeps {
@@ -119,6 +122,8 @@ export interface NoticeDeps {
   now: () => number;
   /** Whether this is a global install that `pickforge-lab update` can update. */
   installed: boolean;
+  legacy?: boolean;
+  createHome?: boolean;
   /** Writes one notice line. */
   note: (line: string) => void;
 }
@@ -126,12 +131,13 @@ export interface NoticeDeps {
 /**
  * Runs after a command. At most once in 24 hours it looks for a newer release,
  * and at most once in 24 hours it writes one notice. Of commands that run at
- * the same moment, one does each. It never throws and never creates the state
- * home: without a writable state file it does nothing.
+ * the same moment, one does each. It never throws and skips a read-only state home. The Rust CLI
+ * can run before the first lab command, so it may create the cache folder.
  */
 export async function afterCommand(deps: NoticeDeps): Promise<void> {
   try {
     if (deps.installed && checksEnabled(deps.env)) {
+      if (deps.createHome) fs.mkdirSync(pickforgeHome(deps.env), { recursive: true, mode: 0o700 });
       await look(deps);
       tell(deps);
     }
@@ -209,7 +215,7 @@ function tell(deps: NoticeDeps): void {
     return version;
   });
   if (latest !== undefined) {
-    deps.note(available(latest, deps.current));
+    deps.note(available(latest, deps.current, deps.legacy));
   }
 }
 
@@ -235,7 +241,7 @@ export function remember(env: EnvLike, now: number, latest: string | undefined):
 }
 
 /** What the last lookup found, for `doctor`. It makes no request. */
-export function updateStatus(env: EnvLike, current: string, installed: boolean): string {
+export function updateStatus(env: EnvLike, current: string, installed: boolean, legacy = false): string {
   if (!installed) {
     return "checks are off (this is not a global install)";
   }
@@ -249,7 +255,7 @@ export function updateStatus(env: EnvLike, current: string, installed: boolean):
   }
   const state = read(env);
   if (state.latest !== undefined && isNewer(state.latest, current)) {
-    return available(state.latest, current);
+    return available(state.latest, current, legacy);
   }
   if (state.checkedAt === 0) {
     return "not checked yet";

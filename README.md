@@ -22,62 +22,45 @@ Or install by hand:
 curl -fsSL https://pickforge.dev/install.sh | sh
 ```
 
-The stable npm package installs the TypeScript lab commands without the Rust CLI:
+On Linux x86_64 the bundle includes its runtime, `brontes`, `brontes-lab`,
+`brontes-mcp` and `brontes-viewer`. On Apple silicon macOS the installer
+provides only the Rust CLI. Both keep the matching `pickforge` command names.
+Add `~/.local/bin` to PATH. Set `BRONTES_INSTALL_DIR` to change the prefix.
+The installer checks sizes and SHA-256 hashes. It verifies the release
+signature when minisign is present. Set `BRONTES_INSTALL_REQUIRE_SIGNATURE=1`
+to require it. No system JavaScript runtime or package manager is needed.
+
+### Update and uninstall
 
 ```sh
-npm install -g pickforge
+brontes update --check
+brontes update
+brontes uninstall --dry-run
+brontes uninstall
 ```
 
-Use the installer above for the Rust CLI as well. It needs no Node.js, npm or
-bun. On Linux x86_64 it installs the standalone bundle into `~/.local`, with
-its own runtime: `brontes` (Rust), `brontes-lab` (TypeScript lab CLI),
-`brontes-mcp` (MCP stdio server) and `brontes-viewer`, each also under its
-`pickforge` name. It checks every download against the signed `update.json`
-and never uses sudo. The lab is Linux-only; on Apple silicon macOS the
-installer adds the Rust CLI only.
+The [daily notice](#update-check) never installs anything. Updates require a
+signed release and keep the previous version. Uninstall removes the standalone
+commands, their runtime and recognized backups. It keeps sessions, evidence,
+project files and agent settings. Stop active lab sessions first.
 
-The Chrome DevTools relay requires Node.js `^20.19.0`, `^22.12.0`, or `>=23.0.0`.
-
-### Update
+### Migrate an older package installation
 
 ```sh
-brontes-lab update
-# or: pickforge update / pickforge-lab update
+curl -fsSL https://pickforge.dev/install.sh | sh -s -- --migrate
 ```
 
-This installs the latest published release: the npm package with the package
-manager that owns the install (npm or bun), and the Rust binaries that are next
-to `pickforge-lab`. It works only on a global install. The old binaries stay as
-`pickforge.prev` and `pickforge-viewer.prev`. `pickforge-lab update --check`
-reports the latest release and changes nothing. When an update stops halfway, or
-the npm package was updated by hand, `--check` names the Rust binaries that are
-at another version, and a second `pickforge-lab update` replaces them. Pickforge never updates on its own; see
-[Update check](#update-check).
-
-### Prereleases
-
-To opt into the prerelease channel for the TypeScript commands, use
-`npm install -g pickforge@next`. `@next` is not the stable default.
-`pickforge-lab update` never installs a prerelease.
-
-### PickLab is now Pickforge
-
-The npm package is now `pickforge`. The TypeScript CLI is `pickforge-lab`, and
-the MCP stdio binary is `pickforge-mcp`. Run `pickforge-lab agents link <agent>`
-to replace owned legacy `picklab` entries. `pickforge-lab init` does not change
-agent configuration.
+This installs alongside the old package. Put `~/.local/brontes/bin` first on
+PATH and check `brontes --version`. The installer leaves the old package and
+shell settings intact. Use a separate empty `BRONTES_INSTALL_DIR` if needed.
+Existing agent entries that use absolute paths still point to the old copy.
+Run `brontes-lab agents link <agent>` on Linux to replace owned PickLab entries.
 
 Old `PICKLAB_*` environment names remain compatibility fallbacks with a
 deprecation warning, and are still accepted in 0.7.1. New TypeScript state goes under
 `~/.pickforge/lab/` (override with `PICKFORGE_HOME`); legacy
 `~/.pickforge/picklab/`, `~/.picklab/` and project-local `.picklab/` state
 remain readable in place. Nothing is silently migrated or deleted.
-
-After installing the new package, remove the old one if no longer needed:
-
-```sh
-npm uninstall -g @pickforge/picklab
-```
 
 ## Quickstart
 
@@ -834,31 +817,17 @@ In 0.7.1, `PICKLAB_TELEMETRY` is still accepted only when `PICKFORGE_TELEMETRY` 
 
 ## Update check
 
-A global install of `pickforge-lab` asks GitHub for the latest release at most
-once in 24 hours. It asks after a command that passed and printed text, and it
-waits at most 3 seconds. When a newer release exists, it writes one `note:` line
-to stderr, at most once in 24 hours. Stdout and the exit code do not change.
-With telemetry off, this is the only request that Pickforge's own code sends to
-the internet without being asked. It sends no data except the request itself,
-with a `pickforge/<version>` user agent.
+After a successful text-mode `init` or `evidence record`, Brontes checks
+GitHub for a newer signed release at most once in 24 hours. It prints a
+single notice to stderr. The request includes the installed version.
+Set `BRONTES_NO_UPDATE_CHECK=1` or `PICKFORGE_NO_UPDATE_CHECK=1` to opt out.
+CI, JSON output, dry runs of the Rust CLI and MCP servers skip the check.
 
-There is no request and no notice in CI, when `PICKFORGE_NO_UPDATE_CHECK` has
-any value, when Node.js uses a proxy from the environment
-(`NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY`), with `--json`, from
-`pickforge-mcp`, `mcp serve`, `browser devtools-mcp`, `doctor`, `update` and
-the hidden `internal` commands, from a source checkout, or when the state home
-does not exist. `pickforge-lab doctor` shows what the last lookup found.
-The state is `update-check.json` in the state home (`~/.pickforge/lab`). The
-lookup asks DNS directly, so that it can stop in time. It does not use an entry
-for github.com in the hosts file. `pickforge-lab update` uses the resolver of
-the system and a proxy from the environment.
-
-`pickforge-lab update` and the daily lookup use `update.json` only after its
-minisign signature matches the key built into the package. The update installs
-no older and no prerelease version. It checks the size and SHA-256 of each Rust binary
-against the signed manifest and runs each new binary once before it changes the
-install. The npm package itself comes from the npm registry at the version that
-the signed manifest names.
+The Linux CLI and lab share `update-check.json` under `~/.pickforge/lab`.
+The lab also checks after successful text actions. Its `doctor` command
+reports cached status. The Apple silicon CLI uses curl and stores the last
+attempt under its own state root. Manual updates always check the signature,
+size, SHA-256 and version before replacing the installed files.
 
 ## Support matrix
 
@@ -872,7 +841,7 @@ unverified and unsupported.
 | Flutter deep integration | Linux x86_64 → Flutter Linux desktop | Verified Rust `pickforge doctor` and `pickforge init` (`--pack flutter`, auto-detected from `pubspec.yaml`), `pickforge evidence record` (reading the pack from the project receipt), and generated official Dart MCP configuration. The desktop fixture separately proved counter interaction and state-preserving hot reload through `flutter run`, not a Dart MCP reload call. Flutter and Dart must be installed. |
 | Flutter integration CLI | macOS arm64 → Flutter macOS fixture | Verified Rust `doctor/init/evidence` and generated Dart MCP. The fixture GUI was driven by an external sandboxed driver, not the Pickforge lab. No macOS lab support. |
 | Native Android pack | Linux x86_64 / macOS arm64 → native Android Gradle project | Framework-neutral `pickforge doctor` and `pickforge init` with `--pack android` (auto-detected cautiously from root Gradle + Android manifest/plugin), plus `pickforge evidence record` reading the pack from the project receipt. Requires Google's `android` CLI on `PATH`, installs the `pickforge-android` and `pickforge-rules` workflow skills (pairing `android` / `android skills` with Pickforge Lab and plain-Markdown rule verdicts), and adds no MCP server. When automatic detection finds multiple frameworks in child directories, the CLI directs you to point `--project-dir` at one app or use `--pack base` at the workspace root (explicit `--pack android` also bypasses auto-detection; hybrid roots with multiple markers accept `--pack <flutter\|android\|nextjs\|base>`). |
-| Next.js 16+ runtime MCP pack | Linux x86_64 / macOS arm64 → Next.js 16+ project | `pickforge doctor` and `pickforge init` with `--pack nextjs` (auto-detected cautiously when `package.json` declares `next` >= 16 in `dependencies` or `devDependencies`), plus `pickforge evidence record` reading the pack from the project receipt. Requires Node.js 20.19.0 or newer (`node` and `npx` on `PATH`), wires `pickforge-nextjs` (`npx -y next-devtools-mcp@latest`) into Claude Code, Codex, and Pi, and installs the `pickforge-nextjs` workflow skill so agents pair a Pickforge browser session with Next.js `/_next/mcp` runtime error tools (`nextjs_index`, `nextjs_call` `get_errors`). |
+| Next.js 16+ runtime MCP pack | Linux x86_64 / macOS arm64 → Next.js 16+ project | `pickforge doctor` and `pickforge init` with `--pack nextjs` (auto-detected cautiously when `package.json` declares `next` >= 16 in `dependencies` or `devDependencies`), plus `pickforge evidence record` reading the pack from the project receipt. The Linux bundle includes `next-devtools-mcp` 0.4.2. Other installations require Node.js 20.19+ and `next-devtools-mcp` on PATH. Run `brontes init --pack nextjs` to refresh an older MCP entry. The project still needs its own dev server. The browser lab is Linux-only. |
 | Base (framework-neutral) pack | Linux x86_64 / macOS arm64 → any non-Flutter APK or generic project | `pickforge init --pack base` (or auto-selected when framework detection returns no match, including single-app React Native and Angular roots) writes only the project receipt with no framework SDK requirement, allowing `pickforge evidence record` alongside `pickforge-lab`. On Linux hosts, Angular workspaces can pair `ng mcp` with a Pickforge browser session; see [docs/angular-cli-mcp.md](docs/angular-cli-mcp.md). |
 | Desktop lab | Linux x86_64 → isolated X11/Xvfb desktop | Verified native app journeys against the published 0.6.0 package: zenity form editing with ASCII and Unicode text, a file dialog, LibreOffice Writer scrolling and drag selection, a focus change to a second window, failed actions, pause, takeover and resume, and cancellation with cleanup, each with a recorded evidence outcome and an independent image review. Earlier packets verified Flutter fixture screenshots, clicks and teardown; Flutter hot reload was driven separately, not by the lab. Requires Xvfb, xdotool and screenshot tooling; x11vnc is needed for VNC observation. Not native Wayland (tracked in #155), not the user's existing desktop, and not certification of arbitrary desktop apps. |
 | Headed browser lab | Linux → isolated headed Chrome/Chromium | Available lab surface, but no successful browser journey is proved by these packets. Unverified for stable support. Requires desktop dependencies, Chrome/Chromium and a live browser session before the DevTools relay starts. |
@@ -1002,7 +971,7 @@ Pointing at the stack fans it out upward, and a click expands the chosen viewer.
 A viewer that collapses goes to the front of the stack.
 Other compositors and the browser fallback place each window on its own, without a stack.
 
-An npm-only install has no native binary and uses the existing noVNC path.
+Older installations without a native viewer use the noVNC path.
 A missing or mismatched viewer also selects that path before any native launch.
 The fallback starts a loopback-only, read-only x11vnc server and a bridge with a bundled noVNC page.
 It uses Chromium or Google Chrome in an app window, or Firefox in an ordinary window, with a fresh private profile.
@@ -1058,8 +1027,7 @@ logical pixels by default and removes every file it generated.
 
 ## Architecture
 
-A Rust integration CLI and TypeScript lab monorepo. The npm package `pickforge`
-bundles the TypeScript packages; the installer adds the separate Rust binary.
+The Linux bundle includes the Rust integration CLI, the TypeScript lab and a private Node.js runtime.
 
 | Package | Role |
 | --- | --- |
@@ -1090,9 +1058,9 @@ bundles the TypeScript packages; the installer adds the separate Rust binary.
 
 ```sh
 bun install
-npm run build       # bundle all packages
-npm run typecheck
-npx vitest run
+bun run build       # bundle all packages
+bun run typecheck
+bun run test
 ```
 
 ## License

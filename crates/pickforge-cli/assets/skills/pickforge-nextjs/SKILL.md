@@ -12,8 +12,8 @@ description: >-
 
 1. Protect pre-existing work. Inspect the current Git state and relevant Next.js
    routes, layouts, components, and configuration before changing anything.
-2. Start the project's Next.js 16+ dev server (for example `npm run dev`,
-   `pnpm dev`, or `bun run dev`) and confirm the localhost port it listens on.
+2. Start the Next.js 16+ dev server with the project's usual command.
+   Confirm the localhost port it listens on.
    Next.js 16 exposes its built-in MCP endpoint at `/_next/mcp`.
 3. Open the running dev server URL in a Pickforge browser session
    (`pickforge-lab` / Chrome DevTools MCP) and reproduce the target user flow.
@@ -59,5 +59,5 @@ description: >-
 
    Never guess unobserved values; omit them so Pickforge records `unknown`.
 
-If `node`, `npx`, the Next.js dev server, or the browser runtime is unavailable,
+If the Next.js MCP server, dev server, or browser runtime is unavailable,
 name that exact capability and run `pickforge doctor`; never fabricate evidence.

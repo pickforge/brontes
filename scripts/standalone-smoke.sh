@@ -119,10 +119,14 @@ check brontes-viewer-protocol 0 brontes-viewer --protocol-version
 
 log "MCP initialize over stdio"
 initialize='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"standalone-smoke","version":"0"}}}'
-# A pipe, as MCP clients use: Bun answers nothing when stdin is a regular file.
-check brontes-mcp-initialize 0 sh -c 'printf "%s\n" "$1" | timeout 60 brontes-mcp' initialize "${initialize}"
+# Feed the server through a pipe like an MCP client.
+printf '%s\n' "${initialize}" | check brontes-mcp-initialize 0 timeout 60 brontes-mcp
 grep -q "\"serverInfo\":{\"name\":\"pickforge-lab\",\"version\":\"${VERSION}\"}" "${EVIDENCE}/brontes-mcp-initialize.out" \
   || fail "brontes-mcp did not answer initialize with version ${VERSION}"
+
+printf '%s\n' "${initialize}" | check nextjs-mcp-initialize 0 timeout 60 "${PREFIX}/lib/brontes/bin/brontes-nextjs-mcp"
+grep -q '"name":"next-devtools-mcp"' "${EVIDENCE}/nextjs-mcp-initialize.out" \
+  || fail "Next.js MCP did not initialize without a system runtime"
 
 log "doctor"
 mkdir -p "${PROJECT}"
@@ -146,11 +150,19 @@ check brontes-init 0 brontes init --json --project-dir "${PROJECT}" --harness cl
 grep -q '"outcome": "success"' "${EVIDENCE}/brontes-init.out" \
   || { head -c 4096 "${EVIDENCE}/brontes-init.out" >&2; fail "brontes init did not succeed"; }
 
+log "uninstall"
+check preview 0 pickforge uninstall --dry-run --json
+grep -q '"status": "planned"' "${EVIDENCE}/preview.out" || fail "missing uninstall preview"
+check uninstall 0 brontes uninstall --json
+[ ! -e "${PREFIX}/lib/brontes" ] || fail "bundle still installed"
+[ ! -L "${PREFIX}/bin/pickforge" ] || fail "alias still installed"
+[ -d "${WORK}/state/projects" ] || fail "uninstall removed project state"
+
 {
   printf '# Standalone bundle smoke\n\n'
   cat "${EVIDENCE}/facts.txt"
   printf '\nchecks: no node, npm, npx or bun on PATH, install.sh, every command --version, '
-  printf 'help, MCP initialize, doctor, update detection, init\n'
+  printf 'help, MCP and Next.js initialize, doctor, update detection, init, uninstall\n'
 } > "${EVIDENCE}/summary.md"
 log "standalone smoke passed"
 cat "${EVIDENCE}/summary.md"
