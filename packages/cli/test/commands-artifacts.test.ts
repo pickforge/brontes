@@ -142,10 +142,10 @@ describe("pickforge-lab artifacts", () => {
     expect(result.stdout).toContain("- Status: completed");
     expect(result.stdout).toContain("- Session: desk-12345678");
     expect(result.stdout).toContain(
-      "- [screenshot] screenshot.png — screenshots/screenshot.png",
+      "- [screenshot] screenshot.png: screenshots/screenshot.png",
     );
-    expect(result.stdout.indexOf("Step 1 — mcp / desktop_click")).toBeLessThan(
-      result.stdout.indexOf("Step 2 — mcp / desktop_type"),
+    expect(result.stdout.indexOf("Step 1: mcp / desktop_click")).toBeLessThan(
+      result.stdout.indexOf("Step 2: mcp / desktop_type"),
     );
     expect(result.stdout).toContain("[REDACTED]");
     expect(result.stdout).not.toContain(PLANTED_TOKEN);

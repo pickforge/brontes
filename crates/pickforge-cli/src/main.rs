@@ -28,12 +28,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Diagnose whether a project is ready for Pickforge (read-only).
+    /// Check project requirements without changing files.
     Doctor {
+        /// Project directory (defaults to the current directory).
         #[arg(long, value_name = "PATH")]
         project_dir: Option<PathBuf>,
+        /// Choose a pack instead of detecting it from the project.
         #[arg(long, value_name = "PACK", value_parser = ["flutter", "android", "nextjs", "base"])]
         pack: Option<String>,
+        /// Emit machine-readable JSON.
         #[arg(long)]
         json: bool,
     },
@@ -44,21 +47,28 @@ enum Command {
     },
     /// Plan or apply a Pickforge integration (Flutter, Android, Next.js 16+, or base) for the selected harnesses.
     Init {
+        /// Project directory (defaults to the current directory).
         #[arg(long, value_name = "PATH")]
         project_dir: Option<PathBuf>,
+        /// Choose a pack instead of detecting it from the project.
         #[arg(long, value_name = "PACK", value_parser = ["flutter", "android", "nextjs", "base"])]
         pack: Option<String>,
+        /// Configure this harness. Repeat for additional harnesses.
         #[arg(long, value_name = "HARNESS", value_parser = ["claude-code", "codex", "pi"])]
         harness: Vec<String>,
+        /// Preview planned edits without writing files.
         #[arg(long)]
         dry_run: bool,
+        /// Emit machine-readable JSON.
         #[arg(long)]
         json: bool,
     },
     /// Check for or install the latest signed release.
     Update {
+        /// Report whether a newer release exists without installing.
         #[arg(long)]
         check: bool,
+        /// Emit machine-readable JSON.
         #[arg(long)]
         json: bool,
     },
@@ -66,12 +76,15 @@ enum Command {
 
 #[derive(Subcommand)]
 enum EvidenceCommand {
-    /// Validate and record a complete evidence document.
+    /// Validate and store a completed evidence document.
     Record {
+        /// Project directory (defaults to the current directory).
         #[arg(long, value_name = "PATH")]
         project_dir: Option<PathBuf>,
+        /// Evidence JSON input file, or "-" for stdin.
         #[arg(long, value_name = "PATH", default_value = "-")]
         input: String,
+        /// Emit machine-readable JSON.
         #[arg(long)]
         json: bool,
     },

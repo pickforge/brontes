@@ -1,14 +1,19 @@
 # Pickforge agent install guide
 
-You are an AI coding agent, and your user asked you to install and configure Pickforge: a Rust Flutter integration CLI plus a Linux-only lab CLI and MCP server. Linux x86_64 is verified for Xvfb desktop and Android emulator journeys. macOS arm64 supports the Rust integration CLI only, not the lab.
+You are an AI coding agent asked to install and configure Pickforge (Brontes): a Rust
+CLI for project setup and evidence, plus a Linux-only lab CLI and MCP server. Linux x86_64 is verified
+for Xvfb desktop and Android emulator journeys. macOS arm64 supports only the Rust
+integration CLI, not the lab.
 
-Read the [support matrix](README.md#support-matrix) before setup. Headed browser journeys, React Native, native iOS, Windows lab and unlisted combinations are not verified by the published release evidence.
+Read the [support matrix](README.md#support-matrix) before starting. Headed browser
+journeys, React Native, native iOS, Windows lab, and unlisted combinations are not verified
+by published release evidence.
 
-Follow the steps in order. Verify each one before moving on. Rules:
+Run these steps in order and verify each one before continuing:
 
-- Never run sudo without telling the user first what the command does.
-- Install globally, not into the project. The MCP entry runs `pickforge-lab` from PATH.
-- If a step fails, stop and show the user the real error — do not improvise workarounds.
+- Never run `sudo` without telling the user what the command does first.
+- Install globally, never into the project. The MCP entry runs `pickforge-lab` from `PATH`.
+- If a step fails, stop and show the real error. Do not improvise workarounds.
 
 ## 1. Install the CLI globally
 
@@ -16,49 +21,41 @@ Follow the steps in order. Verify each one before moving on. Rules:
 curl -fsSL https://pickforge.dev/install.sh | sh
 ```
 
-The installer needs no Node.js, npm or bun. It reads the signed `update.json`
-of the latest GitHub release and checks each download against its SHA-256
-value. When `minisign` is installed, `update.json` must have a valid
-signature. `BRONTES_INSTALL_REQUIRE_SIGNATURE=1` also makes `minisign` required.
+This installer requires no Node.js, npm, or bun. It fetches the signed `update.json` for
+the latest GitHub release and verifies each download against its SHA-256 checksum. When
+`minisign` is installed, `update.json` must pass signature verification. Set
+`BRONTES_INSTALL_REQUIRE_SIGNATURE=1` to require `minisign`.
 
-- Linux x86_64: it installs the standalone bundle into `~/.local/lib/brontes`
-  and links `brontes`, `brontes-lab`, `brontes-mcp`, `brontes-viewer` and
-  their `pickforge` names from `~/.local/bin`. The bundle has its own runtime.
-- Apple silicon macOS: it installs the Rust `brontes` binary into
-  `~/.local/bin`, with `pickforge` as a link to it.
+- **Linux x86_64:** installs the standalone bundle into `~/.local/lib/brontes` (with its
+  own runtime) and links `brontes`, `brontes-lab`, `brontes-mcp`, `brontes-viewer`, and
+  their `pickforge` names into `~/.local/bin`.
+- **Apple silicon macOS:** installs the Rust `brontes` binary into `~/.local/bin` with
+  `pickforge` linked to it.
 
-`BRONTES_INSTALL_DIR` replaces `~/.local`. Other hosts are unsupported by the
-published evidence. An installed lab command does not imply a working lab on
-that host.
+`BRONTES_INSTALL_DIR` overrides `~/.local`. Other hosts are unsupported by published
+evidence; having an installed lab binary does not mean the lab works on that host.
 
-On macOS the Rust binary is ad-hoc signed and not notarized. Installed through
-this script it runs normally, because a `curl`/`wget` download carries no
-quarantine attribute. If the user downloads the asset with a browser instead,
-Gatekeeper blocks the first run: verify the `.sha256` file, then clear the
-attribute with `xattr -d com.apple.quarantine ./pickforge-macos-arm64`. See the [signing policy](docs/releases/SIGNING.md).
+On macOS, the Rust binary is ad-hoc signed and not notarized. Installing with this script
+avoids quarantine attributes (`curl`/`wget` do not set them), so it runs directly. If the
+user downloaded the binary in a browser, Gatekeeper blocks the first run: verify the
+`.sha256` file, then run `xattr -d com.apple.quarantine ./pickforge-macos-arm64`. See the
+[signing policy](docs/releases/SIGNING.md).
 
-To install the npm package with a package manager instead, set
-`BRONTES_INSTALL_RUNTIME=npm` or `bun`. That needs Node.js `^20.19.0`,
-`^22.12.0`, or `>=23.0.0`, and the installer adds the Rust binaries next to
-the package. `npm install -g @pickforge/brontes` alone installs only the
-TypeScript lab commands. Never install with sudo.
+Never install with `sudo`.
 
-To update an install later, run `brontes-lab update`. It moves the standalone
-bundle, or the npm package and the Rust binaries next to it, to the latest
-published release, and only when the release manifest has a valid signature. Do not run it unless the
-user asks: a new version can change behavior.
+To upgrade later, run `brontes-lab update`. It updates the standalone bundle (or the npm
+package plus adjacent Rust binaries) to the latest published release when the manifest
+signature is valid. Do not run it unless the user asks, since a new version can change
+behavior.
 
-Tell the user that a global install asks GitHub for the latest release at most
-once in 24 hours and prints one `note:` line when a newer one exists. Any value
-of `PICKFORGE_NO_UPDATE_CHECK` turns this off, and so does `CI`.
+Inform the user that a global install checks GitHub for a newer release at most once every
+24 hours and prints one `note:` line when an update exists. Setting
+`PICKFORGE_NO_UPDATE_CHECK` (to any value) or `CI` disables this check.
 
-### Prereleases
+### Verify the installation
 
-Use `npm install -g pickforge@next` to opt into the TypeScript prerelease
-channel. `@next` is not the stable default. Use the installer above for the
-matching stable Rust and TypeScript release.
-
-Verify all three commands and their versions:
+On macOS, verify only `brontes --version` and its alias `pickforge --version`.
+On Linux, verify all three commands and versions:
 
 ```sh
 command -v pickforge && pickforge --version
@@ -66,14 +63,12 @@ command -v pickforge-lab && pickforge-lab --version
 command -v pickforge-mcp && pickforge-mcp --version
 ```
 
-If they are not on PATH, the global bin dir (`npm prefix -g`/bin or
-`~/.bun/bin`) is missing from PATH. Fix the user's shell profile or tell them.
-Do not fall back to a local install.
+If a command is missing, check that `~/.local/bin` or the selected prefix's `bin`
+directory is on `PATH`. Ask before changing the user's shell profile.
 
-For a local installer smoke test, point the installer at a folder of release
-assets. A standalone install needs `update.json`, which
-`scripts/update-manifest.mjs` writes, and the bundle from
-`scripts/build-standalone-bundle.mjs` with its `.sha256` file:
+For a local installer smoke test, point the installer at a directory of release assets. A
+standalone install needs `update.json` (from `scripts/update-manifest.mjs`) and the bundle
+(from `scripts/build-standalone-bundle.mjs`) with its `.sha256` file:
 
 ```sh
 BRONTES_INSTALL_DIR=/absolute/path/prefix \
@@ -81,50 +76,49 @@ BRONTES_INSTALL_RELEASE_BASE_URL=file:///absolute/path/release-assets \
 sh scripts/install.sh
 ```
 
-An npm install from a packed tarball needs `brontes-linux-x86_64` or
-`brontes-macos-arm64` plus its `.sha256` file in that folder:
+Legacy `PICKFORGE_INSTALL_*` and `PICKLAB_INSTALL_*` names still work with a deprecation
+warning.
 
-```sh
-BRONTES_INSTALL_FROM_TARBALL=/absolute/path/pickforge-brontes-0.8.0.tgz \
-BRONTES_INSTALL_RELEASE_BASE_URL=file:///absolute/path/release-assets \
-BRONTES_INSTALL_RUNTIME=npm \
-sh scripts/install.sh
-```
+Fatal-error telemetry in the TypeScript CLI and MCP server is off by default (no Sentry
+init, no network traffic). Tell the user that only `PICKFORGE_TELEMETRY=1`, `true`, or `on`
+enables it (case-insensitive, surrounding whitespace ignored); any other value or unset keeps
+it off. When enabled, Sentry receives redacted error messages and stack traces (which can
+include failing command output) plus OS, Node.js, and app versions. There are no product
+analytics, breadcrumbs, or performance traces.
 
-The `PICKFORGE_INSTALL_*` and `PICKLAB_INSTALL_*` names still work and print a
-deprecation warning.
+For the 0.4 train, `PICKLAB_TELEMETRY` accepts the same values when `PICKFORGE_TELEMETRY`
+is unset, with one deprecation warning per process. `PICKFORGE_TELEMETRY` takes precedence,
+including when empty.
 
-Fatal-error telemetry in the TypeScript CLI and MCP server is disabled by default: no Sentry initialization or telemetry network traffic. Tell the user that only `PICKFORGE_TELEMETRY=1`, `true`, or `on` enables it (case-insensitive; surrounding whitespace ignored). Any other value or unset disables it. When enabled, Sentry receives error messages and stack traces, which can reference the failing command and its output, with secrets redacted, plus OS, Node.js, and app versions. This is not product analytics; breadcrumbs and performance tracing are disabled.
-
-For the 0.4 train, the same values work with legacy `PICKLAB_TELEMETRY` only when `PICKFORGE_TELEMETRY` is unset, with one deprecation warning per process. The current name takes precedence, including when empty.
-
-For one release, old `PICKLAB_*` environment variables still work and print a
-deprecation warning to stderr. New TypeScript state goes under
-`~/.pickforge/lab/`; existing `~/.pickforge/picklab/` and `~/.picklab/` state
-is read in place without silent migration or deletion.
+For one release, legacy `PICKLAB_*` environment variables still work with a deprecation
+warning on stderr. New TypeScript state lives under `~/.pickforge/lab/`; existing
+`~/.pickforge/picklab/` and `~/.picklab/` state is read in place without silent migration
+or deletion.
 
 ## 2. Initialize the Flutter integration
 
-Inside the user's Flutter project, run the read-only diagnostics before the
-transactional integration setup:
+This walkthrough assumes a Flutter project. In a checkout with multiple apps, set
+`--project-dir` to the Flutter app directory. For the native Android and base packs,
+see the [support matrix](README.md#support-matrix).
+
+Inside the Flutter project, run read-only diagnostics first, then apply the integration:
 
 ```sh
 pickforge doctor
 pickforge init
 ```
 
-`init --dry-run` previews every change. `init` configures the official
-Dart/Flutter MCP server and the portable Flutter workflow for Claude Code,
-Codex, and Pi. It needs `dart` on PATH and refuses to run otherwise; there is no
-opt-in flag. Flutter must also be installed. The verified runtime targets are
-Flutter Linux desktop on Linux x86_64 and a Flutter macOS fixture on macOS arm64.
-Android APK automation is a separate lab surface, not proof of Android Dart MCP
-hot reload. Flutter iOS/web, React Native and native iOS are not certified.
+`init --dry-run` previews all planned edits. `init` configures the official Dart/Flutter
+MCP server and portable Flutter workflow for Claude Code, Codex, and Pi. It requires `dart`
+on `PATH` and fails without it (no opt-in bypass). Flutter must also be installed. Verified
+runtime targets are Flutter Linux desktop on Linux x86_64 and a Flutter macOS fixture on
+macOS arm64. Android APK automation is a separate lab surface and does not prove Android
+Dart MCP hot reload. Flutter iOS/web, React Native, and native iOS are unverified.
 
-On macOS, stop after verifying the Rust integration. Steps 3–7 are Linux lab
-setup, not macOS lab instructions.
+On macOS, stop after verifying the Rust integration. Steps 3 to 7 apply only to the Linux
+lab.
 
-## 3. Register the lab MCP server with the agent the user uses
+## 3. Register the lab MCP server with the user's agent
 
 Verified harnesses on Linux x86_64:
 
@@ -134,31 +128,31 @@ pickforge-lab agents install claude-code    # Claude Code
 pickforge-lab agents install pi             # ~/.config/mcp/mcp.json
 ```
 
-This registers only the `pickforge-lab` server. Add `--browser` to also
-register the `pickforge-lab-browser` DevTools relay; it fails to start until a
-browser session exists, so only register it when the user wants browser
-automation. Without `--browser`, an existing `pickforge-lab-browser` entry is
-left untouched and reported as retained. A migrated legacy `picklab-browser`
-registration keeps its browser entry without the flag.
+This registers only `pickforge-lab`. Pass `--browser` to also register
+`pickforge-lab-browser` (the DevTools relay); it fails to start until a browser session is
+running, so enable it only when the user wants browser automation. Without `--browser`, an
+existing `pickforge-lab-browser` entry stays untouched and is reported as retained.
+Upgrading a legacy `picklab-browser` entry preserves the browser entry without `--browser`.
 
-Core Pi has no built-in MCP support, so its config requires
-`pi-mcp-adapter`. The adapter reads shared global config from the fixed path
-`$HOME/.config/mcp/mcp.json`, ignoring `XDG_CONFIG_HOME`. Both
-`pickforge init --harness pi` and `pickforge-lab agents install pi` write there
-so the adapter can discover the generated config.
+Core Pi has no built-in MCP client and requires `pi-mcp-adapter`, which reads shared global
+config from the fixed path `$HOME/.config/mcp/mcp.json` (ignoring `XDG_CONFIG_HOME`). Both
+`pickforge init --harness pi` and `pickforge-lab agents install pi` write to that path.
 
-Cursor and other agents remain unverified. A manual stdio registration uses `command: pickforge-lab`, `args: ["mcp", "serve"]`:
+Cursor and other agents are unverified. Manual stdio registration uses `command: pickforge-lab`,
+`args: ["mcp", "serve"]`:
 
 ```json
 { "mcpServers": { "pickforge-lab": { "command": "pickforge-lab", "args": ["mcp", "serve"] } } }
 ```
 
-Verify with `pickforge-lab agents list`. The agent must show `registered`.
-Registration is not a successful tool call. The generated browser relay needs
-a live browser session; the published soak recorded startup failures without
-one. No headed-browser journey is certified by these packets.
+Verify with `pickforge-lab agents list` that the agent shows `registered`. Registration
+alone does not prove a working tool call. The browser relay requires a live browser
+session; the published soak recorded startup failures without one, and no headed-browser
+journey is verified.
 
-Important: a running agent session only picks up new MCP servers after a restart. Tell the user the `pickforge-lab` tools appear in the *next* session; don't report failure when they are absent from the current one.
+A running agent session loads new MCP servers only after restart. Tell the user that
+`pickforge-lab` tools appear in the next session; do not treat their absence in the current
+session as a failure.
 
 ## 4. Install system packages (desktop profiles)
 
@@ -168,7 +162,10 @@ Check what is missing:
 pickforge-lab doctor
 ```
 
-For desktop sessions Pickforge needs `Xvfb`, `xdotool`, and one screenshot path: `import` from ImageMagick, `scrot`, or `xwd` plus `convert`. `x11vnc` is optional but recommended — it lets the user watch lab sessions live. These come from the distro package manager and need sudo, so show the user the command and ask before running it:
+Desktop sessions require `Xvfb`, `xdotool`, and one screenshot tool (`import` from
+ImageMagick, `scrot`, or `xwd` plus `convert`). `x11vnc` is optional and recommended for
+live viewing. These packages require `sudo`; show the user the command and ask before
+running it:
 
 | Distro | Command |
 | --- | --- |
@@ -176,42 +173,48 @@ For desktop sessions Pickforge needs `Xvfb`, `xdotool`, and one screenshot path:
 | Arch | `sudo pacman -S --needed xorg-server-xvfb xdotool imagemagick x11vnc` |
 | Fedora | `sudo dnf install xorg-x11-server-Xvfb xdotool ImageMagick x11vnc` |
 
-For headed browser sessions, also install Chrome or Chromium. This lab surface
-is unverified for stable support in the published packets.
+For headed browser sessions, also install Chrome or Chromium. This surface is unverified
+for stable support in published release packets.
 
-For Android profiles the user needs an Android SDK with `cmdline-tools`,
-`platform-tools` (ADB), `emulator`, a system image and a dedicated AVD.
-`pickforge-lab doctor` prints SDK and environment setup guidance. The passing
-beta.1 setup used Linux x86_64, working KVM and an API 37 x86_64 guest with
-3072 MiB RAM. Provision that guest RAM to reproduce the tested setup: the 2 GB
-guest failed twice, including a confirmed lowmemorykiller kill in the background.
-The beta.1 3 GB success is one run, not a portable minimum, host RAM floor or automatic
-Pickforge default. `--wait-ready` did not prevent the 2 GB failures. Physical
-devices, ARM guests and macOS Android hosting are unverified.
+Android profiles require an Android SDK with `cmdline-tools`, `platform-tools` (ADB),
+`emulator`, a system image, and a dedicated AVD. `pickforge-lab doctor` prints SDK setup
+steps. The passing beta.1 setup used Linux x86_64, working KVM, and an API 37 x86_64 guest
+with 3072 MiB RAM. Allocate 3072 MiB guest RAM to match that tested setup: the 2 GB guest
+failed twice, including a confirmed lowmemorykiller kill in the background. That 3 GB
+result is one passing run, not a portable minimum, host RAM floor, or automatic default.
+`--wait-ready` did not prevent the 2 GB failures. Physical devices, ARM guests, and macOS
+Android hosting are unverified.
 
 ## 5. Initialize the lab project
 
-Ask the user which profile fits the app, then run inside the project:
+Ask which profile fits the app, then run inside the project:
 
 ```sh
 pickforge-lab init --profile <flutter-desktop|android|desktop+android|generic> --yes
 ```
 
-Without `--profile`, init defaults to `generic`; it prompts only before privileged provisioning steps. In agent or other non-interactive contexts, use `--yes`. This writes the project config and plans the provisioning for that profile. Privileged lab-user creation happens only with explicit `--yes --create-lab-user`; it is optional for every profile.
+Without `--profile`, `init` defaults to `generic` and prompts only before privileged
+provisioning. In agent or non-interactive sessions, pass `--yes`. This writes project
+config and plans provisioning. Privileged lab-user creation runs only with explicit
+`--yes --create-lab-user` and is optional for every profile.
 
 ## 6. Provision lab resources
 
-Pickforge can provision two lab resources:
+Pickforge can provision two dedicated resources:
 
-- **Lab user** (`pickforge-lab`, desktop profiles) — optional, created with sudo after explicit user approval. It will isolate desktop sessions once run-as-lab-user isolation ships; sessions currently run as the invoking user. If the user wants it: `pickforge-lab setup lab-user`
-- **AVD** (`pickforge-avd`, Android profiles) — dedicated emulator image, no sudo: `pickforge-lab setup android --create-avd`. Pickforge auto-allocates emulator ports from 5556, so the user's own emulator on 5554 is untouched.
+- **Lab user (`pickforge-lab`, desktop profiles):** optional, created with `sudo` after
+  explicit user approval (`pickforge-lab setup lab-user`). Sessions still run as the
+  invoking user until uid isolation ships.
+- **AVD (`pickforge-avd`, Android profiles):** dedicated emulator image, no `sudo`
+  (`pickforge-lab setup android --create-avd`). Ports allocate from 5556 so an existing
+  emulator on 5554 stays untouched.
 
-In text and `--json` modes, `pickforge-lab doctor` exits 1 when any required
-check is `missing` (`ok: false`) or `--fix` fails, and 0 otherwise. Warnings
-alone do not fail. Checks describe the state before repairs; rerun doctor
-after `--fix` to verify readiness.
+In text and `--json` modes, `pickforge-lab doctor` exits `1` when any required check is
+`missing` (`ok: false`) or `--fix` fails, and `0` otherwise. Warnings alone do not fail.
+Checks reflect state before repairs; rerun `doctor` after `--fix` to confirm readiness.
 
-`pickforge-lab init` plans the AVD automatically for Android profiles and the lab user only with `--create-lab-user`; `pickforge-lab doctor --fix` offers both.
+`pickforge-lab init` plans the AVD automatically for Android profiles and plans the lab
+user only with `--create-lab-user`. `pickforge-lab doctor --fix` offers both.
 
 ## 7. Verify everything
 
@@ -219,8 +222,9 @@ after `--fix` to verify readiness.
 pickforge-lab doctor
 ```
 
-Checks required by the chosen profile must be `[ok]`. Review `[warn]` entries against the chosen surface: x11vnc is needed for VNC,
-and the verified Android setup requires working KVM. The lab user is optional. Then smoke-test a session:
+Every check required by the chosen profile must be `[ok]`. Review `[warn]` lines against
+the chosen surface: `x11vnc` is needed for VNC, and the verified Android setup needs KVM.
+The lab user is optional. Then smoke-test a session:
 
 ```sh
 pickforge-lab session create --type desktop   # or android / desktop+android
@@ -229,12 +233,11 @@ pickforge-lab desktop screenshot
 pickforge-lab session destroy --all
 ```
 
-For a desktop development runner that launches its own GUI, do not set only
-`DISPLAY`. Use the session environment so `WAYLAND_DISPLAY` points at the
-non-existent `pickforge-no-wayland` socket, other inherited `WAYLAND_*` variables
-are removed, and Electron, GLFW, GTK, Qt, SDL, winit, and the session type use
-X11. The poison value is required
-because libwayland falls back to `wayland-0` when `WAYLAND_DISPLAY` is unset:
+For a desktop runner that spawns its own GUI, setting `DISPLAY` alone is not enough. Use
+the session environment so `WAYLAND_DISPLAY` points at the non-existent
+`pickforge-no-wayland` socket (preventing libwayland's fallback to `wayland-0`), other
+inherited `WAYLAND_*` variables are cleared, and Electron, GLFW, GTK, Qt, SDL, winit, and
+session type select X11:
 
 ```sh
 pickforge-lab desktop exec --session <id> -- flutter run -d linux
@@ -242,18 +245,28 @@ pickforge-lab desktop exec --session <id> -- flutter run -d linux
 recipe="$(pickforge-lab desktop env --session <id>)" && eval "$recipe" && flutter run -d linux
 ```
 
-`desktop exec` waits a bounded time for a client window. If none appears while
-the command is alive, it stops the process group and reports a possible
-real-desktop escape. Increase `--window-timeout` for a slow first build. Desktop
-screenshots also report the client-window count and warn when it is zero. If
-`xdotool` is missing, capture still succeeds and warns that the count is
-unavailable instead of reporting a possible escape. See the [desktop session guidance](README.md#running-development-commands-in-a-desktop-session)
-for the session environment and isolation limits.
+`desktop exec` waits a bounded time for a client window. If none appears while the command
+is running, it stops the process group and warns of a possible escape to the real desktop.
+Increase `--window-timeout` for slow first builds. Desktop screenshots report the
+client-window count and warn when it is zero; if `xdotool` is missing, capture still
+succeeds and warns that the count is unavailable. See
+[desktop session guidance](README.md#running-development-commands-in-a-desktop-session)
+for environment and isolation details.
 
-Finally, remind the user to restart the agent so the `pickforge-lab` MCP tools load, and that `session_status` over MCP is the quickest end-to-end check.
+Remind the user to restart the agent so `pickforge-lab` MCP tools load, and note that
+`session_status` over MCP is the fastest end-to-end check.
 
-Session logs: desktop, browser and Android logs are retained after teardown; runtime sockets, locks, permits, profiles and temporary data are removed once processes stop. Failed starts keep logs and an error record. There is no automatic pruning. After explicit destroy, use `pickforge-lab session prune --older-than 7d` or `--all-stopped`. Age is measured from successful teardown. Pruning keeps registry-backed sessions, symlinks, unknown data and legacy directories without `stopped.json`.
+Desktop, browser, and Android session logs stay on disk after teardown while runtime
+sockets, locks, permits, ephemeral profiles, and temporary files are removed once processes
+stop. Failed starts keep logs and an error record. Logs are never pruned automatically:
+after destroying sessions, run `pickforge-lab session prune --older-than 7d` or
+`--all-stopped`. Age starts at successful teardown (`stopped.json`). Pruning keeps
+registry-backed sessions, symlinks, unknown files, and legacy directories without
+`stopped.json`.
 
 ## Report back
 
-Tell the user: install location and version, which agent config was updated, which system packages were installed or are still missing, whether the AVD and the optional lab user exist, and the doctor result. Keep it short and honest — unresolved `[missing]` checks are not "non-blockers", they are setup the user still has to approve.
+Report the install location and version, which agent config changed, which system packages
+were installed or remain missing, whether the AVD and optional lab user exist, and the
+`doctor` result. Keep it direct and accurate: unresolved `[missing]` checks are pending
+setup items the user must approve, not non-blockers.

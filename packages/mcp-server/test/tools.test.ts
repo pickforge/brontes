@@ -131,8 +131,8 @@ describe("artifact report", () => {
     });
     expect(result.isError).toBeFalsy();
     const report = parseToolJson(result).report as string;
-    expect(report.indexOf("Step 1 — mcp / desktop_click")).toBeLessThan(
-      report.indexOf("Step 2 — mcp / desktop_type"),
+    expect(report.indexOf("Step 1: mcp / desktop_click")).toBeLessThan(
+      report.indexOf("Step 2: mcp / desktop_type"),
     );
     expect(report).toContain("[REDACTED]");
     expect(report).not.toContain(PLANTED_TOKEN);

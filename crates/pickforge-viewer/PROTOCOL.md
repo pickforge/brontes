@@ -1,9 +1,8 @@
 # pickforge-viewer host protocol
 
-`pickforge-viewer` shows one lab session in a native window. A TypeScript viewer
-host starts it as a child process and talks to it over stdio. This file is the
-contract between the two sides. #340 implements watching. #341 adds taking
-control: the control messages below and input to the session display.
+`pickforge-viewer` renders one lab session in a native Linux window. A TypeScript viewer
+host spawns it as a child process and communicates over stdio. This file defines the
+contract between both sides (#340 watching, #341 control and session input).
 
 ## Launch
 
@@ -19,182 +18,160 @@ pickforge-viewer \
   [--label TEXT] [--title TEXT]
 ```
 
-- `--display` is the session's owned Xvfb display. The host verifies it before
-  launch. The viewer refuses a display equal to its own `DISPLAY`.
-- The viewer connects to the session display through `/tmp/.X11-unix/X<N>`
-  with empty authorization. It never reads `XAUTHORITY` or `~/.Xauthority` for
-  it.
-- `--xvfb-pid` and `--xvfb-start-ticks` identify the Xvfb process. A different
-  start time at launch is refused with exit 3 and error code `xvfb-mismatch`.
-  A change after launch is treated as session end.
-- `--width` and `--height` are the session size in pixels.
-- `--class` is the Wayland `app_id` and the X11 `WM_CLASS` instance and class.
-- `--thumbnail-width` is the thumbnail width in logical pixels.
-- `--placement host` means the host moves and resizes the window through the
-  compositor, so the viewer asks before it changes size. `--placement self`
-  means the viewer resizes itself and reports the result. The default is
-  `self`.
-- `--label` is the session id and project folder, for example
-  `desk-1a2b3c · my-app`. The viewer removes control, format, bidi and line or
-  paragraph separator characters and keeps at most 256 characters.
-- `--title` is the activity title that the agent set for the session, for
-  example `Pickforge GitHub issues`. The viewer cleans it like `--label` and
-  keeps at most 80 characters. An empty title after cleaning means no title.
-- `--thumbnail-width` defaults to 384. `--label` and `--title` are optional.
-  All other flags are required.
-- The window and Paste use the caller's environment (`WAYLAND_DISPLAY` or
-  `DISPLAY`) with its normal authorization. The session display is used only
-  for capture and input.
+- `--display`: the session's owned Xvfb display, verified by the host before launch. The
+  viewer refuses any display matching its own `DISPLAY`.
+- Session connection: connects through `/tmp/.X11-unix/X<N>` with empty authorization and
+  never reads `XAUTHORITY` or `~/.Xauthority` for the session display.
+- `--xvfb-pid` and `--xvfb-start-ticks`: identify the Xvfb process. A start-time mismatch
+  at launch exits `3` with error code `xvfb-mismatch`; a mismatch after launch is treated
+  as session end.
+- `--width` and `--height`: session size in pixels.
+- `--class`: Wayland `app_id` and X11 `WM_CLASS` instance and class.
+- `--thumbnail-width`: thumbnail width in logical pixels (default `384`).
+- `--placement host`: the host moves and resizes the window via the compositor, so the
+  viewer asks before changing size. `--placement self`: the viewer resizes itself and
+  reports the result. The default is `self`.
+- `--label`: optional session id and project folder (for example, `desk-1a2b3c · my-app`).
+  Control, format, bidi, and line/paragraph separator characters are stripped; capped at
+  256 characters.
+- `--title`: optional agent-set activity title (for example, `Pickforge GitHub issues`).
+  Sanitized like `--label` and capped at 80 characters. Empty after sanitization means no
+  title.
+- Required flags: all flags except `--thumbnail-width`, `--label`, and `--title`.
+- Host environment: window creation and Paste use the caller's `WAYLAND_DISPLAY` or
+  `DISPLAY` with normal authorization. The session display is used strictly for capture and
+  input.
 
 Other entry points:
 
-- `brontes-viewer --version` prints `brontes-viewer <version>` and exits 0.
-- `pickforge-viewer --protocol-version` prints `pickforge-viewer-protocol <protocolVersion>`
-  and exits 0. The CLI checks both `--version` and `--protocol-version` so a source build
-  never accepts an older release binary whose package version matches (#491).
-- `pickforge-viewer --self-test` runs headless checks that need no display
-  (scaler goldens, protocol framing) and exits 0 on success.
+- `brontes-viewer --version`: prints `brontes-viewer <version>` and exits `0`.
+- `pickforge-viewer --protocol-version`: prints
+  `pickforge-viewer-protocol <protocolVersion>` and exits `0`. The CLI checks both
+  `--version` and `--protocol-version` so a source build never accepts an older binary with
+  the same package version (#491).
+- `pickforge-viewer --self-test`: runs headless checks that need no display (scaler
+  goldens, protocol framing) and exits `0` on success.
 
-Exit codes: 0 after `closed`, `shutdown`, or stdin end of file; 1 for an
-internal or event loop failure after an `error` event; 2 for invalid
-arguments; 3 when the session display cannot be opened or is refused; 4 when no
-host window system is available or the window cannot be created.
+Exit codes: `0` after `closed`, `shutdown`, or stdin EOF; `1` on internal or event-loop
+failure after emitting `error`; `2` on invalid arguments; `3` when the session display is
+refused or cannot be opened; `4` when no host window system is available or window creation
+fails.
 
-Error codes in the `error` event: `display-refused`, `xvfb-mismatch`,
-`display-open`, `no-window-system`, `window`, `event-loop`, `internal`.
+`error` event codes: `display-refused`, `xvfb-mismatch`, `display-open`,
+`no-window-system`, `window`, `event-loop`, `internal`.
 
 ## Framing
 
-- stdin carries commands from the host. stdout carries events to the host.
-- Each message is one JSON object on one line, UTF-8, at most 64 KiB.
-- stderr carries human-readable logs only. It never carries frames, attention
-  message text, input, or pasted text.
-- Each side ignores unknown fields. An unknown `cmd` or `event` is logged and
-  ignored.
-- End of file on stdin means the host is gone. The viewer then exits within one
-  second.
+- `stdin` carries commands from host to viewer; `stdout` carries events from viewer to host.
+- Each message is one UTF-8 JSON object per line, at most 64 KiB.
+- `stderr` carries human logs only, never frames, attention text, input, or pasted text.
+- Both sides ignore unknown fields; an unknown `cmd` or `event` is logged and ignored.
+- Stdin EOF means the host exited; the viewer exits within 1 second.
 
 ## Events (viewer to host)
 
 | Event | Fields | Meaning |
 | --- | --- | --- |
-| `ready` | `version`, `pid`, `backend` (`"wayland"` or `"x11"`), `scale` | The window is mapped and the first frame is drawn. |
-| `mode` | `mode` (`"thumbnail"`, `"expanded"`, `"fullscreen"`) | The window changed mode, including after a host `setMode` that changed it. |
-| `expandRequested` | none | The user clicked the thumbnail. Sent only with `--placement host`. |
-| `collapseRequested` | none | The user chose Collapse or pressed Esc in watch mode. Sent only with `--placement host`. |
-| `closed` | none | The user closed the window. The viewer exits after this event. |
-| `sessionEnded` | `reason` (`"x11-eof"` or `"xvfb-gone"`) | The viewer saw the session end. It keeps the last frame and shows "Session ended". |
-| `error` | `code`, `message` | A fatal error. The viewer exits after this event. |
-| `takeRequested` | none | The user pressed Take control in the bar or the attention banner. Never sent while a grant is live. A second press within 10 s of an unanswered request sends nothing. |
-| `returnRequested` | `reason` (`"button"` or `"closed"`) | The user pressed Return control, or closed the window while holding control. Sent after the viewer released every held key and button. With `"closed"`, the viewer then sends `closed` and exits. |
-| `hover` | `inside` (boolean) | In thumbnail mode only: `true` on the first pointer motion inside the window, `false` when the pointer leaves it. The viewer also sends `false` when it leaves thumbnail mode while `inside` was `true`. It never repeats the same value. Motion, not pointer enter, starts a hover, so a window that moves under a still pointer does not report one. Hover never grants control and never sends input to the session. |
-| `hidden` | `hidden` (boolean) | In thumbnail mode: `true` when the user hides the PiP card (pausing capture and showing the compact restore pill), `false` when restored. Never grants control and never sends input to the session. |
-| `stackHiddenRequested` | `hidden` (boolean) | In thumbnail mode: user requested hiding or showing all PiP cards in this monitor's stack (`Shift+H`). Never grants control and never sends input to the session. |
-| `controlAck` | `leaseId`, `state` (`"granted"` or `"revoked"`) | The viewer applied a `control` command. For `"revoked"` it is sent after the release of held input, with the command's `leaseId`, which is empty for `"unavailable"`. |
+| `ready` | `version`, `pid`, `backend` (`"wayland"` or `"x11"`), `scale` | Window is mapped and first frame is drawn. |
+| `mode` | `mode` (`"thumbnail"`, `"expanded"`, `"fullscreen"`) | Window changed mode, including after a host `setMode` that changed it. |
+| `expandRequested` | none | User clicked the thumbnail (`--placement host` only). |
+| `collapseRequested` | none | User clicked Collapse or pressed Esc in watch mode (`--placement host` only). |
+| `closed` | none | User closed the window; viewer exits afterward. |
+| `sessionEnded` | `reason` (`"x11-eof"` or `"xvfb-gone"`) | Session ended; viewer keeps the last frame and displays `"Session ended"`. |
+| `error` | `code`, `message` | Fatal error; viewer exits afterward. |
+| `takeRequested` | none | User pressed Take control in the bar or banner. Never sent during a live grant; suppressed for 10 s after an unanswered request. |
+| `returnRequested` | `reason` (`"button"` or `"closed"`) | User pressed Return control or closed the window while controlling. Sent after releasing all held keys and buttons. On `"closed"`, viewer then emits `closed` and exits. |
+| `hover` | `inside` (boolean) | Thumbnail mode only: `true` on first pointer motion inside the window, `false` on leave or mode change while `inside` was `true`. Deduplicated. Triggered by motion rather than pointer enter, so a window moving under a stationary pointer does not trigger hover. Never grants control or forwards input. |
+| `hidden` | `hidden` (boolean) | Thumbnail mode: `true` when the user hides the PiP card (pausing capture and showing the compact restore pill), `false` when restored. Never grants control or forwards input. |
+| `stackHiddenRequested` | `hidden` (boolean) | Thumbnail mode: user requested hiding or showing all PiP cards in this monitor's stack (`Shift+H`). Never grants control or forwards input. |
+| `controlAck` | `leaseId`, `state` (`"granted"` or `"revoked"`) | Viewer applied a `control` command. For `"revoked"`, sent after releasing held input, echoing `leaseId` (empty for `"unavailable"`). |
 
 ## Commands (host to viewer)
 
 | Command | Fields | Meaning |
 | --- | --- | --- |
-| `setMode` | `mode` (`"thumbnail"` or `"expanded"`), optional `width`, `height` in logical pixels | The host placed the window. The viewer requests that inner size and updates its layout. The viewer drops a `setMode` that arrives before `ready`, so the host waits for `ready`. |
-| `status` | `code` (`"connecting"`, `"sessionEnded"`, `"stopping"`) | Show this status text. "Connecting" clears when the first frame is drawn. "Stopping" and "Session ended" stay. |
-| `sessionEnded` | none | The host saw the session end. Same display as the event. |
-| `shutdown` | none | Exit cleanly. Held input is released first. |
-| `attention` | `message` | Show a banner with the message and a highlighted Take control button. It changes neither mode nor focus. The viewer refuses a message over 500 characters or with control characters. |
-| `clearAttention` | none | Remove the banner. |
-| `setTitle` | `title` (string) | Show this activity title. An empty string clears it, and the viewer shows the label alone. The viewer removes format and bidi characters as for `--title`, and refuses a title over 80 characters or with control characters. |
-| `setHidden` | `hidden` (boolean) | Hide the thumbnail to its compact restore pill and immediately pause capture (`hidden: true`), or restore it and resume capture (`hidden: false`). Ignored while controlling or outside thumbnail mode when hiding. |
-| `setStackInfo` | `count` (integer 1..=256), `fanned` (boolean), `front` (boolean) | Collapsed PiP stack state on this monitor. When `front` is `true`, `fanned` is `false`, and `count > 1`, the thumbnail strip shows a `+(count - 1)` stack count pill. |
-| `pulse` | `x`, `y` | An agent click completed at this session pixel. The viewer draws a short ember ring there, only in its own window. A point past the session edge moves to the edge, as X moves the pointer there. The viewer ignores a pulse while the human holds control and after the session ended. `x` and `y` are integers from 0 to 32767. |
-| `control` | `state: "granted"`, `leaseId`, `grantMs` | Input is allowed until now plus `grantMs` on a monotonic clock. Each renewal re-sends it with the same `leaseId` and extends the grant. The viewer clears the banner. A grant in thumbnail mode expands the window as a thumbnail click does. `leaseId` is 1 to 128 bytes without control characters. `grantMs` is a positive integer; a value over 120000 counts as 120000. The viewer ignores a grant after the session ended or when it cannot send input. |
-| `control` | `state: "revoked"`, `leaseId`, `reason` (`"returned"`, `"lease-lost"`, `"session-ended"`, `"stopping"`, `"unavailable"`) | Release all held input, stop forwarding, acknowledge, and show the watch bar. `"unavailable"` answers a `takeRequested` that the host could not grant, with an empty `leaseId`. A revoke with a missing or unknown field still revokes. |
+| `setMode` | `mode` (`"thumbnail"` or `"expanded"`), optional `width`, `height` in logical pixels | Host placed the window; viewer requests that inner size and updates layout. Dropped if received before `ready`, so the host waits for `ready`. |
+| `status` | `code` (`"connecting"`, `"sessionEnded"`, `"stopping"`) | Display status text. `"Connecting"` clears on first frame; `"Stopping"` and `"Session ended"` stay. |
+| `sessionEnded` | none | Host detected session end; same UI state as the `sessionEnded` event. |
+| `shutdown` | none | Release held input and exit cleanly. |
+| `attention` | `message` | Show banner with message and highlighted Take control button without changing mode or focus. Rejects messages over 500 characters or with control characters. |
+| `clearAttention` | none | Remove the attention banner. |
+| `setTitle` | `title` (string) | Set activity title; empty string clears it so only `--label` shows. Strips format and bidi characters like `--title`; rejects titles over 80 characters or with control characters. |
+| `setHidden` | `hidden` (boolean) | Collapse the thumbnail to its compact restore pill and immediately pause capture (`hidden: true`), or restore it and resume capture (`hidden: false`). Ignored while controlling, or when hiding outside thumbnail mode. |
+| `setStackInfo` | `count` (integer 1..=256), `fanned` (boolean), `front` (boolean) | Collapsed PiP stack state on this monitor. When `front` is `true`, `fanned` is `false`, and `count > 1`, the strip displays a `+(count - 1)` pill. |
+| `pulse` | `x`, `y` | Completed agent click at session pixel `(x, y)` (integers `0..=32767`). Draws a short ember ring in the viewer window only; points past the session edge move to the edge, as X moves the pointer there. Ignored during human control or after session end. |
+| `control` | `state: "granted"`, `leaseId`, `grantMs` | Allow input until `now + grantMs` (monotonic clock; positive integer capped at `120000`). Renewals repeat `leaseId` and extend the grant. Clears the attention banner; a grant in thumbnail mode expands the window as a thumbnail click does. `leaseId` is 1 to 128 bytes without control characters. Ignored after session end or when input is unavailable. |
+| `control` | `state: "revoked"`, `leaseId`, `reason` (`"returned"`, `"lease-lost"`, `"session-ended"`, `"stopping"`, `"unavailable"`) | Release all held input, stop forwarding, send `controlAck`, and restore the watch bar. `"unavailable"` answers a denied `takeRequested` with empty `leaseId`. Missing or unknown fields still revoke. |
 
 ## Control
 
-- No socket and no other channel can grant control or inject input. Only the
-  host's `control` command grants it. The host grants control after a
-  `takeRequested`, or at startup of `pickforge-lab watch --control`, where
-  the user asked for control explicitly. The viewer does not check this.
-- The viewer sends input through XTEST on its own connection to the session
-  display, and only while a grant is live and the window is expanded or
-  fullscreen. Without XTEST or XKB the viewer stays watch only and offers no
-  Take control.
-- The viewer stops input on its own when a grant expires without renewal, on
-  stdin end of file, on `shutdown`, on session end, and on close. Each time it
-  releases every key and button it holds. Focus loss and a change to thumbnail
-  release held input too, but keep control.
-- The host sends a revoke when it loses the lease, waits at most 1 s for
-  `controlAck`, and otherwise kills the viewer.
+- Only the host's `control` command grants input; no socket or other channel can grant
+  control or inject input. The host sends it after `takeRequested`, or on startup of
+  `pickforge-lab watch --control` where the user asked for control explicitly. The viewer
+  does not verify the origin.
+- Input goes over XTEST on the viewer's session display connection, only while a grant is
+  live and the window is expanded or fullscreen. Without XTEST or XKB, the viewer stays
+  read-only and hides Take control.
+- The viewer stops input automatically when a grant expires without renewal, on stdin EOF,
+  `shutdown`, session end, and window close, releasing all held keys and buttons each
+  time. Focus loss and collapsing to thumbnail also release held input while keeping the
+  grant active.
+- When the host loses a lease, it sends `control` revoke, waits up to 1 second for
+  `controlAck`, and kills the viewer if it does not answer.
 
 ## Window behavior
 
-- Thumbnail: `--thumbnail-width` logical pixels wide, session aspect ratio, no
-  controls. A click expands the window and is never forwarded, even while
-  controlling. A 32 logical pixel strip at the top shows a status indicator dot
-  (idle, live activity, attention, ended, or hidden), the title at the left, the
-  muted session id, a `+N` stack count pill when this is the front card of a
-  collapsed stack, and a Hide/Show action button at the right. Hovering lifts
-  the strip highlight and 1 logical pixel card border smoothly. Without a title
-  it shows the label alone. The strip height is fixed, because the host stacks
-  collapsed viewers so that the strip of each one stays visible.
-- Window title: `<title> · <label> · Pickforge viewer`, without the parts that
-  are absent.
-- Expanded: a 32 logical pixel bar at the top with Fullscreen, Collapse and
-  Close, and Take control at the left when control is offered. The free space
-  between the buttons shows the title and then the muted session id, or the
-  label alone without a title. The caption shortens the title with an ellipsis
-  first and is dropped before any button. The controlling bar shows it too. Close sends
+- **Thumbnail:** `--thumbnail-width` logical pixels wide, matching session aspect ratio,
+  with no session input forwarding. Clicking expands the window and never forwards input,
+  even during control. A fixed 32 logical pixel top strip shows a status dot (idle, live
+  activity, attention, ended, or hidden), the title (or label alone if no title), muted
+  session id, a `+N` stack count pill on the front card of a collapsed stack, and a
+  Hide/Show button. Hovering highlights the strip and 1 logical pixel border. Strip height
+  is fixed so the host can stack collapsed viewers with every strip visible.
+- **Window title:** `<title> · <label> · Pickforge viewer`, omitting absent parts.
+- **Expanded:** 32 logical pixel top bar with Take control (when available) on the left and
+  Fullscreen, Collapse, and Close on the right. Remaining space shows the title and muted
+  session id (or label alone), truncating the title with an ellipsis first and hiding the
+  caption before any button. The controlling bar shows this caption too. Close emits
   `closed`. Esc collapses in watch mode.
-- Controlling: the bar shows only Return control and Paste at the left and
-  Fullscreen at the right, with an ember line under it. A narrow bar drops
-  Fullscreen first, then Paste. Every key, Esc too, goes to the
-  session, so Esc neither collapses nor leaves fullscreen. Closing the window
-  through the compositor returns control first. Pointer positions map through
-  the current scale and letterbox; clicks on the bar or the letterbox stay in
-  the viewer. A button pressed in the image is released in the session
-  wherever the pointer is let go. Text comes from the host's composed key text
-  and IME commits, so dead keys and input methods work in any host layout.
-- Paste: only a click on Paste reads the host clipboard, once. There is no
-  shortcut. The viewer asks for UTF-8 text only and waits at most 1 s. It
-  types nothing for an empty clipboard, another format, or text over 4096
-  characters. It drops one trailing line break (`\n`, `\r\n` or `\r`), types
-  tabs and other line breaks as Tab and Return, and refuses text with other
-  control characters. A held Control, Alt or Super is released for each
-  character, Tab and line break, and a held Shift for each Tab and line
-  break, so text never triggers a shortcut. It types 32 characters per
-  step and checks control before each step, so a revoke, an expired grant,
-  Return control, collapse, close, stdin end of file or session end stops it
-  within one step. A read still running starts no further step and reads no
-  further byte, and its result is dropped. On Wayland, a stop after the viewer asked the source for
-  the text can still let the source write into a pipe that the viewer closes
-  unread. On Wayland the viewer uses data-control where the compositor
-  offers it. Without it, such as on GNOME, it reads the selection that the
-  compositor sends to the focused viewer window: it notes each selection's
-  text types and asks for the text only after the click, preferring
-  `text/plain;charset=utf-8`, then `UTF8_STRING`, then `text/plain`. It
-  drops the selection when the window loses keyboard focus, and a click
-  that ends without focus shows "Paste unavailable". A compositor with
-  neither shows "Paste unavailable", and stderr names the setup step that
-  failed. A click while a paste runs does
-  nothing, and while a read that never answered still runs, a click shows
-  "Paste unavailable". Paste sends no event, and the text never crosses
-  stdio.
-- Attention banner: at the top of the image, below the bar. The message wraps
-  to at most three lines and ends with an ellipsis when it is longer. The
-  thumbnail shows the message without the button, because a thumbnail click
-  only expands. The banner hides while controlling.
-- Click pulse: a ring that grows from 4 to 20 logical pixels and fades out
-  in 500 ms, mapped through the current scale and letterbox and clipped to
-  the image. It shows in every mode. A new pulse replaces the running one.
-- Fullscreen: the viewer handles it itself and reports `mode`. Esc or the
-  Fullscreen button leaves it.
-- Status text sits in the bottom-left corner: "Connecting", "Session ended",
-  "Stopping". "Control unavailable" after a revoke with `"unavailable"`, and
-  "Control ended" after `"lease-lost"` or an expired grant, show for 4 s
-  unless a host status is shown. So do "Nothing to paste", "Too long to
-  paste" and "Paste unavailable" after a refused paste.
-- The viewer never takes keyboard focus on its own. Esc works once the
-  compositor focuses the window, for example after a click.
-- Capture pauses while the window is occluded or minimized. Wayland reports no
-  occlusion to winit, so there the viewer pauses when a redraw waits more than
-  500 ms for a frame callback, and resumes with a full fetch.
+- **Controlling:** top bar shows Return control and Paste on the left, Fullscreen on the
+  right, and an ember underline. Narrow bars drop Fullscreen first, then Paste. All keys
+  (including Esc) forward to the session, so Esc neither collapses nor leaves fullscreen.
+  Closing via the compositor returns control first. Pointer coordinates map through
+  current scale and letterbox; clicks on the bar or letterbox stay in the viewer. A button
+  pressed inside the image releases in the session wherever the pointer is released. Text
+  uses host composed key text and IME commits so dead keys and input methods work across
+  layouts.
+- **Paste:** triggered only by clicking Paste (no shortcut). Reads UTF-8 text from the host
+  clipboard once with a 1 s timeout. Skips empty clipboards, non-UTF-8 formats, and text
+  over 4096 characters. Drops one trailing line break (`\n`, `\r\n`, or `\r`), types tabs
+  and internal line breaks as Tab and Return, and rejects other control characters.
+  Releases held Control, Alt, or Super before each character, Tab, or line break (and Shift
+  before Tab and line break) so pasting never triggers shortcuts. Types 32 characters per
+  step, rechecking control before each step so revoke, expiry, Return control, collapse,
+  close, stdin EOF, or session end stops within one step. An in-flight read starts no
+  further step, reads no further byte, and drops its result; on Wayland, a stop after
+  requesting text can still let the source write to a pipe that the viewer closes unread.
+  Uses Wayland data-control when offered; otherwise (such as GNOME) reads the selection
+  sent to the focused viewer window, noting each selection's text types and requesting
+  text only after the click, preferring `text/plain;charset=utf-8`, then `UTF8_STRING`,
+  then `text/plain`, and clearing the selection on focus loss. Shows `"Paste unavailable"`
+  if a click ends without focus, if the compositor supports neither method (with stderr
+  naming the failed setup step), or while a read that never answered is still running.
+  Clicks while pasting are ignored. Paste emits no event and never sends text over stdio.
+- **Attention banner:** sits below the bar at the top of the image. Wraps up to three lines
+  with an ellipsis if longer. Thumbnail mode omits the button because clicking the
+  thumbnail expands it. Hidden while controlling.
+- **Click pulse:** ember ring expanding from 4 to 20 logical pixels and fading over 500 ms,
+  mapped through scale and letterbox and clipped to the image. Shown in all modes; a new
+  pulse replaces the active one.
+- **Fullscreen:** handled by the viewer and reported via `mode`. Esc or Fullscreen exits it.
+- **Status text:** bottom-left corner shows `"Connecting"`, `"Session ended"`, or
+  `"Stopping"`. Transient 4 s notices (when no host status is active) show
+  `"Control unavailable"` (revoke `"unavailable"`), `"Control ended"` (`"lease-lost"` or
+  expired grant), `"Nothing to paste"`, `"Too long to paste"`, and `"Paste unavailable"`.
+- **Focus:** viewer never steals keyboard focus; Esc works once the compositor focuses it,
+  for example after a click.
+- **Capture pause:** pauses when occluded or minimized. Because Wayland does not report
+  occlusion to `winit`, Wayland pauses when a redraw waits over 500 ms for a frame callback
+  and resumes with a full capture.

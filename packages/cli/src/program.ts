@@ -68,9 +68,9 @@ function registerProvisioningCommands(program: Command): void {
   program
     .command("doctor")
     .description(
-      "Check dependencies and dedicated lab resources. In text and JSON modes, " +
-        "exit 1 if any required check is missing or --fix fails; otherwise exit 0. " +
-        "Warnings alone do not fail. Checks describe the state before repairs.",
+      "Check dependencies and dedicated lab resources. Exits 1 in text or JSON mode " +
+        "if any required check is missing or --fix fails, otherwise 0. " +
+        "Warnings do not fail. Checks report state before repairs.",
     )
     .option("--json", "machine-readable output")
     .option("--fix", "apply repairs (privileged ones need --yes or a prompt)")
@@ -867,8 +867,7 @@ function registerUpdateCommand(program: Command): void {
     .description(
       "Install the latest published release when its manifest has a valid " +
         "signature: the standalone bundle, or the npm package and the Rust " +
-        "binaries next to pickforge-lab. " +
-        "Pickforge never updates on its own.",
+        "binaries next to pickforge-lab. Pickforge never updates on its own.",
     )
     .option("--check", "report the latest release and change nothing")
     .option("--json", "machine-readable output")
@@ -943,26 +942,29 @@ export function buildProgram(): Command {
     .version(version)
     .addHelpText("after", `
 Support: verified Linux x86_64 desktop and API 37 x86_64 Android emulator journeys.
-Android: SDK, ADB, emulator, system image, dedicated AVD and working KVM required
-for the tested setup. Beta.1: 3072 MiB guest RAM passed once; 2 GB failed twice.
-3 GB is not a portable minimum or automatic default.
-Headed Chrome/Chromium lab: available, but public browser journey unverified.
-macOS arm64: Rust pickforge doctor/init/evidence only, no lab.
-Verified harnesses: Claude Code, Codex, Pi (requires pi-mcp-adapter).
-React Native, native iOS, Windows lab and unlisted combinations: unsupported
-by the published evidence. See https://github.com/pickforge/pickforge#support-matrix
-Fatal-error telemetry (CLI and MCP server): disabled by default, with no Sentry
-initialization or telemetry network traffic. Only PICKFORGE_TELEMETRY=1, true,
-or on enables it (case-insensitive; surrounding whitespace ignored). Any other
-value or unset disables it. Enabled reports send redacted error messages and
-stack traces (which may include command output), plus OS, Node.js, and app
-versions to Sentry. No product analytics, breadcrumbs, or performance tracing.
-In 0.7.1, PICKLAB_TELEMETRY is still a fallback only when PICKFORGE_TELEMETRY is unset,
-with the same values and one deprecation warning per process.
-Update check: a global install asks GitHub for the latest release at most once
-in 24 hours, after a text command, and prints one note when a newer one exists.
-CI or any value of PICKFORGE_NO_UPDATE_CHECK turns it off. Nothing updates on
-its own: pickforge-lab update installs the release.
+Android: SDK, ADB, emulator, system image, dedicated AVD, and working KVM required
+  for the tested setup. Beta.1: 3072 MiB guest RAM passed once; 2 GB failed twice.
+  3 GB is not a portable minimum or automatic default.
+Headed Chrome/Chromium lab: available; public browser journey unverified.
+macOS arm64: Rust pickforge doctor/init/evidence only; no lab support.
+Verified harnesses: Claude Code, Codex, and Pi (requires pi-mcp-adapter).
+React Native, native iOS, Windows lab, and unlisted combinations: unsupported
+  by the published evidence.
+Support matrix: https://github.com/pickforge/brontes#support-matrix
+
+Fatal-error telemetry (CLI and MCP server): off by default, with no Sentry
+  initialization or telemetry network traffic. Only PICKFORGE_TELEMETRY=1, true,
+  or on enables it (case-insensitive; surrounding whitespace ignored). Any other
+  value or unset disables it. Enabled reports send redacted error messages and
+  stack traces (which may include command output), plus OS, Node.js, and app
+  versions to Sentry. No product analytics, breadcrumbs, or performance tracing.
+  In 0.7.1, PICKLAB_TELEMETRY stays a fallback only when PICKFORGE_TELEMETRY is
+  unset, with the same values and one deprecation warning per process.
+
+Update check: a global install checks GitHub for the latest release at most once
+  every 24 hours after a passing text command and prints one note when a newer
+  release exists. CI or any value of PICKFORGE_NO_UPDATE_CHECK disables it.
+  Nothing updates on its own. Run pickforge-lab update to install a release.
 `);
 
   registerProvisioningCommands(program);
