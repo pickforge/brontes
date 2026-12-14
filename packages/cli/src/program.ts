@@ -86,8 +86,8 @@ function registerProvisioningCommands(program: Command): void {
           import("./update/install.js"),
           import("./update/notice.js"),
         ]);
-        const installed = findInstall(packageRoot) !== undefined;
-        console.log(`Update: ${updateStatus(process.env, version, installed)}`);
+        const install = findInstall(packageRoot);
+        console.log(`Update: ${updateStatus(process.env, version, install !== undefined, install?.manager !== "bundle")}`);
       }
     });
 
@@ -247,6 +247,10 @@ function registerWatchAndBrowserCommands(program: Command): void {
   // Internal, undocumented commands spawned by pickforge-lab itself — not a
   // supported public CLI surface.
   const internal = program.command("internal", { hidden: true });
+
+  internal.command("update-notice", { hidden: true }).action(async () => {
+    await updateNotice();
+  });
 
   internal
     .command("viewer-host", { hidden: true })
@@ -863,17 +867,22 @@ function registerMcpCommands(program: Command): void {
 
 function registerUpdateCommand(program: Command): void {
   program
+    .command("uninstall")
+    .description("Remove standalone commands and binaries. Keep data and agent settings.")
+    .option("--dry-run", "show what would be removed")
+    .option("--json", "machine-readable output")
+    .action(async (opts) => {
+      const { runUninstall } = await import("./commands/update.js");
+      process.exitCode = await runUninstall(opts, packageRoot);
+    });
+
+  program
     .command("update")
-    .description(
-      "Install the latest published release when its manifest has a valid " +
-        "signature: the standalone bundle, or the npm package and the Rust " +
-        "binaries next to pickforge-lab. " +
-        "Pickforge never updates on its own.",
-    )
+    .description("Install the latest signed standalone release. Brontes never updates on its own.")
     .option("--check", "report the latest release and change nothing")
     .option("--json", "machine-readable output")
     .action(async (opts) => {
-      const [{ runUpdate }, { runPackageManager }, { httpsFetch, UPDATE_PUBLIC_KEY }] = await Promise.all([
+      const [{ runUpdate }, { runArchiveTool }, { httpsFetch, UPDATE_PUBLIC_KEY }] = await Promise.all([
         import("./commands/update.js"),
         import("./update/install.js"),
         import("./update/release.js"),
@@ -885,7 +894,7 @@ function registerUpdateCommand(program: Command): void {
         packageRoot,
         platform: process.platform,
         arch: process.arch,
-        run: runPackageManager,
+        run: runArchiveTool,
         env: process.env,
       });
     });
@@ -899,6 +908,7 @@ const NO_UPDATE_NOTICE = new Set([
   "internal",
   "mcp",
   "update",
+  "uninstall",
   "doctor",
   "browser devtools-mcp",
 ]);
@@ -913,9 +923,9 @@ export function withoutNotice(action: Command): boolean {
 }
 
 /** After a text command that passed, tells the user about a newer release. */
-async function updateNotice(action: Command): Promise<void> {
+async function updateNotice(action?: Command): Promise<void> {
   const failed = process.exitCode !== undefined && process.exitCode !== 0;
-  if (failed || action.opts().json === true || withoutNotice(action)) {
+  if (failed || (action && (action.opts().json === true || withoutNotice(action)))) {
     return;
   }
   const [{ findInstall }, { afterCommand }, { httpsFetch, UPDATE_PUBLIC_KEY }] = await Promise.all([
@@ -923,13 +933,16 @@ async function updateNotice(action: Command): Promise<void> {
     import("./update/notice.js"),
     import("./update/release.js"),
   ]);
+  const install = findInstall(packageRoot);
   await afterCommand({
     fetch: httpsFetch(`pickforge/${version}`, { stoppableDns: true }),
     publicKey: UPDATE_PUBLIC_KEY,
     current: version,
     env: process.env,
     now: Date.now,
-    installed: findInstall(packageRoot) !== undefined,
+    installed: install !== undefined,
+    legacy: install?.manager !== "bundle",
+    createHome: action === undefined,
     note: (line) => console.error(`note: ${line}`),
   });
 }
@@ -950,7 +963,7 @@ Headed Chrome/Chromium lab: available, but public browser journey unverified.
 macOS arm64: Rust pickforge doctor/init/evidence only, no lab.
 Verified harnesses: Claude Code, Codex, Pi (requires pi-mcp-adapter).
 React Native, native iOS, Windows lab and unlisted combinations: unsupported
-by the published evidence. See https://github.com/pickforge/pickforge#support-matrix
+by the published evidence. See https://github.com/pickforge/brontes#support-matrix
 Fatal-error telemetry (CLI and MCP server): disabled by default, with no Sentry
 initialization or telemetry network traffic. Only PICKFORGE_TELEMETRY=1, true,
 or on enables it (case-insensitive; surrounding whitespace ignored). Any other
@@ -961,8 +974,8 @@ In 0.7.1, PICKLAB_TELEMETRY is still a fallback only when PICKFORGE_TELEMETRY is
 with the same values and one deprecation warning per process.
 Update check: a global install asks GitHub for the latest release at most once
 in 24 hours, after a text command, and prints one note when a newer one exists.
-CI or any value of PICKFORGE_NO_UPDATE_CHECK turns it off. Nothing updates on
-its own: pickforge-lab update installs the release.
+CI, BRONTES_NO_UPDATE_CHECK or PICKFORGE_NO_UPDATE_CHECK turns it off. Nothing updates on
+its own. Use brontes update to install the release.
 `);
 
   registerProvisioningCommands(program);

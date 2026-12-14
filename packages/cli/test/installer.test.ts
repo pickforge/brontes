@@ -173,7 +173,7 @@ beforeAll(async () => {
   if (packed.code !== 0) {
     throw new Error(`npm pack failed: ${describeFailure(packed)}`);
   }
-  const [entry] = JSON.parse(packed.stdout) as Array<{ filename: string }>;
+  const [entry] = Object.values(JSON.parse(packed.stdout) as Record<string, { filename: string }>);
   tarball = path.join(packDir, entry.filename);
   if (!fs.existsSync(tarball)) {
     throw new Error(`packed tarball not found at ${tarball}`);
@@ -292,7 +292,7 @@ describe("install.sh", () => {
   }, NETWORK_TIMEOUT);
 
   it(
-    "refuses unsupported Rust targets after installing the TypeScript commands",
+    "refuses unsupported targets before installing any commands",
     async () => {
       const { home, dir } = makeCase("sh-unsupported-target");
       const prefix = path.join(dir, "prefix");
@@ -316,11 +316,9 @@ describe("install.sh", () => {
       });
 
       expect(result.code).toBe(1);
-      expect(result.stderr).toContain("not available for Plan9 wasm64");
-      expect(result.stderr).toContain(
-        "brontes-lab and brontes-mcp were installed and still work",
-      );
-      expect(fs.existsSync(path.join(prefix, "bin", "brontes-lab"))).toBe(true);
+      expect(result.stderr).toContain("no standalone Brontes build for Plan9 wasm64");
+      expect(result.stderr).not.toMatch(/npm|bun/);
+      expect(fs.existsSync(path.join(prefix, "bin", "brontes-lab"))).toBe(false);
       expect(fs.existsSync(path.join(prefix, "bin", "brontes"))).toBe(false);
     },
     NETWORK_TIMEOUT,
@@ -330,6 +328,8 @@ describe("install.sh", () => {
     const { home, dir } = makeCase("sh-bun-no-node");
     const fakeBin = path.join(dir, "bin");
     const bunCalled = path.join(dir, "bun-called");
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.symlinkSync("/usr/bin/uname", path.join(fakeBin, "uname"));
     writeExecutable(
       path.join(fakeBin, "bun"),
       [
@@ -543,7 +543,7 @@ const BUNDLE = "brontes-bundle-linux-x86_64.tar.gz";
 // What install.sh runs in a standalone install. No JavaScript runtime and no minisign.
 const INSTALL_TOOLS = [
   "awk", "basename", "cat", "chmod", "cp", "curl", "cut", "dirname", "env", "grep", "gzip", "head",
-  "ln", "mkdir", "mktemp", "mv", "rm", "sed", "sh", "sha256sum", "tar", "tr", "uname", "wc",
+  "ln", "mkdir", "mktemp", "mv", "readlink", "rm", "sed", "sh", "sha256sum", "tar", "tr", "uname", "wc",
 ];
 
 /** A folder with links to `INSTALL_TOOLS` and nothing else, to be the whole PATH. */
@@ -686,14 +686,12 @@ describe("install.sh standalone install", () => {
     expect((await install()).code).toBe(0);
     const bin = path.join(prefix, "bin");
     fs.rmSync(path.join(bin, "pickforge-viewer"));
-    fs.rmSync(path.join(bin, "brontes"));
-    writeExecutable(path.join(bin, "brontes"), versionScript("pickforge 1.2.3"));
     fs.rmSync(release, { recursive: true });
     writeBundleRelease(release, "1.3.0");
     const expectPrevious = async (): Promise<void> => {
       expect(marker()).toBe("1.2.3");
       expect(await reported("brontes-lab")).toBe("1.2.3");
-      expect(fs.lstatSync(path.join(bin, "brontes")).isFile()).toBe(true);
+      expect(fs.lstatSync(path.join(bin, "brontes")).isSymbolicLink()).toBe(true);
       expect(fs.existsSync(path.join(bin, "pickforge-viewer"))).toBe(false);
       expect(leftovers()).toEqual([]);
     };
@@ -724,6 +722,50 @@ describe("install.sh standalone install", () => {
     expect(retry.code, describeFailure(retry)).toBe(0);
     expect(marker()).toBe("1.3.0");
     expect(await reported("pickforge-viewer")).toBe("pickforge-viewer 1.3.0");
+  });
+
+  it("recovers a stale installer PID but leaves running and unrelated locks alone", async () => {
+    const { prefix, install } = standalone("bundle-lock");
+    const file = path.join(prefix, "bin", ".pickforge-update.lock");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "other");
+    expect((await install()).code).toBe(1);
+    expect(fs.readFileSync(file, "utf8")).toBe("other");
+    fs.unlinkSync(file);
+    fs.symlinkSync(String(process.pid), file);
+    expect((await install()).code).toBe(1);
+    expect(fs.readlinkSync(file)).toBe(String(process.pid));
+    fs.unlinkSync(file);
+    fs.symlinkSync("2147483647", file);
+    const bundle = path.join(prefix, "lib", "brontes");
+    fs.symlinkSync("missing/target", bundle);
+    expect((await install()).stderr).toContain(`leaving ${bundle} untouched`);
+    expect(fs.readlinkSync(bundle)).toBe("missing/target");
+    fs.unlinkSync(bundle);
+    expect((await install()).code).toBe(0);
+    expect(fs.readdirSync(path.dirname(file))).not.toContain(".pickforge-update.lock");
+  });
+
+  it("migrates alongside a package without replacing its commands or changing data", async () => {
+    const { dir, env, tools, prefix, install } = standalone("migration");
+    const old = path.join(prefix, "bin", "pickforge");
+    writeExecutable(old, versionScript("other product"));
+    const blocked = await install();
+    expect(blocked.code).toBe(1);
+    expect(blocked.stderr).toContain("--migrate");
+    const home = path.join(dir, "home");
+    const state = path.join(home, ".pickforge", "lab");
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(state, "config.json"), "user settings");
+    const result = await run("/bin/sh", [installScript, "--migrate"], {
+      cwd: dir,
+      env: env({ HOME: home, PATH: `${prefix}/bin:${tools}`, BRONTES_INSTALL_DIR: "", BRONTES_INSTALL_RUNTIME: "npm" }),
+    });
+    expect(result.code, describeFailure(result)).toBe(0);
+    expect(result.stdout).toContain("first on PATH");
+    expect(fs.existsSync(path.join(home, ".local/brontes/bin/brontes"))).toBe(true);
+    expect(fs.readFileSync(old, "utf8")).toContain("other product");
+    expect(fs.readFileSync(path.join(state, "config.json"), "utf8")).toBe("user settings");
   });
 
   it("checks update.json with minisign against the release key, and fails closed", async () => {
@@ -785,7 +827,7 @@ describe("install.sh standalone install", () => {
     const other = await install({ PATH: `${fakeBin}:${tools}` });
     expect(other.code).toBe(1);
     expect(other.stderr).toContain("there is no standalone Brontes build for Plan9 wasm64");
-    expect(other.stderr).toContain("BRONTES_INSTALL_RUNTIME=npm or bun");
+    expect(other.stderr).not.toMatch(/npm|bun/);
   });
 });
 
