@@ -770,11 +770,20 @@ fn a_non_utf8_entry_is_described_without_a_command() {
     let temp = TempDir::new().unwrap();
     let state_dir = temp.path().join("projects").join("app-0000");
     std::fs::create_dir_all(&state_dir).unwrap();
-    let name = std::ffi::OsStr::from_bytes(b"bad-\xff-name").to_os_string();
-    std::fs::write(state_dir.join(&name), b"x").unwrap();
-
-    let error = state::claim_layout(&state_dir).unwrap_err().to_string();
-    assert!(error.contains("not valid UTF-8"), "{error}");
+    let path = state_dir.join(std::ffi::OsStr::from_bytes(b"bad-\xff-name"));
+    let error = match std::fs::write(&path, b"x") {
+        Ok(()) => {
+            let error = state::claim_layout(&state_dir).unwrap_err().to_string();
+            assert!(error.contains("not valid UTF-8"), "{error}");
+            error
+        }
+        Err(error) => {
+            // A filesystem like APFS rejects the entry before claim_layout
+            // can read it. Exercise the same remedy with the original bytes.
+            assert_eq!(error.raw_os_error(), Some(libc::EILSEQ), "{error}");
+            state::manual_action(&path, "cannot be stored on this filesystem")
+        }
+    };
     assert!(!error.contains("mv -n"), "{error}");
     assert!(error.contains("Move it aside yourself"), "{error}");
     assert!(!state_dir.join("layout.json").exists());

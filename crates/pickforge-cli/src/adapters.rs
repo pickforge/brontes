@@ -208,16 +208,22 @@ impl IntegrationPack {
     /// Next.js 16+ runtime MCP pack: wires `next-devtools-mcp` and installs
     /// one short Next.js workflow skill.
     pub fn nextjs() -> Self {
+        let bundled = crate::tools::bundled_nextjs();
+        let required_tools = if bundled.is_some() {
+            Vec::new()
+        } else {
+            vec!["node".into(), "next-devtools-mcp".into()]
+        };
         Self {
             name: "pickforge-nextjs".into(),
             version: 1,
             mcp_servers: vec![McpServerSpec {
                 name: "pickforge-nextjs".into(),
-                command: "npx".into(),
-                args: vec!["-y".into(), "next-devtools-mcp@latest".into()],
+                command: bundled.unwrap_or_else(|| "next-devtools-mcp".into()),
+                args: Vec::new(),
                 harness_args: Vec::new(),
             }],
-            required_tools: vec!["node".into(), "npx".into()],
+            required_tools,
             workflows: vec![WorkflowSpec {
                 name: "pickforge-nextjs".into(),
                 content: include_bytes!("../assets/skills/pickforge-nextjs/SKILL.md").to_vec(),

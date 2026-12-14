@@ -12,7 +12,7 @@ import { verifyMinisign } from "./minisign.js";
  */
 export const UPDATE_PUBLIC_KEY = "RWSa1Yc10JwwvQDesxm+iErBoVyt2cJhcM7CnP3oCpNNyD5XgzTFEkHZ";
 
-const RELEASES = "https://github.com/pickforge/pickforge/releases";
+const RELEASES = "https://github.com/pickforge/brontes/releases";
 /** The manifest of the latest published release. */
 export const MANIFEST_URL = `${RELEASES}/latest/download/update.json`;
 const MANIFEST_LIMIT = 64 * 1024;

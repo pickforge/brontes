@@ -4,7 +4,7 @@
 
 ## Changes
 
-- The native viewer, browser tab and offline reports now use the Brontes cyclops portrait.
+- The native viewer, browser tab and offline reports now use the Brontes cyclops portrait with an orange play button.
 
 - Desktop pointer and key input now verify that the display still belongs to the session's
   own Xvfb before sending events (matching text typing). If another X server took the

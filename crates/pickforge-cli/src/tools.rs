@@ -8,6 +8,25 @@ use std::time::{Duration, Instant};
 
 use crate::env::Environment;
 
+/// The signed Linux bundle includes a private launcher and its runtime.
+/// Other installations can use an existing Next.js MCP server on PATH.
+pub fn bundled_nextjs() -> Option<String> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let root = crate::update::bundle_root(&exe)?;
+    let launcher = root.join("bin/brontes-nextjs-mcp");
+    if !launcher.symlink_metadata().ok()?.is_file()
+        || !root.join("runtime/node").is_file()
+        || !root
+            .join("app/node_modules/next-devtools-mcp/dist/index.js")
+            .is_file()
+    {
+        return None;
+    }
+    launcher.to_str().map(str::to_owned)
+}
+
+pub const NEXTJS_SETUP: &str = "Add next-devtools-mcp 0.4.2 to your project's development dependencies and put its node_modules/.bin on PATH for Brontes and your agent.";
+
 /// Minimum Node.js version required by `next-devtools-mcp` (v20.19.0+).
 pub const NEXTJS_MIN_NODE_VERSION: (u64, u64, u64) = (20, 19, 0);
 pub const NEXTJS_MIN_NODE_VERSION_STR: &str = "20.19.0";

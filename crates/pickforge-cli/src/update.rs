@@ -1,11 +1,7 @@
 //! Signed self-update for the standalone Rust CLI (`pickforge update` / `brontes update`).
 //!
-//! When a sibling `brontes-lab` or `pickforge-lab` binary is installed next to
-//! this executable, `update` delegates to it so the lab package and all sibling
-//! binaries move together under one lock. Otherwise (for example on macOS arm64
-//! or a Rust-only Linux install), this module verifies `update.json` against
-//! `update.json.minisig`, checks SHA-256 and `--version`, keeps `<exe>.prev`,
-//! and atomically replaces the executable.
+//! Linux bundles delegate to their own lab launcher under the bundle lock.
+//! A single binary verifies the manifest, size, hash and version before replacement.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -22,12 +18,12 @@ use thiserror::Error;
 /// The minisign public key that signs `update.json` in GitHub Releases.
 pub const UPDATE_PUBLIC_KEY: &str = "RWSa1Yc10JwwvQDesxm+iErBoVyt2cJhcM7CnP3oCpNNyD5XgzTFEkHZ";
 
-const RELEASES_BASE: &str = "https://github.com/pickforge/pickforge/releases";
+const RELEASES_BASE: &str = "https://github.com/pickforge/brontes/releases";
 const MANIFEST_LIMIT: usize = 64 * 1024;
 const SIGNATURE_LIMIT: usize = 4 * 1024;
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
-const LOCK_FILE: &str = ".pickforge-update.lock";
+const BACKUP_PREFIX: &str = ".brontes.prev-";
 
 #[derive(Debug, Error)]
 pub enum UpdateError {
@@ -172,35 +168,202 @@ pub fn download_url(version: &str, name: &str) -> String {
     format!("{RELEASES_BASE}/download/v{version}/{name}")
 }
 
-/// Sibling `brontes-lab` or `pickforge-lab` installed next to `exe_path`.
-pub fn find_sibling_lab(exe_path: &Path) -> Option<PathBuf> {
-    let dir = exe_path.parent()?;
-    for name in ["brontes-lab", "pickforge-lab"] {
-        let candidate = dir.join(name);
-        if fs::symlink_metadata(&candidate).is_ok() {
-            return Some(candidate);
-        }
+pub const MIGRATION: &str = "Migrate alongside existing packages with curl -fsSL https://pickforge.dev/install.sh | sh -s -- --migrate";
+
+/// Run only the launcher inside the installed Linux bundle. A global bin
+/// directory can contain an old package or another product under either name.
+pub fn bundle_root(exe: &Path) -> Option<&Path> {
+    let bin = exe.parent()?;
+    let root = bin.parent()?;
+    if !root.ends_with("lib/brontes") || !bin.ends_with("bin") || !exe.ends_with("brontes") {
+        return None;
     }
-    None
+    let marker = root.join("brontes-bundle.json");
+    if !fs::symlink_metadata(&marker).ok()?.is_file() {
+        return None;
+    }
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(marker).ok()?).ok()?;
+    (data["format"] == 1 && data["name"] == "brontes-bundle" && data["target"] == "linux-x86_64")
+        .then_some(root)
 }
 
-/// Delegate `update` to a sibling lab CLI, preserving stdout/stderr and exit code.
-pub fn delegate_to_lab(lab_bin: &Path, check_only: bool, json: bool) -> Result<i32, UpdateError> {
-    let mut cmd = Command::new(lab_bin);
-    cmd.arg("update");
-    if check_only {
-        cmd.arg("--check");
+pub fn delegate_to_lab(root: &Path, args: &[&str]) -> Result<i32, UpdateError> {
+    let lab = root.join("bin/brontes-lab");
+    if !fs::symlink_metadata(&lab)?.is_file() {
+        return Err(UpdateError::Message(
+            "invalid Brontes bundle launcher".into(),
+        ));
     }
-    if json {
-        cmd.arg("--json");
-    }
-    let status = cmd.status().map_err(|err| {
-        UpdateError::Message(format!(
-            "failed to run sibling {}: {err}",
-            lab_bin.display()
-        ))
-    })?;
+    let status = Command::new(lab).args(args).status()?;
     Ok(status.code().unwrap_or(1))
+}
+
+/// Both the original and current Apple silicon installers use one regular
+/// executable and one exact, relative alias.
+pub fn is_single_install(exe: &Path) -> bool {
+    exe.ends_with("bin/brontes")
+        && fs::symlink_metadata(exe).is_ok_and(|m| m.is_file())
+        && fs::read_link(exe.with_file_name("pickforge")).is_ok_and(|p| p == Path::new("brontes"))
+}
+
+// A single rename publishes both the backup and its checksum. Legacy
+// brontes.prev files have no proof of ownership. Never run or replace them.
+fn managed_backups(bin: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut backups = Vec::new();
+    for entry in fs::read_dir(bin)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(hash) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(BACKUP_PREFIX))
+        else {
+            continue;
+        };
+        if is_valid_sha256_hex(hash)
+            && entry.file_type()?.is_file()
+            && sha256_hex(&fs::read(entry.path())?) == hash
+        {
+            backups.push(entry.path());
+        }
+    }
+    backups.sort();
+    Ok(backups)
+}
+
+pub fn uninstall_single(exe: &Path, dry_run: bool) -> Result<Vec<PathBuf>, UpdateError> {
+    if !is_single_install(exe) {
+        return Err(UpdateError::Message(
+            "Cannot verify the standalone Brontes command and its pickforge alias. Nothing was removed.".into(),
+        ));
+    }
+    let _lock = if dry_run {
+        None
+    } else {
+        Some(acquire_lock(exe.parent().unwrap())?)
+    };
+    if !is_single_install(exe) {
+        return Err(UpdateError::Message(
+            "Installation changed. Nothing was removed.".into(),
+        ));
+    }
+    let mut paths = managed_backups(exe.parent().unwrap())?;
+    paths.extend([exe.with_file_name("pickforge"), exe.to_path_buf()]);
+    if !dry_run {
+        for path in &paths {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(paths)
+}
+
+/// Linux shares the lab's notice cache, opt-outs and lock. The single-file
+/// installation has no lab, so it uses its own signed lookup and daily limit.
+pub fn after_command(env: &crate::Environment) {
+    if [
+        "CI",
+        "BRONTES_NO_UPDATE_CHECK",
+        "PICKFORGE_NO_UPDATE_CHECK",
+        "PICKLAB_NO_UPDATE_CHECK",
+    ]
+    .iter()
+    .any(|key| env.var(key).is_some_and(|s| !s.is_empty()))
+    {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe().and_then(fs::canonicalize) else {
+        return;
+    };
+    if let Some(root) = bundle_root(&exe) {
+        if !lab_notice_cached(env) {
+            let _ = delegate_to_lab(root, &["internal", "update-notice"]);
+        }
+    } else if is_single_install(&exe) {
+        let Ok(state) = crate::state::state_root(env) else {
+            return;
+        };
+        let current = env!("CARGO_PKG_VERSION");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if let Some(latest) = single_notice(
+            &state,
+            now,
+            current,
+            &CurlFetcher::new(current),
+            UPDATE_PUBLIC_KEY,
+        ) {
+            eprintln!(
+                "note: brontes {latest} is available (this is {current}). Run 'brontes update'."
+            );
+        }
+    }
+}
+
+// Skip launching Node only when a recent, completed lookup owes no notice.
+// The lab still owns all writes, retries and signature checks.
+fn lab_notice_cached(env: &crate::Environment) -> bool {
+    let home = ["BRONTES_HOME", "PICKFORGE_HOME", "PICKLAB_HOME"]
+        .iter()
+        .find_map(|key| env.var(key))
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env.home_dir().map(|p| p.join(".pickforge/lab")));
+    let Some(home) = home else {
+        return false;
+    };
+    let Ok(bytes) = fs::read(home.join("update-check.json")) else {
+        return false;
+    };
+    let Ok(cache) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let recent = |value: &serde_json::Value| {
+        value
+            .as_u64()
+            .and_then(|at| now.checked_sub(at))
+            .is_some_and(|age| age < 86_400_000)
+    };
+    cache["pending"] != true
+        && recent(&cache["checkedAt"])
+        && (cache["latest"].is_null() || recent(&cache["noticedAt"]))
+}
+
+fn single_notice(
+    state: &Path,
+    now: u64,
+    current: &str,
+    fetcher: &dyn Fetcher,
+    key: &str,
+) -> Option<String> {
+    let mut file = open_lock_file(&state.join(".brontes-update-check")).ok()?;
+    file.try_lock().ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata().ok()?.nlink() != 1 {
+            return None;
+        }
+    }
+    let mut last = String::new();
+    (&file).take(32).read_to_string(&mut last).ok()?;
+    if let Ok(then) = last.parse::<u64>() {
+        if now >= then && now - then < 86400 {
+            return None;
+        }
+    }
+    // Record attempts even when offline. No failure can fail the command.
+    use std::io::Seek;
+    file.rewind().ok()?;
+    file.set_len(0).ok()?;
+    write!(file, "{now}").ok()?;
+    let manifest = fetch_release(fetcher, key, Duration::from_secs(2)).ok()?;
+    select_asset(&manifest, std::env::consts::OS, std::env::consts::ARCH).ok()?;
+    is_newer(&manifest.version, current).then_some(manifest.version)
 }
 
 fn parse_core_semver(text: &str) -> Option<(u64, u64, u64)> {
@@ -285,10 +448,18 @@ pub fn latest_release(
     fetcher: &dyn Fetcher,
     public_key: &str,
 ) -> Result<ReleaseManifest, UpdateError> {
-    let body = fetcher.fetch(&manifest_url(), MANIFEST_LIMIT, LOOKUP_TIMEOUT)?;
+    fetch_release(fetcher, public_key, LOOKUP_TIMEOUT)
+}
+
+fn fetch_release(
+    fetcher: &dyn Fetcher,
+    public_key: &str,
+    timeout: Duration,
+) -> Result<ReleaseManifest, UpdateError> {
+    let body = fetcher.fetch(&manifest_url(), MANIFEST_LIMIT, timeout)?;
     let manifest = parse_manifest(&body)?;
     let sig_url = download_url(&manifest.version, "update.json.minisig");
-    let sig_bytes = fetcher.fetch(&sig_url, SIGNATURE_LIMIT, LOOKUP_TIMEOUT)?;
+    let sig_bytes = fetcher.fetch(&sig_url, SIGNATURE_LIMIT, timeout)?;
     let sig_text = std::str::from_utf8(&sig_bytes)
         .map_err(|_| UpdateError::Message("the update signature is not valid UTF-8".into()))?;
     verify_minisign(&body, sig_text, public_key)?;
@@ -341,13 +512,18 @@ fn open_lock_file(lock_path: &Path) -> io::Result<File> {
 }
 
 fn acquire_lock(bin_dir: &Path) -> Result<LockGuard, UpdateError> {
-    let lock_path = bin_dir.join(LOCK_FILE);
-    let file = open_lock_file(&lock_path)?;
+    // Lock the existing directory on Unix. A regular lock file would
+    // conflict with the Linux installer's PID symlink in a shared prefix.
+    #[cfg(unix)]
+    let file = File::open(bin_dir)?;
+    // Windows cannot open a directory as a regular file. Keep the existing lock path.
+    #[cfg(not(unix))]
+    let file = open_lock_file(&bin_dir.join(".pickforge-update.lock"))?;
     match file.try_lock() {
         Ok(()) => Ok(LockGuard { _file: file }),
         Err(TryLockError::WouldBlock) => Err(UpdateError::Message(format!(
             "another pickforge update is running ({})",
-            lock_path.display()
+            bin_dir.display()
         ))),
         Err(TryLockError::Error(err)) => Err(UpdateError::Io(err)),
     }
@@ -447,12 +623,6 @@ fn backup_current(target: &Path, staging_prev: &Path) -> Result<(), UpdateError>
     Ok(())
 }
 
-fn previous_path(target: &Path) -> PathBuf {
-    let mut name = target.as_os_str().to_os_string();
-    name.push(".prev");
-    PathBuf::from(name)
-}
-
 /// Run a standalone signed self-update for the current Rust binary.
 pub fn run_standalone_update(
     fetcher: &dyn Fetcher,
@@ -464,6 +634,7 @@ pub fn run_standalone_update(
             version: cfg.current_version.to_string(),
         });
     }
+    let (asset_name, entry) = select_asset(&manifest, cfg.os, cfg.arch)?;
     if cfg.check_only {
         return Ok(UpdateResult::Available {
             current: cfg.current_version.to_string(),
@@ -471,17 +642,16 @@ pub fn run_standalone_update(
         });
     }
 
-    let (asset_name, entry) = select_asset(&manifest, cfg.os, cfg.arch)?;
     let bin_dir = cfg.target_exe.parent().ok_or_else(|| {
         UpdateError::Message(format!(
             "cannot resolve install directory for {}",
             cfg.target_exe.display()
         ))
     })?;
-    let prev = previous_path(cfg.target_exe);
-    validate_target_files(cfg.target_exe, &prev)?;
-
     let _lock = acquire_lock(bin_dir)?;
+    let hash = sha256_hex(&fs::read(cfg.target_exe)?);
+    let prev = bin_dir.join(format!("{BACKUP_PREFIX}{hash}"));
+    validate_target_files(cfg.target_exe, &prev)?;
     // Another updater may have finished while this process fetched update.json.
     // Recheck the binary on disk under the lock so we never overwrite `.prev`.
     if let Some(on_disk) = probe_installed_version(cfg.target_exe) {
@@ -510,9 +680,7 @@ pub fn run_standalone_update(
     write_executable(&staged_new, &data)?;
     probe_staged_version(&staged_new, &manifest.version)?;
     backup_current(cfg.target_exe, &staged_prev)?;
-
-    fs::rename(&staged_prev, &prev)?;
-    fs::rename(&staged_new, cfg.target_exe)?;
+    replace_binary(cfg.target_exe, &staged_new, &staged_prev, &prev)?;
 
     Ok(UpdateResult::Updated {
         from: cfg.current_version.to_string(),
@@ -521,11 +689,37 @@ pub fn run_standalone_update(
     })
 }
 
+fn replace_binary(
+    target: &Path,
+    staged_new: &Path,
+    staged_prev: &Path,
+    prev: &Path,
+) -> Result<(), UpdateError> {
+    let bin_dir = target.parent().unwrap();
+    let older = managed_backups(bin_dir)?;
+    if prev.try_exists()? && !older.iter().any(|path| path == prev) {
+        return Err(UpdateError::Message(format!(
+            "Leaving unrecognized backup {} untouched",
+            prev.display()
+        )));
+    }
+    fs::rename(staged_prev, prev)?;
+    fs::rename(staged_new, target)?;
+    for path in older {
+        if path != prev && is_single_install(target) {
+            // A cleanup failure must not report the completed update as failed.
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    Ok(())
+}
+
 pub fn format_update_text(result: &UpdateResult) -> String {
     match result {
         UpdateResult::Current { version } => format!("pickforge {version} is up to date\n"),
         UpdateResult::Available { current, latest } => {
-            format!("pickforge {latest} is available (this is {current}); run 'pickforge update'\n")
+            format!("pickforge {latest} is available (this is {current}); run 'brontes update'\n")
         }
         UpdateResult::Updated { from, to, kept } => {
             let mut out = format!("updated pickforge {from} to {to}\n");
@@ -592,19 +786,69 @@ mod tests {
     }
 
     #[test]
-    fn find_sibling_lab_prefers_brontes_lab_over_pickforge_lab() {
+    fn ignores_unrelated_lab_commands_and_requires_a_bundle_marker() {
         let temp = TempDir::new().unwrap();
-        let exe = temp.path().join("pickforge");
-        fs::write(&exe, b"exe").unwrap();
-        assert_eq!(find_sibling_lab(&exe), None);
+        let root = temp.path().join("lib/brontes");
+        let exe = root.join("bin/brontes");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("bin/brontes-lab"), b"unrelated").unwrap();
+        assert_eq!(bundle_root(&exe), None);
+        fs::write(
+            root.join("brontes-bundle.json"),
+            br#"{"format":1,"name":"brontes-bundle","target":"linux-x86_64"}"#,
+        )
+        .unwrap();
+        assert_eq!(bundle_root(&exe), Some(root.as_path()));
+    }
 
-        let pf_lab = temp.path().join("pickforge-lab");
-        fs::write(&pf_lab, b"lab").unwrap();
-        assert_eq!(find_sibling_lab(&exe), Some(pf_lab));
+    #[cfg(unix)]
+    #[test]
+    fn single_uninstall_requires_the_installer_alias_and_keeps_unknown_backups() {
+        let temp = TempDir::new().unwrap();
+        let bin = temp.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let exe = bin.join("brontes");
+        let alias = bin.join("pickforge");
+        fs::write(&exe, b"installed").unwrap();
+        fs::write(bin.join("brontes.prev"), b"unrelated").unwrap();
+        assert!(uninstall_single(&exe, false).is_err());
+        std::os::unix::fs::symlink("brontes", &alias).unwrap();
+        let expected = vec![alias, exe.clone()];
+        assert_eq!(uninstall_single(&exe, true).unwrap(), expected);
+        assert!(exe.exists());
+        assert_eq!(uninstall_single(&exe, false).unwrap(), expected);
+        assert!(!exe.exists());
+        assert_eq!(fs::read(bin.join("brontes.prev")).unwrap(), b"unrelated");
+    }
 
-        let br_lab = temp.path().join("brontes-lab");
-        fs::write(&br_lab, b"lab").unwrap();
-        assert_eq!(find_sibling_lab(&exe), Some(br_lab));
+    #[test]
+    #[cfg(unix)]
+    fn single_update_keeps_unmarked_backup_and_recovers_after_interruption() {
+        let temp = TempDir::new().unwrap();
+        let bin = temp.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let target = bin.join("brontes");
+        fs::write(&target, b"old-binary").unwrap();
+        std::os::unix::fs::symlink("brontes", bin.join("pickforge")).unwrap();
+        let legacy = bin.join("brontes.prev");
+        fs::write(&legacy, b"unmarked").unwrap();
+        let prev = bin.join(format!("{BACKUP_PREFIX}{}", sha256_hex(b"old-binary")));
+        fs::hard_link(&target, &prev).unwrap();
+        let cfg = StandaloneUpdateConfig {
+            current_version: "0.8.0",
+            target_exe: &target,
+            os: "linux",
+            arch: "x86_64",
+            public_key: TEST_PUBLIC_KEY,
+            check_only: false,
+        };
+        run_standalone_update(&signed_fetcher(TEST_BINARY.to_vec()), &cfg).unwrap();
+        assert_eq!(fs::read(&prev).unwrap(), b"old-binary");
+        assert_eq!(fs::read(&target).unwrap(), TEST_BINARY);
+        uninstall_single(&target, false).unwrap();
+        assert!(!prev.exists());
+        assert_eq!(fs::read(legacy).unwrap(), b"unmarked");
+        assert_eq!(fs::read_dir(bin).unwrap().count(), 1);
     }
 
     #[test]
@@ -640,6 +884,18 @@ mod tests {
         );
         responses.insert(download_url("0.9.0", "pickforge-linux-x86_64"), asset_bytes);
         FakeFetcher { responses }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn single_notice_requires_a_signed_release_and_limits_even_failed_lookups() {
+        let temp = TempDir::new().unwrap();
+        let fetch = signed_fetcher(vec![]);
+        let check = |now, key| single_notice(temp.path(), now, "0.7.1", &fetch, key);
+        assert_eq!(check(1, UPDATE_PUBLIC_KEY), None);
+        assert_eq!(check(2, TEST_PUBLIC_KEY), None);
+        assert_eq!(check(86401, TEST_PUBLIC_KEY).as_deref(), Some("0.9.0"));
+        assert_eq!(check(86402, TEST_PUBLIC_KEY), None);
     }
 
     #[test]
@@ -704,6 +960,8 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let target = temp.path().join("pickforge");
         fs::write(&target, b"old-binary").unwrap();
+        let legacy = temp.path().join("pickforge.prev");
+        fs::write(&legacy, b"unmarked").unwrap();
 
         let bad_fetcher = signed_fetcher(b"#!/bin/sh\necho \"corrupted!!!\"\n".to_vec());
         let err = run_standalone_update(
@@ -734,7 +992,10 @@ mod tests {
             },
         )
         .unwrap();
-        let prev = previous_path(&target);
+        let prev = temp
+            .path()
+            .join(format!("{BACKUP_PREFIX}{}", sha256_hex(b"old-binary")));
+        assert_eq!(fs::read(&legacy).unwrap(), b"unmarked");
         assert_eq!(
             result,
             UpdateResult::Updated {
@@ -772,9 +1033,6 @@ mod tests {
     #[test]
     fn acquire_lock_blocks_concurrent_holder_and_recovers_after_drop() {
         let temp = TempDir::new().unwrap();
-        // Even if a prior crashed process left the lock file on disk, the OS
-        // advisory lock is free and a retry succeeds.
-        fs::write(temp.path().join(LOCK_FILE), b"999999\n").unwrap();
         let guard = acquire_lock(temp.path()).unwrap();
         let err = acquire_lock(temp.path())
             .err()
@@ -784,6 +1042,10 @@ mod tests {
             .contains("another pickforge update is running"));
         drop(guard);
         assert!(acquire_lock(temp.path()).is_ok());
+        #[cfg(unix)]
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+        #[cfg(not(unix))]
+        assert!(temp.path().join(".pickforge-update.lock").is_file());
     }
 
     #[test]

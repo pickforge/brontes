@@ -226,8 +226,8 @@ async function classifyExistingAlias(
  * Remove the alias published by `ensureChromeTmpAlias`. Only a symlink that
  * resolves to this session's own temp directory is unlinked; a missing alias is
  * fine, and anything else at that path (a real directory, a symlink elsewhere)
- * is reported as a cleanup failure instead of being removed. The per-uid root
- * is removed only once it is empty.
+ * is reported as a cleanup failure instead of being removed. Keep the shared
+ * root because another session may have checked it but not linked its alias yet.
  *
  * @internal Exported for tests only.
  */
@@ -250,13 +250,6 @@ export async function removeChromeTmpAlias(layout: BrowserRuntimeLayout): Promis
     throw new Error(`Refusing to remove unowned browser temp alias: ${layout.chromeTmpDir}`);
   }
   await fs.promises.unlink(layout.chromeTmpDir);
-  try {
-    await fs.promises.rmdir(path.dirname(layout.chromeTmpDir));
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTEMPTY")) {
-      throw error;
-    }
-  }
 }
 
 async function makeRuntimeDirs(layout: BrowserRuntimeLayout): Promise<void> {

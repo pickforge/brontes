@@ -4,8 +4,8 @@
 # Linux x86_64: installs the standalone bundle, which needs no Node.js, npm
 # or bun, into ${BRONTES_INSTALL_DIR:-~/.local}: commands in bin, the bundle
 # in lib/brontes. macOS arm64: installs the Rust brontes binary into bin.
-# BRONTES_INSTALL_RUNTIME=npm|bun or BRONTES_INSTALL_FROM_TARBALL installs the
-# npm package with that package manager instead.
+# --migrate installs alongside an older package in ~/.local/brontes.
+# BRONTES_INSTALL_FROM_TARBALL is reserved for the Linux candidate smoke.
 #
 # The signed update.json names the release and the SHA-256 of each file.
 # When minisign is installed, update.json must have a valid signature;
@@ -16,7 +16,7 @@ set -eu
 # The minisign key that signs update.json. It is UPDATE_PUBLIC_KEY in
 # packages/cli/src/update/release.ts, and a test keeps the two the same.
 UPDATE_PUBLIC_KEY="RWSa1Yc10JwwvQDesxm+iErBoVyt2cJhcM7CnP3oCpNNyD5XgzTFEkHZ"
-RELEASES_URL="https://github.com/pickforge/pickforge/releases"
+RELEASES_URL="https://github.com/pickforge/brontes/releases"
 BUNDLE_COMMANDS="brontes brontes-viewer brontes-lab brontes-mcp pickforge pickforge-viewer pickforge-lab pickforge-mcp"
 
 warned_legacy_envs=""
@@ -58,15 +58,10 @@ fail() {
 }
 
 resolve_package_spec() {
-  package_spec="@pickforge/brontes@latest"
   install_env FROM_TARBALL
   tarball="${env_value}"
-  if [ "${tarball}" != "" ]; then
-    if [ ! -f "${tarball}" ]; then
-      fail "BRONTES_INSTALL_FROM_TARBALL points to a missing file: ${tarball}"
-    fi
-    package_spec="${tarball}"
-  fi
+  [ -f "${tarball}" ] || fail "BRONTES_INSTALL_FROM_TARBALL points to a missing file: ${tarball}"
+  package_spec="${tarball}"
 }
 
 resolve_runtime() {
@@ -78,9 +73,7 @@ resolve_runtime() {
     elif command -v npm >/dev/null 2>&1; then
       runtime="npm"
     else
-      echo "error: installing the npm package needs bun or Node.js >= 20 with npm." >&2
-      echo "Install one of them and re-run this script." >&2
-      exit 1
+      fail "no package manager for the candidate tarball"
     fi
   fi
 }
@@ -139,14 +132,11 @@ install_with_bun() {
 
 install_with_npm() {
   if ! command -v npm >/dev/null 2>&1; then
-    fail "BRONTES_INSTALL_RUNTIME=npm but npm is not installed"
+    fail "the selected candidate package manager is unavailable"
   fi
   echo "Installing ${package_spec} with npm..."
   if ! npm install --global "${package_spec}"; then
-    echo "error: npm install --global failed (see output above)." >&2
-    echo "If this was a permissions error, configure a user-writable prefix" >&2
-    echo "(npm config set prefix ~/.npm-global) and re-run. Do not use sudo." >&2
-    exit 1
+    fail "candidate package installation failed"
   fi
   bin_dir="$(npm prefix --global)/bin"
 }
@@ -252,12 +242,6 @@ probe_version() {
 # --- npm and bun installs ---------------------------------------------------
 
 install_rust_binary() {
-  resolve_target
-  if [ "${target}" = "" ]; then
-    echo "error: the Rust brontes binary is not available for ${kernel} ${machine}." >&2
-    echo "brontes-lab and brontes-mcp were installed and still work on this target." >&2
-    return 1
-  fi
   asset="brontes-${target}"
   install_env RELEASE_BASE_URL
   release_base_url="${env_value:-${RELEASES_URL}/download/v${version}}"
@@ -313,7 +297,7 @@ install_package() {
   case "${runtime}" in
     bun|npm) ;;
     *)
-      fail "unsupported BRONTES_INSTALL_RUNTIME \"${runtime}\" (expected bun or npm)"
+      fail "unsupported BRONTES_INSTALL_RUNTIME \"${runtime}\""
       ;;
   esac
   # A signature that applies is checked before the package manager runs.
@@ -329,7 +313,6 @@ install_package() {
     fi
     fetch_manifest "${manifest_version}"
     manifest_version="${version}"
-    [ "${tarball}" != "" ] || package_spec="@pickforge/brontes@${version}"
   fi
   case "${runtime}" in
     bun)
@@ -484,9 +467,85 @@ restore_bundle() {
     fi
   done
   rm -rf "${bundle_dir}"
-  if [ -e "${bundle_dir}.prev" ] || [ -L "${bundle_dir}.prev" ]; then
-    mv "${bundle_dir}.prev" "${bundle_dir}"
+  if [ -e "${temp_dir}/old" ] || [ -L "${temp_dir}/old" ]; then
+    mv "${temp_dir}/old" "${bundle_dir}"
   fi
+}
+
+conflict() {
+  fail "leaving $1 untouched. Choose an empty BRONTES_INSTALL_DIR or migrate with curl -fsSL https://pickforge.dev/install.sh | sh -s -- --migrate"
+}
+
+exists() {
+  [ -e "$1" ] || [ -L "$1" ]
+}
+
+matches_link() {
+  [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]
+}
+
+check_data_locations() {
+  bundle_path="$(readlink -f -- "${bundle_dir}")"
+  for data_dir in "${BRONTES_HOME:-}" "${PICKFORGE_HOME:-}" "${PICKLAB_HOME:-}" "${HOME}"; do
+    [ -d "${data_dir}" ] || continue
+    data_path="$(readlink -f -- "${data_dir}")"
+    case "${data_path}/" in
+      "${bundle_path}/"*) fail "move your data directory ${data_dir} outside ${bundle_dir} before reinstalling" ;;
+    esac
+  done
+}
+
+check_bundle_destination() {
+  exists "${bundle_dir}" || return 0
+  marker="${bundle_dir}/brontes-bundle.json"
+  [ ! -L "${bundle_dir}" ] || conflict "${bundle_dir}"
+  [ -f "${marker}" ] && [ ! -L "${marker}" ] || conflict "${bundle_dir}"
+  grep -qF '"format": 1,' "${marker}" || conflict "${bundle_dir}"
+  grep -qF '"name": "brontes-bundle"' "${marker}" || conflict "${bundle_dir}"
+  grep -qF '"target": "linux-x86_64"' "${marker}" || conflict "${bundle_dir}"
+  check_data_locations
+  for item in "${bundle_dir}"/* "${bundle_dir}"/.[!.]* "${bundle_dir}"/..?*; do
+    exists "${item}" || continue
+    case "${item##*/}" in
+      app|bin|runtime|brontes-bundle.json) ;;
+      *) conflict "${item}" ;;
+    esac
+  done
+}
+
+backup_commands() {
+  [ -w "${bin_dir}" ] || fail "cannot write to ${bin_dir}"
+  mkdir "${temp_dir}/prev-bin"
+  for name in ${BUNDLE_COMMANDS}; do
+    command_file="${bin_dir}/${name}"
+    exists "${command_file}" || continue
+    [ ! -d "${command_file}" ] || fail "${command_file} is a directory"
+    matches_link "${command_file}" "../lib/brontes/bin/${name}" || conflict "${command_file}"
+    cp -RPp "${command_file}" "${temp_dir}/prev-bin/${name}" || fail "could not keep a copy of ${command_file}"
+  done
+}
+
+# Use the same short-lived guard as the lab while checking a stale PID.
+# Never remove a regular file or a link with an unknown owner.
+claim_bundle_lock() {
+  lock_file="${bin_dir}/.pickforge-update.lock"
+  guard="${lock_file}.break"
+  ln -sT "$$" "${guard}" 2>/dev/null || fail "check ${guard} after all Brontes commands stop"
+  trap 'rm -f "${guard}"; rm -rf "${temp_dir}"' EXIT
+  trap 'exit 1' HUP INT TERM
+  if holder="$(readlink "${lock_file}" 2>/dev/null)"; then
+    case "${holder}" in
+      ""|0*|*[!0-9]*) conflict "${lock_file}" ;;
+    esac
+    [ "${holder}" -le 2147483647 ] || conflict "${lock_file}"
+    if [ -d /proc/self ] && [ ! -d "/proc/${holder}" ]; then
+      rm -f "${lock_file}"
+    fi
+  fi
+  ln -sT "$$" "${lock_file}" 2>/dev/null \
+    || fail "another Brontes installation or update may be running. Check ${lock_file} after all commands stop."
+  trap 'rm -f "${lock_file}"; rm -rf "${temp_dir}"' EXIT
+  rm -f "${guard}"
 }
 
 install_bundle() {
@@ -511,32 +570,27 @@ install_bundle() {
   probe_version "${staged}/bin/brontes-viewer" "brontes-viewer" "brontes-viewer ${version}" "pickforge-viewer ${version}" || exit 1
   probe_version "${staged}/bin/brontes-lab" "brontes-lab" "${version}" || exit 1
 
-  # Every command must be able to become a link, and the old ones are kept,
-  # before the install changes.
-  [ -w "${bin_dir}" ] || fail "cannot write to ${bin_dir}"
-  mkdir "${temp_dir}/prev-bin"
-  for name in ${BUNDLE_COMMANDS}; do
-    [ ! -d "${bin_dir}/${name}" ] || fail "${bin_dir}/${name} is a directory"
-    if [ -e "${bin_dir}/${name}" ] || [ -L "${bin_dir}/${name}" ]; then
-      cp -RPp "${bin_dir}/${name}" "${temp_dir}/prev-bin/${name}" \
-        || fail "could not keep a copy of ${bin_dir}/${name}"
-    fi
-  done
+  probe_version "${staged}/bin/brontes-mcp" "brontes-mcp" "${version}" || exit 1
+  claim_bundle_lock
+  check_bundle_destination
+  backup_commands
 
+  # Defer interruption until the old installation is safe again.
+  trap '' HUP INT TERM
   # The swap, the links and the live check succeed together, or all go back.
-  rm -rf "${bundle_dir}.prev"
   if [ -e "${bundle_dir}" ] || [ -L "${bundle_dir}" ]; then
-    mv "${bundle_dir}" "${bundle_dir}.prev"
+    mv "${bundle_dir}" "${temp_dir}/old"
   fi
   if ! activate_bundle; then
     restore_bundle
     fail "Brontes ${version} could not be installed; the previous install was put back"
   fi
-  rm -rf "${bundle_dir}.prev" "${temp_dir}"
+  rm -rf "${temp_dir}"
+  rm -f "${lock_file}"
   trap - EXIT HUP INT TERM
-  lab_bin="${bin_dir}/brontes-lab"
+  lab_bin="${bin_dir}/brontes"
   echo "Brontes ${version} installed: ${bin_dir}/brontes, brontes-lab, brontes-mcp and brontes-viewer."
-  echo "No Node.js is needed; the bundle in ${bundle_dir} has its own runtime."
+  echo "The bundle in ${bundle_dir} includes its own runtime."
 }
 
 install_macos_binary() {
@@ -550,9 +604,18 @@ install_macos_binary() {
   fetch_asset "${asset}"
   chmod 0755 "${temp_dir}/${asset}"
   probe_version "${temp_dir}/${asset}" "Rust binary" "brontes ${version}" "pickforge ${version}" || exit 1
-  mv "${temp_dir}/${asset}" "${bin_dir}/brontes"
-  # A link, so `brontes update` through either name replaces the one file.
-  link_command pickforge brontes
+  # The previous standalone installer used this exact pair as well.
+  if exists "${bin_dir}/pickforge" || exists "${bin_dir}/brontes"; then
+    [ -f "${bin_dir}/brontes" ] && [ ! -L "${bin_dir}/brontes" ] || conflict "${bin_dir}/brontes"
+    matches_link "${bin_dir}/pickforge" brontes || conflict "${bin_dir}/pickforge"
+    mv "${temp_dir}/${asset}" "${bin_dir}/brontes"
+  else
+    ln -s brontes "${bin_dir}/pickforge"
+    if ! mv "${temp_dir}/${asset}" "${bin_dir}/brontes"; then
+      rm -f "${bin_dir}/pickforge"
+      fail "could not install brontes"
+    fi
+  fi
   rm -rf "${temp_dir}"
   trap - EXIT HUP INT TERM
   lab_bin="${bin_dir}/brontes"
@@ -566,7 +629,7 @@ print_path_note() {
     echo "note: ${bin_dir} is not on your PATH; add it to run Brontes directly."
   elif [ "${resolved}" != "${lab_bin}" ]; then
     echo "note: \"${command_name}\" on PATH is ${resolved}; this install wrote ${lab_bin}."
-    echo "note: if those differ, remove the other install or reorder PATH."
+    echo "note: put ${bin_dir} first on PATH to use this installation."
   fi
 }
 
@@ -577,33 +640,50 @@ print_next_steps() {
   if [ "${target}" = "linux-x86_64" ]; then
     echo "  3. brontes-lab agents install <codex|claude-code|cursor|pi>"
   fi
-  echo "Flutter quickstart: https://github.com/pickforge/pickforge#quickstart"
+  echo "Flutter quickstart: https://github.com/pickforge/brontes#quickstart"
+}
+
+install_standalone() {
+  install_env RUNTIME
+  if [ "${env_value}" != "" ] && [ "$#" = 0 ]; then
+    fail "unset ${env_name} to install the standalone release or pass --migrate to keep the old install"
+  fi
+  install_env DIR
+  install_dir="${env_value:-${default_dir}}"
+  case "${install_dir}" in /*) ;; *) fail "BRONTES_INSTALL_DIR must be an absolute path" ;; esac
+  bin_dir="${install_dir}/bin"
+  if [ "${target}" = linux-x86_64 ]; then
+    install_bundle
+  else
+    install_macos_binary
+  fi
+  if [ "$#" = 1 ]; then
+    echo "Put ${bin_dir} first on PATH. Verify with ${bin_dir}/brontes --version."
+  fi
+  echo "Check with brontes update --check or install with brontes update."
+  if "${bin_dir}/brontes" --help 2>/dev/null | grep -q 'uninstall'; then
+    echo "Preview removal with brontes uninstall --dry-run."
+  fi
 }
 
 main() {
+  resolve_target
+  [ "${target}" != "" ] || fail "there is no standalone Brontes build for ${kernel} ${machine}."
+  default_dir="${HOME}/.local"
+  case "$#:${1:-}" in
+    0:) ;;
+    1:--migrate)
+      default_dir="${HOME}/.local/brontes"
+      echo "Installing alongside existing packages. Their commands and data will stay in place."
+      ;;
+    *) fail "usage: install.sh [--migrate]" ;;
+  esac
   install_env FROM_TARBALL
-  from_tarball_set="${env_set}"
-  install_env RUNTIME
-  if [ "${from_tarball_set}" = 1 ] || [ "${env_value}" != "" ]; then
+  if [ "${env_set}" = 1 ] && [ "$#" = 0 ]; then
+    [ "${target}" = linux-x86_64 ] || fail "the lab candidate is Linux x86_64 only"
     install_package
   else
-    resolve_target
-    install_env DIR
-    install_dir="${env_value:-${HOME}/.local}"
-    bin_dir="${install_dir}/bin"
-    case "${target}" in
-      linux-x86_64)
-        install_bundle
-        ;;
-      macos-arm64)
-        install_macos_binary
-        ;;
-      *)
-        echo "error: there is no standalone Brontes build for ${kernel} ${machine}." >&2
-        echo "Set BRONTES_INSTALL_RUNTIME=npm or bun to install the npm package instead." >&2
-        exit 1
-        ;;
-    esac
+    install_standalone "$@"
   fi
   print_path_note
   print_next_steps

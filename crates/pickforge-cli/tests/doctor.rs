@@ -590,8 +590,14 @@ fn non_utf8_project_paths_cannot_collide_in_state_storage() {
     let temp = TempDir::new().unwrap();
     let first = temp.path().join(OsString::from_vec(b"app-\xfe".to_vec()));
     let second = temp.path().join(OsString::from_vec(b"app-\xff".to_vec()));
-    write_project(&first, Some(FLUTTER_PUBSPEC));
-    write_project(&second, Some(FLUTTER_PUBSPEC));
+    for path in [&first, &second] {
+        // On filesystems that reject these bytes, doctor still receives
+        // the original path and must refuse to derive a storage ID.
+        match std::fs::create_dir(path) {
+            Ok(()) => std::fs::write(path.join("pubspec.yaml"), FLUTTER_PUBSPEC).unwrap(),
+            Err(error) => assert_eq!(error.raw_os_error(), Some(libc::EILSEQ), "{error}"),
+        }
+    }
     let env = env_with(temp.path(), &all_tools());
 
     let first_report = diagnose(&first, &env);

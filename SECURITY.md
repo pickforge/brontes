@@ -333,21 +333,23 @@ Per-session uid isolation is tracked separately.
 
 ## Updates
 
-Pickforge never updates automatically. `pickforge-lab update` verifies `update.json` from
-the latest published GitHub release against the built-in minisign public key, then checks
-the byte size and SHA-256 of each Rust binary before modifying the install.
+Brontes never updates on its own. `brontes update` trusts the built-in minisign key. It reads `update.json` from the latest
+published GitHub release and stops unless the signature matches. The manifest
+names the version, size and SHA-256 of each binary and the complete Linux bundle. A binary that
+does not match is refused before the install changes.
 
 Limits:
 
-- The npm package is not covered by the minisign signature; the manifest pins the version,
-  and npm installs `pickforge@<version>` published with npm provenance.
-- `update.json` has no expiry date in this package, so a MITM serving GitHub could replay
-  an older signed manifest to hide a newer release (but cannot force a downgrade or
-  tampered binary).
-- The update lock is a link that records a PID rather than an OS file lock; after a crash,
-  PID reuse can cause `update` to stop and name the lock file to remove.
-- The daily version lookup reveals your IP address and installed version to GitHub. Set
-  `PICKFORGE_NO_UPDATE_CHECK` to disable it.
+- Initial installation checks the signature when minisign is present. Set
+  `BRONTES_INSTALL_REQUIRE_SIGNATURE=1` to reject a missing verifier.
+- The manifest has no expiry date. Someone who can answer for GitHub can serve
+  an older signed manifest and so hide a newer release. They cannot make a
+  client install an older or a changed release.
+- The single binary uses an operating system lock. The Linux bundle uses a
+  link that names a process id. After a crash, another program can get that process id. The update then
+  stops and names the lock file to remove.
+- The daily lookup tells GitHub the address of the machine and the installed
+  version. `PICKFORGE_NO_UPDATE_CHECK` turns it off.
 
 ### The update key
 

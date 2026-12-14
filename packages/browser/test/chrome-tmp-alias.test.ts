@@ -109,6 +109,8 @@ describe("ensureChromeTmpAlias", () => {
       // Removing one alias keeps the shared root while a sibling remains.
       expect(fs.existsSync(path.dirname(b.chromeTmpDir))).toBe(true);
       await removeChromeTmpAlias(b);
+      // A third session can be between validating the root and linking its alias.
+      expect(fs.existsSync(path.dirname(b.chromeTmpDir))).toBe(true);
     }
   });
 });

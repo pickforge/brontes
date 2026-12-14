@@ -1,19 +1,18 @@
 #!/usr/bin/env node
 // Builds brontes-bundle-linux-x86_64.tar.gz: a Brontes install that needs no
-// Node.js, npm or bun on the host. It holds a pinned Bun runtime, the built CLI
+// Node.js, npm or bun on the host. It holds a pinned Node.js runtime, the built CLI
 // with its production dependencies, the Rust binaries and the launchers.
 //
 //   node scripts/build-standalone-bundle.mjs --out <dir>
 //     [--tarball <npm tarball>]   default: npm pack of packages/cli
 //     [--brontes <binary>]        default: target/release/brontes
 //     [--viewer <binary>]         default: target/release/brontes-viewer
-//     [--bun <binary>]            default: download the pinned Bun release
+//     [--node-archive <file>]     default: download the pinned Node.js release
 //     [--strip]                   strip the Rust binaries first
 //
 // Layout of the archive, which install.sh and `brontes-lab update` rely on:
 //   brontes/brontes-bundle.json   marker: format, version, target, runtime
-//   brontes/runtime/bun           the pinned Bun runtime
-//   brontes/runtime/bunfig.toml   the only Bun config the launchers read
+//   brontes/runtime/node          the pinned Node.js runtime
 //   brontes/app/                  the npm package with node_modules
 //   brontes/bin/                  Rust binaries, launchers and legacy names
 import { spawnSync } from "node:child_process";
@@ -26,11 +25,11 @@ import { fileURLToPath } from "node:url";
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 export const TARGET = "linux-x86_64";
 export const ASSET = `brontes-bundle-${TARGET}.tar.gz`;
-// The Bun of the CI workflows. The baseline build also runs on CPUs without AVX2.
-export const BUN_VERSION = "1.3.12";
-const BUN_ZIP = "bun-linux-x64-baseline.zip";
-const BUN_ZIP_SHA256 = "f8bb377a9ae93d44697ff91a2611164d2aedc9263415d623b0c3af24a6f55dab";
-// Each launcher runs one entry of the CLI with the bundled Bun.
+// The Chrome DevTools relay needs Node's WebSocket upgrade over a Unix socket.
+const NODE_VERSION = "24.24.0";
+const NODE_DIR = `node-v${NODE_VERSION}-linux-x64`;
+const NODE_SHA256 = "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17";
+// Each launcher runs one entry of the CLI with the bundled Node.js runtime.
 const LAUNCHERS = { "brontes-lab": "pickforge-lab.js", "brontes-mcp": "pickforge-mcp.js" };
 // Legacy names that point at the new ones.
 const ALIASES = {
@@ -69,14 +68,14 @@ function parseArgs(argv) {
       continue;
     }
     const value = argv[index + 1];
-    if (!["--out", "--tarball", "--brontes", "--viewer", "--bun"].includes(name) || value === undefined) {
+    if (!["--out", "--tarball", "--brontes", "--viewer", "--node-archive"].includes(name) || value === undefined) {
       fail(`unknown or incomplete option: ${name}`);
     }
     options[name.slice(2)] = path.resolve(value);
     index += 1;
   }
   if (options.out === undefined) {
-    fail("usage: build-standalone-bundle.mjs --out <dir> [--tarball <file>] [--brontes <file>] [--viewer <file>] [--bun <file>] [--strip]");
+    fail("usage: build-standalone-bundle.mjs --out <dir> [--tarball <file>] [--brontes <file>] [--viewer <file>] [--node-archive <file>] [--strip]");
   }
   return options;
 }
@@ -87,19 +86,24 @@ function packCli(work) {
   const out = run("npm", ["pack", "--json", "--pack-destination", dest], {
     cwd: path.join(REPO, "packages", "cli"),
   });
-  const [entry] = JSON.parse(out);
+  // The pack report is an array or a map keyed by package name.
+  const [entry] = Object.values(JSON.parse(out));
   return path.join(dest, entry.filename);
 }
 
-function fetchBun(work) {
-  const zip = path.join(work, BUN_ZIP);
-  const url = `https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${BUN_ZIP}`;
-  run("curl", ["-fsSL", "--retry", "3", "-o", zip, url]);
-  if (sha256(zip) !== BUN_ZIP_SHA256) {
-    fail(`${BUN_ZIP} does not match its pinned SHA-256`);
+function stageNode(work, root, localArchive) {
+  const archive = localArchive ?? path.join(work, `${NODE_DIR}.tar.xz`);
+  if (!localArchive) {
+    const url = `https://nodejs.org/dist/v${NODE_VERSION}/${NODE_DIR}.tar.xz`;
+    run("curl", ["-fsSL", "--retry", "3", "-o", archive, url]);
   }
-  run("unzip", ["-q", "-j", zip, "bun-linux-x64-baseline/bun", "-d", work]);
-  return path.join(work, "bun");
+  if (sha256(archive) !== NODE_SHA256) fail("Node.js archive does not match its pinned SHA-256");
+  run("tar", ["-xJf", archive, "-C", work, `${NODE_DIR}/bin/node`, `${NODE_DIR}/LICENSE`]);
+  const runtime = path.join(root, "runtime");
+  fs.renameSync(path.join(work, NODE_DIR, "LICENSE"), path.join(runtime, "LICENSE"));
+  const node = path.join(runtime, "node");
+  fs.renameSync(path.join(work, NODE_DIR, "bin", "node"), node);
+  probe(node, ["--version"], [`v${NODE_VERSION}`]);
 }
 
 /** The npm package, with only what it needs to run, in `<root>/app`. */
@@ -114,6 +118,8 @@ function stageApp(tarball, root, work) {
   // workspace ones are not published. The bundle runs no package scripts.
   delete manifest.devDependencies;
   delete manifest.scripts;
+  // Only the standalone Linux distribution ships this optional server.
+  manifest.dependencies["next-devtools-mcp"] = "0.4.2";
   fs.writeFileSync(path.join(app, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   run("npm", ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--no-package-lock"], {
     cwd: app,
@@ -122,13 +128,13 @@ function stageApp(tarball, root, work) {
   return manifest.version;
 }
 
-function launcher(entry) {
+function launcher(entry, env = "") {
   return `#!/bin/sh
-# Runs Brontes with the Bun runtime of this bundle. No Node.js is needed.
-# The flags keep a project's .env and bunfig.toml out of Brontes.
+# Use only the runtime and modules shipped with this bundle.
+unset NODE_OPTIONS NODE_PATH
 self="$(readlink -f -- "$0")" || exit 1
 root="\${self%/bin/*}"
-exec "$root/runtime/bun" --no-env-file --no-install --config="$root/runtime/bunfig.toml" "$root/app/dist/${entry}" "$@"
+${env}exec "$root/runtime/node" "$root/app/${entry}" "$@"
 `;
 }
 
@@ -160,12 +166,7 @@ function main() {
     }
     const version = stageApp(options.tarball ?? packCli(work), root, work);
 
-    copyBinary(options.bun ?? fetchBun(work), path.join(root, "runtime", "bun"), false);
-    fs.writeFileSync(
-      path.join(root, "runtime", "bunfig.toml"),
-      "# Brontes runs with this empty config, not the bunfig.toml of a project.\n",
-    );
-    probe(path.join(root, "runtime", "bun"), ["--version"], [BUN_VERSION]);
+    stageNode(work, root, options["node-archive"]);
 
     const bin = path.join(root, "bin");
     copyBinary(options.brontes ?? path.join(REPO, "target", "release", "brontes"), path.join(bin, "brontes"), options.strip);
@@ -175,8 +176,14 @@ function main() {
       options.strip,
     );
     for (const [name, entry] of Object.entries(LAUNCHERS)) {
-      fs.writeFileSync(path.join(bin, name), launcher(entry), { mode: 0o755 });
+      fs.writeFileSync(path.join(bin, name), launcher(`dist/${entry}`), { mode: 0o755 });
     }
+    // The Rust pack registers this private launcher by absolute path.
+    fs.writeFileSync(
+      path.join(bin, "brontes-nextjs-mcp"),
+      launcher("node_modules/next-devtools-mcp/dist/index.js", "NEXT_TELEMETRY_DISABLED=1 "),
+      { mode: 0o755 },
+    );
     for (const [alias, name] of Object.entries(ALIASES)) {
       fs.symlinkSync(name, path.join(bin, alias));
     }
@@ -188,7 +195,7 @@ function main() {
           name: "brontes-bundle",
           version,
           target: TARGET,
-          runtime: { name: "bun", version: BUN_VERSION },
+          runtime: { name: "node", version: NODE_VERSION },
           commands: ["brontes", "brontes-viewer", ...Object.keys(LAUNCHERS), ...Object.keys(ALIASES)],
         },
         null,

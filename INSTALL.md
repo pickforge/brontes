@@ -41,30 +41,27 @@ user downloaded the binary in a browser, Gatekeeper blocks the first run: verify
 `.sha256` file, then run `xattr -d com.apple.quarantine ./pickforge-macos-arm64`. See the
 [signing policy](docs/releases/SIGNING.md).
 
-Never install with `sudo`.
-
-To upgrade later, run `brontes-lab update`. It updates the standalone bundle (or the npm
-package plus adjacent Rust binaries) to the latest published release when the manifest
-signature is valid. Do not run it unless the user asks, since a new version can change
-behavior.
-
-Inform the user that a global install checks GitHub for a newer release at most once every
-24 hours and prints one `note:` line when an update exists. Setting
-`PICKFORGE_NO_UPDATE_CHECK` (to any value) or `CI` disables this check.
-
-### Verify the installation
-
-On macOS, verify only `brontes --version` and its alias `pickforge --version`.
-On Linux, verify all three commands and versions:
+For an old package installation, use the explicit migration path with the
+user's consent. It leaves existing packages and commands untouched.
 
 ```sh
-command -v pickforge && pickforge --version
-command -v pickforge-lab && pickforge-lab --version
-command -v pickforge-mcp && pickforge-mcp --version
+curl -fsSL https://pickforge.dev/install.sh | sh -s -- --migrate
 ```
 
-If a command is missing, check that `~/.local/bin` or the selected prefix's `bin`
-directory is on `PATH`. Ask before changing the user's shell profile.
+Put `~/.local/brontes/bin` first on PATH after migration. For a fresh install
+use `~/.local/bin`. A custom prefix uses its own `bin` directory.
+Verify `brontes --version` and `pickforge --version`. On Linux also check
+`brontes-lab --version`, `brontes-mcp --version` and `brontes-viewer --version`.
+Check agent settings for absolute paths that still point to an older install.
+
+Brontes checks for a newer signed release at most once a day after eligible
+commands. Set `BRONTES_NO_UPDATE_CHECK=1` to disable this. Use
+`brontes update --check` to check manually. Only run `brontes update` when
+requested. It verifies the signature and keeps the previous version.
+
+For removal, stop active sessions and preview with `brontes uninstall --dry-run`.
+Run `brontes uninstall` only when requested. It leaves data, project files,
+agent settings and packages installed by other tools intact.
 
 For a local installer smoke test, point the installer at a directory of release assets. A
 standalone install needs `update.json` (from `scripts/update-manifest.mjs`) and the bundle
@@ -76,19 +73,8 @@ BRONTES_INSTALL_RELEASE_BASE_URL=file:///absolute/path/release-assets \
 sh scripts/install.sh
 ```
 
-Legacy `PICKFORGE_INSTALL_*` and `PICKLAB_INSTALL_*` names still work with a deprecation
-warning.
-
-Fatal-error telemetry in the TypeScript CLI and MCP server is off by default (no Sentry
-init, no network traffic). Tell the user that only `PICKFORGE_TELEMETRY=1`, `true`, or `on`
-enables it (case-insensitive, surrounding whitespace ignored); any other value or unset keeps
-it off. When enabled, Sentry receives redacted error messages and stack traces (which can
-include failing command output) plus OS, Node.js, and app versions. There are no product
-analytics, breadcrumbs, or performance traces.
-
-For the 0.4 train, `PICKLAB_TELEMETRY` accepts the same values when `PICKFORGE_TELEMETRY`
-is unset, with one deprecation warning per process. `PICKFORGE_TELEMETRY` takes precedence,
-including when empty.
+The `PICKFORGE_INSTALL_*` and `PICKLAB_INSTALL_*` names still work and print a
+deprecation warning.
 
 For one release, legacy `PICKLAB_*` environment variables still work with a deprecation
 warning on stderr. New TypeScript state lives under `~/.pickforge/lab/`; existing
