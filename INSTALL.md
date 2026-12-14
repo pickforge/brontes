@@ -76,6 +76,10 @@ sh scripts/install.sh
 The `PICKFORGE_INSTALL_*` and `PICKLAB_INSTALL_*` names still work and print a
 deprecation warning.
 
+Fatal-error telemetry in the TypeScript CLI and MCP server is disabled by default: no Sentry initialization or telemetry network traffic. Tell the user that only `PICKFORGE_TELEMETRY=1`, `true`, or `on` enables it (case-insensitive; surrounding whitespace ignored). Any other value or unset disables it. When enabled, Sentry receives error messages and stack traces, which can reference the failing command and its output, with secrets redacted, plus OS, Node.js, and app versions. This is not product analytics; breadcrumbs and performance tracing are disabled.
+
+For the 0.4 train, the same values work with legacy `PICKLAB_TELEMETRY` only when `PICKFORGE_TELEMETRY` is unset, with one deprecation warning per process. The current name takes precedence, including when empty.
+
 For one release, legacy `PICKLAB_*` environment variables still work with a deprecation
 warning on stderr. New TypeScript state lives under `~/.pickforge/lab/`; existing
 `~/.pickforge/picklab/` and `~/.picklab/` state is read in place without silent migration

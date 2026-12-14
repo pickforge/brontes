@@ -905,20 +905,7 @@ and close independently.
 The native window starts as a 384 px wide thumbnail (click to expand without forwarding
 input). Watch mode bar: Take control, Fullscreen, Collapse, and Close (Esc collapses).
 When capture ends, the viewer keeps its last frame and shows session-ended status. Control
-mode bar: Return control, Paste, and Fullscreen (Esc forwards to the session). On Hyprland
-(Lua or hyprlang config), the window floats pinned bottom-right without stealing initial
-focus (Pickforge adds a rule for that launch's exact class and disables it after mapping),
-and expand/collapse uses `hyprctl` to resize and place it. Collapsed native viewers on one
-monitor stack in that corner with every strip visible; hovering fans the stack upward, a
-click expands the chosen viewer, and a collapsed viewer moves to the front of the stack.
-Other compositors and the browser fallback place windows individually without stacking.
-
-An npm-only install (or a missing/mismatched viewer) falls back before any native launch
-to loopback read-only `x11vnc` plus a bridge serving a bundled noVNC page in Chrome or
-Chromium app mode, or Firefox in a normal window, with a fresh private profile (Firefox
-cannot resize its window from the page). Closing the browser viewer leaves VNC and the
-bridge running; the bridge exits after 10 minutes idle. Its URL carries a capability token
-in the fragment and appears on the browser command line; keep it private.
+mode bar: Return control, Paste, and Fullscreen (Esc forwards to the session).
 
 On Hyprland with a Lua or hyprlang config, the window floats and stays pinned in the bottom-right corner without taking initial focus.
 Pickforge installs a rule for this launch's exact class and disables it after mapping.
