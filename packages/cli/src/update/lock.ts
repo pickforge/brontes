@@ -19,8 +19,9 @@ function alive(pid: number | undefined): boolean {
 /** The process that holds a lock, or `undefined` when no lock is there. */
 function holder(file: string): number | undefined {
   try {
-    const pid = Number(fs.readlinkSync(file));
-    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+    const target = fs.readlinkSync(file);
+    const pid = Number(target);
+    return /^[1-9]\d*$/.test(target) && pid <= 2147483647 ? pid : undefined;
   } catch {
     return undefined;
   }
@@ -83,11 +84,14 @@ export function lock(file: string): () => void {
   const breaker = `${file}.break`;
   if (claim(breaker)) {
     try {
-      if (!alive(holder(file))) {
-        fs.rmSync(file, { force: true });
+      const pid = holder(file);
+      if (!alive(pid)) {
+        // Only a stale PID link is ours. A regular file can belong to another tool.
+        if (pid !== undefined) fs.unlinkSync(file);
         if (claim(file)) {
           return () => free(file);
         }
+        throw new LockBusy(`unrecognized lock at ${file}. Check the file before retrying`);
       }
     } finally {
       free(breaker);

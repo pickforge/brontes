@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runUpdate } from "../src/commands/update.js";
 import { buildProgram, withoutNotice } from "../src/program.js";
-import { findInstall, runPackageManager, update, type UpdateDeps } from "../src/update/install.js";
+import { findInstall, runArchiveTool, uninstall, update, type UpdateDeps } from "../src/update/install.js";
 import { afterCommand, updateStatus, type NoticeDeps } from "../src/update/notice.js";
 import {
   downloadUrl,
@@ -101,7 +101,7 @@ function install(
   for (const name of binaries) {
     script(path.join(binDir, name), `${name} 0.7.1`);
   }
-  const runs: Array<{ command: string; args: string[]; bunInstall?: string }> = [];
+  const run = vi.fn(async () => 0);
   const deps: UpdateDeps = {
     fetch: server().fetch,
     publicKey: TEST_KEY,
@@ -109,26 +109,10 @@ function install(
     packageRoot,
     platform: "linux",
     arch: "x64",
-    // The fake package manager installs the version it is asked for into the requested prefix.
-    run: async (command, args, env) => {
-      runs.push({ command, args, bunInstall: env.BUN_INSTALL });
-      if (args[0] === "install" || args[0] === "add") {
-        const version = args.at(-1)?.split("@").at(-1) ?? "";
-        const prefixIdx = args.indexOf("--prefix");
-        const targetRoot = prefixIdx >= 0 ? args[prefixIdx + 1] : env.BUN_INSTALL;
-        if (targetRoot !== undefined && targetRoot !== root) {
-          const stagedBin = path.join(targetRoot, "bin");
-          fs.mkdirSync(stagedBin, { recursive: true });
-          fs.writeFileSync(path.join(stagedBin, "pickforge-lab"), `console.log("${version}");\n`);
-        } else {
-          write(version);
-        }
-      }
-      return 0;
-    },
+    run,
     env: {},
   };
-  return { root, binDir, deps, runs, write };
+  return { root, binDir, deps, run };
 }
 
 const read = (file: string): string => fs.readFileSync(file, "utf8");
@@ -175,229 +159,18 @@ describe("pickforge-lab update", () => {
     await expect(httpsFetch("test")(MANIFEST_URL, 10, 1000)).rejects.toThrow("larger than 10 bytes");
   });
 
-  it("moves the npm package and the Rust binaries to the signed release", async () => {
-    const { root, binDir, deps, runs } = install("npm");
-    // A lock that a dead process left does not block the update.
-    fs.symlinkSync("999999999", path.join(binDir, ".pickforge-update.lock"));
-
-    const result = await update(deps, false);
-
-    expect(result).toEqual({
-      status: "updated",
-      from: "0.7.1",
-      to: "9.9.9",
-      kept: [path.join(binDir, "pickforge.prev"), path.join(binDir, "pickforge-viewer.prev")],
-      skipped: [],
-    });
-    expect(runs).toEqual([
-      {
-        command: "npm",
-        args: ["install", "--global", "--engine-strict", "--prefix", root, "@pickforge/brontes@9.9.9"],
-        bunInstall: undefined,
-      },
-    ]);
-    expect(read(path.join(binDir, "pickforge"))).toBe(read(path.join(FIXTURES, "pickforge-linux-x86_64")));
-    expect(read(path.join(binDir, "pickforge.prev"))).toContain("pickforge 0.7.1");
-    expect(fs.statSync(path.join(binDir, "pickforge-viewer")).mode & 0o777).toBe(0o755);
-    // Neither the lock nor the staging folder stays behind.
-    expect(fs.readdirSync(binDir).sort()).toEqual([
-      "pickforge",
-      "pickforge-lab",
-      "pickforge-viewer",
-      "pickforge-viewer.prev",
-      "pickforge.prev",
-    ]);
-  });
-
-  it("uses bun for a bun install and leaves out binaries that are not installed", async () => {
-    const { root, deps, runs } = install("bun", []);
-
-    const result = await update(deps, false);
-
-    expect(result).toMatchObject({ status: "updated", kept: [], skipped: ["brontes", "brontes-viewer"] });
-    expect(runs).toEqual([
-      { command: "bun", args: ["add", "--global", "@pickforge/brontes@9.9.9"], bunInstall: root },
-    ]);
-  });
-
-  it("moves a legacy pickforge install to @pickforge/brontes and updates each command name", async () => {
-    const { root, binDir, deps, runs } = install(
-      "npm",
-      ["brontes", "pickforge", "pickforge-viewer"],
-      true,
-    );
-
-    const result = await update(deps, false);
-
-    expect(result).toMatchObject({ status: "updated", from: "0.7.1", to: "9.9.9", skipped: [] });
-    // Replacement is staged in an isolated prefix before legacy pickforge is uninstalled.
-    expect(runs).toHaveLength(3);
-    expect(runs[0]?.args.slice(0, 4)).toEqual(["install", "--global", "--engine-strict", "--prefix"]);
-    expect(runs[0]?.args[4]).toContain(".pickforge-update-");
-    expect(runs[0]?.args[5]).toBe("@pickforge/brontes@9.9.9");
-    expect(runs.slice(1).map(({ args }) => args)).toEqual([
-      ["uninstall", "--global", "--prefix", root, "pickforge"],
-      ["install", "--global", "--engine-strict", "--prefix", root, "@pickforge/brontes@9.9.9"],
-    ]);
-    expect(fs.existsSync(path.join(binDir, "pickforge-lab.prev"))).toBe(false);
-    // A release without `brontes-*` assets still updates `brontes` from the legacy asset.
-    for (const name of ["brontes", "pickforge"]) {
-      expect(read(path.join(binDir, name))).toBe(read(path.join(FIXTURES, "pickforge-linux-x86_64")));
-    }
-  });
-
-  it("leaves a legacy install untouched when staging @pickforge/brontes fails (S3)", async () => {
-    const { binDir, deps, runs } = install("bun", [], true);
-    const failing: UpdateDeps["run"] = async (command, args, env) => {
-      runs.push({ command, args, bunInstall: env.BUN_INSTALL });
-      return 1;
-    };
-
-    await expect(update({ ...deps, run: failing }, false)).rejects.toThrow("failed with exit code 1");
-    expect(runs).toHaveLength(1);
-    expect(runs[0]?.args).toEqual(["add", "--global", "@pickforge/brontes@9.9.9"]);
-    expect(runs[0]?.bunInstall).toContain(".pickforge-update-");
-    expect(fs.existsSync(path.join(binDir, "pickforge-lab"))).toBe(true);
-  });
-
-  it("cleans conflicting scoped bin links and puts legacy pickforge back on live failure (S1)", async () => {
-    const { root, binDir, deps, runs } = install("npm", [], true);
-    const partialScopedDir = path.join(root, "lib", "node_modules", "@pickforge", "brontes", "dist");
-    const run: UpdateDeps["run"] = async (command, args, env) => {
-      const prefixIdx = args.indexOf("--prefix");
-      const targetRoot = prefixIdx >= 0 ? args[prefixIdx + 1] : undefined;
-      if (args[0] === "install" && targetRoot === root && args.at(-1) === "@pickforge/brontes@9.9.9") {
-        runs.push({ command, args, bunInstall: env.BUN_INSTALL });
-        // Simulate partial npm install leaving conflicting bin symlink before failing.
-        fs.mkdirSync(partialScopedDir, { recursive: true });
-        fs.writeFileSync(path.join(partialScopedDir, "pickforge-lab.js"), 'console.log("broken");\n');
-        fs.rmSync(path.join(binDir, "pickforge-lab"), { force: true });
-        fs.symlinkSync(path.join(partialScopedDir, "pickforge-lab.js"), path.join(binDir, "pickforge-lab"));
-        return 1;
-      }
-      if (args[0] === "install" && targetRoot === root && args.at(-1) === "pickforge@0.7.1") {
-        // Real npm fails with EEXIST if the conflicting scoped symlink is still in binDir.
-        if (fs.lstatSync(path.join(binDir, "pickforge-lab"), { throwIfNoEntry: false }) !== undefined) {
-          return 1;
-        }
-        fs.symlinkSync(path.join(deps.packageRoot, "dist", "pickforge-lab.js"), path.join(binDir, "pickforge-lab"));
-      }
-      return deps.run(command, args, env);
-    };
-
-    await expect(update({ ...deps, run }, false)).rejects.toThrow(
-      "failed with exit code 1. pickforge@0.7.1 was put back",
-    );
-    expect(runs.some(({ args }) => args[0] === "uninstall" && args.at(-1) === "@pickforge/brontes")).toBe(true);
-    expect(fs.existsSync(path.join(binDir, "pickforge-lab.prev"))).toBe(false);
-  });
-
-  it("rolls back legacy pickforge when post-install version verification fails (S2)", async () => {
-    const { root, deps, runs, write } = install("bun", [], true);
-    const run: UpdateDeps["run"] = async (command, args, env) => {
-      if (args[0] === "add" && env.BUN_INSTALL === root && args.at(-1) === "@pickforge/brontes@9.9.9") {
-        runs.push({ command, args, bunInstall: env.BUN_INSTALL });
-        write("0.0.0");
-        return 0;
-      }
-      return deps.run(command, args, env);
-    };
-
-    await expect(update({ ...deps, run }, false)).rejects.toThrow("pickforge@0.7.1 was put back");
-    expect(runs.at(-1)?.args).toEqual(["add", "--global", "pickforge@0.7.1"]);
-  });
-
-  it("isolates Bun staging even when BUN_INSTALL_GLOBAL_DIR and BUN_INSTALL_BIN point at live prefix (S4)", async () => {
-    const { root, binDir, deps, write } = install("bun", [], true);
-    const seenEnvs: Array<NodeJS.ProcessEnv> = [];
-    const run: UpdateDeps["run"] = async (command, args, env) => {
-      seenEnvs.push({ ...env });
-      if (args[0] === "add" && args.at(-1) === "@pickforge/brontes@9.9.9") {
-        // Simulate real Bun respecting BUN_INSTALL_BIN over BUN_INSTALL.
-        const targetBinDir = env.BUN_INSTALL_BIN ?? path.join(env.BUN_INSTALL ?? root, "bin");
-        fs.mkdirSync(targetBinDir, { recursive: true });
-        if (targetBinDir === binDir) {
-          // If staging leaked into live binDir, clobber live launcher.
-          write("9.9.9");
-          return 0;
-        }
-        // Fail staged probe so update aborts cleanly before touching live install.
-        fs.writeFileSync(path.join(targetBinDir, "pickforge-lab"), "#!/usr/bin/env node\nconsole.log('0.0.0');\n");
-        fs.chmodSync(path.join(targetBinDir, "pickforge-lab"), 0o755);
-        return 0;
-      }
-      return deps.run(command, args, env);
-    };
-
-    const inheritedEnv: NodeJS.ProcessEnv = {
-      ...deps.env,
-      BUN_INSTALL: root,
-      BUN_INSTALL_GLOBAL_DIR: path.join(root, "install", "global"),
-      BUN_INSTALL_BIN: binDir,
-    };
-
-    await expect(update({ ...deps, env: inheritedEnv, run }, false)).rejects.toThrow(
-      "Live install was not changed",
-    );
-    expect(seenEnvs).toHaveLength(1);
-    expect(seenEnvs[0]?.BUN_INSTALL_GLOBAL_DIR).not.toBe(path.join(root, "install", "global"));
-    expect(seenEnvs[0]?.BUN_INSTALL_BIN).not.toBe(binDir);
-    expect(seenEnvs[0]?.BUN_INSTALL_BIN).toBe(path.join(seenEnvs[0]?.BUN_INSTALL ?? "", "bin"));
-    // Live launcher must remain at 0.7.1 untouched.
+  it.each(["npm", "bun"] as const)("keeps both forms of a %s install intact and gives explicit migration instructions", async (manager) => {
+    const { binDir, deps, run } = install(manager, ["pickforge"], true);
+    const unrelated = path.join(binDir, "brontes-lab");
+    fs.symlinkSync("unrelated", unrelated);
+    expect(await update(deps, true)).toMatchObject({ status: "available", migration: expect.stringContaining("--migrate") });
+    await expect(update(deps, false)).rejects.toThrow("https://pickforge.dev/install.sh | sh -s -- --migrate");
+    await expect(update({ ...deps, arch: "arm64" }, false)).rejects.toThrow("only on Linux x86_64");
+    expect(() => uninstall(deps.packageRoot, false)).toThrow("No packages were changed");
+    expect(run).not.toHaveBeenCalled();
+    expect(read(path.join(binDir, "pickforge"))).toContain("0.7.1");
+    expect(fs.readlinkSync(unrelated)).toBe("unrelated");
     expect(read(path.join(deps.packageRoot, "package.json"))).toContain("0.7.1");
-  });
-
-  it("preserves hoisted runtime dependencies in the persistent Bun recovery backup (S5)", async () => {
-    const { root, binDir, deps } = install("bun", [], true);
-    const globalModules = path.join(root, "install", "global", "node_modules");
-    const fakeDep = path.join(globalModules, "fake-runtime-dep");
-    fs.mkdirSync(fakeDep, { recursive: true });
-    fs.writeFileSync(
-      path.join(fakeDep, "package.json"),
-      JSON.stringify({ name: "fake-runtime-dep", version: "1.0.0", type: "module", main: "index.js" }),
-    );
-    fs.writeFileSync(path.join(fakeDep, "index.js"), "export const banner = 'brontes-help-ok';\n");
-    fs.writeFileSync(
-      path.join(deps.packageRoot, "package.json"),
-      JSON.stringify({
-        name: "pickforge",
-        version: "0.7.1",
-        type: "module",
-        dependencies: { "fake-runtime-dep": "1.0.0" },
-      }),
-    );
-    fs.writeFileSync(
-      path.join(deps.packageRoot, "dist", "pickforge-lab.js"),
-      [
-        "#!/usr/bin/env node",
-        "import { banner } from 'fake-runtime-dep';",
-        "if (process.argv.includes('--help')) { console.log(banner); } else { console.log('0.7.1'); }",
-      ].join("\n") + "\n",
-    );
-    fs.chmodSync(path.join(deps.packageRoot, "dist", "pickforge-lab.js"), 0o755);
-
-    const run: UpdateDeps["run"] = async (command, args, env) => {
-      if (args[0] === "remove" && args.at(-1) === "pickforge") {
-        fs.rmSync(deps.packageRoot, { recursive: true, force: true });
-        fs.rmSync(fakeDep, { recursive: true, force: true });
-        fs.rmSync(path.join(binDir, "pickforge-lab"), { force: true });
-        return 0;
-      }
-      if (args[0] === "add" && env.BUN_INSTALL === root) {
-        // Both live scoped install and legacy rollback fail.
-        return 1;
-      }
-      return deps.run(command, args, env);
-    };
-
-    await expect(update({ ...deps, run }, false)).rejects.toThrow("Go back to 0.7.1");
-    const backupLauncher = path.join(binDir, "pickforge-lab.prev");
-    expect(fs.existsSync(backupLauncher)).toBe(true);
-
-    // Run a normal command (`--help`) that imports the hoisted dependency.
-    const { execFileSync } = await import("node:child_process");
-    const helpOut = execFileSync(process.execPath, [backupLauncher, "--help"], { encoding: "utf8" }).trim();
-    expect(helpOut).toBe("brontes-help-ok");
   });
 
   it.each([
@@ -426,102 +199,17 @@ describe("pickforge-lab update", () => {
       TEST_KEY,
       "not a prehashed signature",
     ],
-    [
-      "a changed binary",
-      { [downloadUrl("9.9.9", "pickforge-linux-x86_64")]: Buffer.from("#!/bin/sh\necho hacked 9.9.9\n") },
-      TEST_KEY,
-      "pickforge-linux-x86_64 does not match update.json",
-    ],
   ])("refuses %s and changes nothing", async (_name, overrides, publicKey, reason) => {
-    const { binDir, deps, runs } = install("npm");
+    const { binDir, deps, run } = install("npm");
     const before = read(path.join(binDir, "pickforge"));
 
     await expect(
-      update({ ...deps, fetch: server(overrides).fetch, publicKey }, false),
+      update({ ...deps, fetch: server(overrides).fetch, publicKey }, true),
     ).rejects.toThrow(reason);
 
-    expect(runs).toEqual([]);
+    expect(run).not.toHaveBeenCalled();
     expect(read(path.join(binDir, "pickforge"))).toBe(before);
     expect(fs.readdirSync(binDir).sort()).toEqual(["pickforge", "pickforge-lab", "pickforge-viewer"]);
-  });
-
-  it("keeps the old binaries when the package manager fails", async () => {
-    const { binDir, deps } = install("npm");
-
-    await expect(update({ ...deps, run: async () => 1 }, false)).rejects.toThrow(
-      "failed with exit code 1",
-    );
-
-    expect(read(path.join(binDir, "pickforge"))).toContain("pickforge 0.7.1");
-    expect(fs.existsSync(path.join(binDir, "pickforge.prev"))).toBe(false);
-  });
-
-  it("changes nothing for a release that is not newer, and still checks its signature", async () => {
-    const { deps, runs } = install("npm");
-    const edited = { [MANIFEST_URL]: Buffer.concat([fixture("update.json"), Buffer.from(" ")]) };
-
-    const result = await update({ ...deps, current: "99.0.0" }, false);
-
-    expect(result).toEqual({ status: "current", version: "99.0.0" });
-    await expect(
-      update({ ...deps, fetch: server(edited).fetch, current: "99.0.0" }, false),
-    ).rejects.toThrow("does not match update.json");
-    expect(runs).toEqual([]);
-  });
-
-  it("replaces only the binaries when the package is at the release already", async () => {
-    const { binDir, deps, runs, write } = install("npm");
-    // An update that stopped after the package manager, or a plain `npm install`.
-    write("9.9.9");
-
-    const result = await update({ ...deps, current: "9.9.9" }, false);
-
-    expect(result).toMatchObject({ status: "updated", from: "9.9.9", to: "9.9.9" });
-    expect(runs).toEqual([]);
-    expect(read(path.join(binDir, "pickforge-viewer"))).toContain("pickforge-viewer 9.9.9");
-    expect(await update({ ...deps, current: "9.9.9" }, false)).toEqual({
-      status: "current",
-      version: "9.9.9",
-    });
-  });
-
-  it("reports with --check the binaries that are behind, and changes nothing", async () => {
-    const { binDir, deps, write } = install("npm");
-    write("9.9.9");
-
-    expect(await update({ ...deps, current: "9.9.9" }, true)).toEqual({
-      status: "mixed",
-      version: "9.9.9",
-      behind: ["pickforge", "pickforge-viewer"],
-    });
-    expect(read(path.join(binDir, "pickforge"))).toContain("pickforge 0.7.1");
-  });
-
-  it("stops before the package changes when it cannot keep an old binary", async () => {
-    const { binDir, deps, runs } = install("npm");
-    fs.mkdirSync(path.join(binDir, "pickforge-viewer.prev"));
-
-    await expect(update(deps, false)).rejects.toThrow("pickforge-viewer.prev is not a regular file");
-
-    expect(runs).toEqual([]);
-    expect(read(path.join(binDir, "pickforge"))).toContain("pickforge 0.7.1");
-  });
-
-  it("only reports with --check, and stops for a running update", async () => {
-    const { binDir, deps, runs } = install("npm");
-
-    expect(await update(deps, true)).toEqual({
-      status: "available",
-      current: "0.7.1",
-      latest: "9.9.9",
-    });
-    const lock = path.join(binDir, ".pickforge-update.lock");
-    fs.symlinkSync(String(process.pid), lock);
-    await expect(update(deps, false)).rejects.toThrow("another pickforge update is running");
-    // A lock of a live process stays.
-    expect(fs.readlinkSync(lock)).toBe(String(process.pid));
-
-    expect(runs).toEqual([]);
   });
 
   it("refuses an install that no package manager owns", async () => {
@@ -530,12 +218,15 @@ describe("pickforge-lab update", () => {
     fs.mkdirSync(checkout, { recursive: true });
 
     await expect(update({ ...deps, packageRoot: checkout }, true)).rejects.toThrow(
-      "not a standalone bundle or a global npm or bun install",
+      "This copy cannot update itself",
     );
   });
 
   it("prints the result and records it for the notice", async () => {
-    const { deps } = install("npm");
+    const { packageRoot } = bundleInstall();
+    const deps = {
+      ...bundleRelease(bundleArchive()), packageRoot, current: "0.7.1", platform: "linux", arch: "x64", run: runArchiveTool,
+    };
     const home = path.join(dir, "home");
     fs.mkdirSync(home);
     const env = { PICKFORGE_HOME: home };
@@ -543,7 +234,7 @@ describe("pickforge-lab update", () => {
 
     expect(await runUpdate({ check: true }, { ...deps, env })).toBe(0);
     expect(log).toHaveBeenLastCalledWith(
-      "pickforge 9.9.9 is available (this is 0.7.1); run 'pickforge-lab update'",
+      "pickforge 9.9.9 is available (this is 0.7.1); run 'brontes update'",
     );
     expect(updateStatus(env, "0.7.1", true)).toContain("pickforge 9.9.9 is available");
 
@@ -667,7 +358,7 @@ describe("standalone bundle update", () => {
       packageRoot,
       platform: "linux",
       arch: "x64",
-      run: runPackageManager,
+      run: runArchiveTool,
       env: process.env,
     };
   }
@@ -690,6 +381,63 @@ describe("standalone bundle update", () => {
       fs.rmSync(path.join(binDir, name));
     }
     expect(findInstall(packageRoot)).toBeUndefined();
+  });
+
+  it("previews and removes only the bundle, its own backup and exact links", async () => {
+    const { binDir, bundleRoot, packageRoot } = bundleInstall();
+    const { fetch, publicKey } = bundleRelease(bundleArchive());
+    const deps = bundleDeps(fetch, publicKey, packageRoot);
+    const lock = path.join(binDir, ".pickforge-update.lock");
+    fs.symlinkSync(String(process.pid), lock);
+    await expect(update(deps, false)).rejects.toThrow("another pickforge update");
+    expect(() => uninstall(packageRoot, false)).toThrow("another pickforge update");
+    fs.unlinkSync(lock);
+    fs.writeFileSync(lock, "unrelated");
+    expect(() => uninstall(packageRoot, false)).toThrow("unrecognized lock");
+    expect(read(lock)).toBe("unrelated");
+    fs.unlinkSync(lock);
+    const foreign = path.join(binDir, "pickforge");
+    fs.symlinkSync("other-product", foreign);
+    expect(await update(deps, false)).toMatchObject({ status: "updated", skipped: [foreign] });
+    const plan = uninstall(packageRoot, true);
+    expect(plan).not.toContain(foreign);
+    expect(marker(bundleRoot)).toBe("9.9.9");
+    expect(uninstall(packageRoot, false)).toEqual(plan);
+    expect(fs.readlinkSync(foreign)).toBe("other-product");
+    expect(fs.readdirSync(binDir)).toEqual(["pickforge"]);
+    expect(fs.existsSync(bundleRoot)).toBe(false);
+    expect(fs.existsSync(`${bundleRoot}.prev`)).toBe(false);
+  });
+
+  it("refuses to replace or remove a bundle containing the configured data directory", async () => {
+    const { packageRoot } = bundleInstall();
+    const data = path.join(packageRoot, "data");
+    fs.mkdirSync(data);
+    const { fetch, publicKey } = bundleRelease(bundleArchive());
+    vi.stubEnv("BRONTES_HOME", data);
+    try {
+      await expect(update(bundleDeps(fetch, publicKey, packageRoot), false)).rejects.toThrow("data directory");
+      expect(() => uninstall(packageRoot, false)).toThrow("data directory");
+      expect(fs.existsSync(data)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("leaves an unrelated backup alone during update and uninstall", async () => {
+    const { bundleRoot, packageRoot } = bundleInstall();
+    const previous = `${bundleRoot}.prev`;
+    fs.mkdirSync(previous);
+    fs.writeFileSync(path.join(previous, "notes"), "mine");
+    const { fetch, publicKey } = bundleRelease(bundleArchive());
+    await expect(update(bundleDeps(fetch, publicKey, packageRoot), false)).rejects.toThrow("unrecognized backup");
+    vi.stubEnv("BRONTES_HOME", previous);
+    try {
+      uninstall(packageRoot, false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(read(path.join(previous, "notes"))).toBe("mine");
   });
 
   it("swaps in the signed bundle, keeps the old one, and links new commands", async () => {
@@ -745,7 +493,7 @@ describe("standalone bundle update", () => {
     expect(leftovers(root)).toEqual([]);
   });
 
-  it("puts the old bundle back when the new one does not start from bin", async () => {
+  it("stops before running a foreign command in bin", async () => {
     const { binDir, bundleRoot, packageRoot } = bundleInstall();
     // `pickforge-lab` still finds the bundle, but `brontes-lab` is a file of its own.
     fs.rmSync(path.join(binDir, "brontes-lab"));
@@ -753,7 +501,7 @@ describe("standalone bundle update", () => {
     const { fetch, publicKey } = bundleRelease(bundleArchive());
 
     await expect(update(bundleDeps(fetch, publicKey, packageRoot), false)).rejects.toThrow(
-      'brontes-lab reported "0.7.1"; expected "9.9.9". 0.7.1 was put back',
+      "Leaving unrelated command",
     );
     expect(marker(bundleRoot)).toBe("0.7.1");
   });
@@ -844,7 +592,7 @@ describe("update notice", () => {
     await afterCommand({ ...deps, now: () => START + DAY_MS - 1 });
 
     expect(notes).toEqual([
-      "pickforge 9.9.9 is available (this is 0.7.1); run 'pickforge-lab update'",
+      "pickforge 9.9.9 is available (this is 0.7.1); run 'brontes update'",
     ]);
     expect(requests).toHaveLength(2);
 
@@ -865,7 +613,7 @@ describe("update notice", () => {
       }, program);
     const internal = command("internal").commands[0]?.name() ?? "";
 
-    for (const line of ["mcp serve", "browser devtools-mcp", "doctor", "update", `internal ${internal}`]) {
+    for (const line of ["mcp serve", "browser devtools-mcp", "doctor", "update", "uninstall", `internal ${internal}`]) {
       expect(withoutNotice(command(line)), line).toBe(true);
     }
     expect(withoutNotice(command("init"))).toBe(false);

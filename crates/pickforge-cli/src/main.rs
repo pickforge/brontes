@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 use pickforge_cli::adapters::{Harness, PackChoice};
 use pickforge_cli::evidence::EVIDENCE_SCHEMA_VERSION;
 use pickforge_cli::init::{ApplyState, InitRequest};
+use pickforge_cli::update;
 use pickforge_cli::{
     apply_init, diagnose_with_pack, plan_init, render, resolve_init_pack, Environment,
 };
@@ -50,6 +51,14 @@ enum Command {
         pack: Option<String>,
         #[arg(long, value_name = "HARNESS", value_parser = ["claude-code", "codex", "pi"])]
         harness: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove standalone commands and binaries. Keep data and agent settings.
+    Uninstall {
+        /// List what would be removed.
         #[arg(long)]
         dry_run: bool,
         #[arg(long)]
@@ -328,7 +337,17 @@ fn run_init_command(
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.command {
+    let notice = matches!(
+        &cli.command,
+        Command::Init {
+            json: false,
+            dry_run: false,
+            ..
+        } | Command::Evidence {
+            command: EvidenceCommand::Record { json: false, .. }
+        }
+    );
+    let result = match cli.command {
         Command::Doctor {
             project_dir,
             pack,
@@ -351,51 +370,123 @@ fn main() -> ExitCode {
             dry_run,
             json,
         } => run_init_command(project_dir, pack, harness, dry_run, json),
-        Command::Update { check, json } => run_update_command(check, json),
+        Command::Update { check, json } => lifecycle("update", check.then_some("--check"), json),
+        Command::Uninstall { dry_run, json } => {
+            lifecycle("uninstall", dry_run.then_some("--dry-run"), json)
+        }
+    };
+    if notice && result == ExitCode::SUCCESS {
+        update::after_command(&Environment::from_process());
+    }
+    result
+}
+
+fn lifecycle(command: &str, preview: Option<&str>, json: bool) -> ExitCode {
+    let fail = |message: &str| print_update_error(command, message, json);
+    let exe = match std::env::current_exe().and_then(std::fs::canonicalize) {
+        Ok(path) => path,
+        Err(err) => return fail(&format!("could not locate current executable: {err}")),
+    };
+    if let Some(root) = update::bundle_root(&exe) {
+        let mut args = vec![command];
+        args.extend(preview);
+        if json {
+            args.push("--json");
+        }
+        return match update::delegate_to_lab(root, &args) {
+            Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            Err(err) => fail(&err.to_string()),
+        };
+    }
+    let legacy = exe.ends_with("lib/brontes/bin/brontes")
+        || (!update::is_single_install(&exe)
+            && ["brontes-lab", "pickforge-lab"]
+                .iter()
+                .any(|name| exe.with_file_name(name).symlink_metadata().is_ok()));
+    match (command, legacy, preview) {
+        ("uninstall", true, _) => {
+            fail("Only a standalone Brontes installation can remove itself. Nothing was removed.")
+        }
+        ("uninstall", false, _) => uninstall_single(&exe, preview.is_some(), json),
+        ("update", true, None) => fail(update::MIGRATION),
+        _ => update_single(&exe, preview.is_some(), json, legacy),
     }
 }
 
-fn run_update_command(check: bool, json: bool) -> ExitCode {
-    let exe = match std::env::current_exe() {
-        Ok(path) => path,
-        Err(err) => {
-            return print_update_error(
-                &format!("could not locate current executable: {err}"),
-                json,
+fn uninstall_single(exe: &Path, preview: bool, json: bool) -> ExitCode {
+    let paths = match update::uninstall_single(exe, preview) {
+        Ok(paths) => paths,
+        Err(err) => return print_update_error("uninstall", &err.to_string(), json),
+    };
+    let kept: Vec<_> = ["brontes.prev", ".pickforge-update.lock"]
+        .map(|name| exe.with_file_name(name))
+        .into_iter()
+        .filter(|path| path.symlink_metadata().is_ok())
+        .collect();
+    if json {
+        print!(
+            "{}",
+            json_line(&serde_json::json!({
+                "ok": true, "status": if preview { "planned" } else { "uninstalled" }, "paths": paths, "kept": kept, "errors": []
+            }))
+        );
+    } else {
+        for path in paths {
+            println!(
+                "{} {}",
+                if preview { "Would remove" } else { "Removed" },
+                render::terminal_safe(&path.to_string_lossy())
             );
         }
-    };
-    if let Some(lab_bin) = pickforge_cli::update::find_sibling_lab(&exe) {
-        return match pickforge_cli::update::delegate_to_lab(&lab_bin, check, json) {
-            Ok(0) => ExitCode::SUCCESS,
-            Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
-            Err(err) => print_update_error(&err.to_string(), json),
-        };
+        for path in kept {
+            println!("Keeping {}", render::terminal_safe(&path.to_string_lossy()));
+        }
+        println!("Data and agent settings are preserved.");
     }
+    ExitCode::SUCCESS
+}
+
+fn update_single(exe: &Path, preview: bool, json: bool, legacy: bool) -> ExitCode {
     let version = env!("CARGO_PKG_VERSION");
-    let fetcher = pickforge_cli::update::CurlFetcher::new(version);
-    let cfg = pickforge_cli::update::StandaloneUpdateConfig {
+    let fetcher = update::CurlFetcher::new(version);
+    let cfg = update::StandaloneUpdateConfig {
         current_version: version,
-        target_exe: &exe,
+        target_exe: exe,
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
-        public_key: pickforge_cli::update::UPDATE_PUBLIC_KEY,
-        check_only: check,
+        public_key: update::UPDATE_PUBLIC_KEY,
+        check_only: preview,
     };
-    match pickforge_cli::update::run_standalone_update(&fetcher, &cfg) {
+    match update::run_standalone_update(&fetcher, &cfg) {
+        Ok(result) if legacy => {
+            if json {
+                let mut data = serde_json::json!(result);
+                data["migration"] = update::MIGRATION.into();
+                print!("{}", json_line(&data));
+            } else {
+                match result {
+                    update::UpdateResult::Available { current, latest } => {
+                        println!("Brontes {latest} is available (this is {current}).")
+                    }
+                    _ => print!("{}", update::format_update_text(&result)),
+                }
+                println!("{}", update::MIGRATION);
+            }
+            ExitCode::SUCCESS
+        }
         Ok(result) => {
             if json {
                 print!("{}", json_line(&result));
             } else {
-                print!("{}", pickforge_cli::update::format_update_text(&result));
+                print!("{}", update::format_update_text(&result));
             }
             ExitCode::SUCCESS
         }
-        Err(err) => print_update_error(&err.to_string(), json),
+        Err(err) => print_update_error("update", &err.to_string(), json),
     }
 }
 
-fn print_update_error(message: &str, json: bool) -> ExitCode {
+fn print_update_error(command: &str, message: &str, json: bool) -> ExitCode {
     if json {
         print!(
             "{}",
@@ -406,7 +497,7 @@ fn print_update_error(message: &str, json: bool) -> ExitCode {
         );
     } else {
         eprintln!(
-            "pickforge update failed: {}",
+            "brontes {command} failed: {}",
             render::terminal_safe(message)
         );
     }

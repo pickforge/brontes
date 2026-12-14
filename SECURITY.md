@@ -366,22 +366,20 @@ Planned hardening tracked separately: per-session uid isolation.
 
 ## Updates
 
-Pickforge never updates on its own. `pickforge-lab update` trusts one thing: the
-minisign key built into the package. It reads `update.json` from the latest
+Brontes never updates on its own. `brontes update` trusts the built-in minisign key. It reads `update.json` from the latest
 published GitHub release and stops unless the signature matches. The manifest
-names the version, and the size and SHA-256 of each Rust binary. A binary that
+names the version, size and SHA-256 of each binary and the complete Linux bundle. A binary that
 does not match is refused before the install changes.
 
 The limits:
 
-- The npm package is not covered by that signature. The update installs
-  `pickforge@<version>` from the npm registry, where the release publishes it
-  with provenance. The signed manifest only fixes the version.
+- Initial installation checks the signature when minisign is present. Set
+  `BRONTES_INSTALL_REQUIRE_SIGNATURE=1` to reject a missing verifier.
 - The manifest has no expiry date. Someone who can answer for GitHub can serve
   an older signed manifest and so hide a newer release. They cannot make a
   client install an older or a changed release.
-- The update lock is a link that names a process id, not an operating system
-  lock. After a crash, another program can get that process id. The update then
+- The single binary uses an operating system lock. The Linux bundle uses a
+  link that names a process id. After a crash, another program can get that process id. The update then
   stops and names the lock file to remove.
 - The daily lookup tells GitHub the address of the machine and the installed
   version. `PICKFORGE_NO_UPDATE_CHECK` turns it off.

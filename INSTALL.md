@@ -37,38 +37,27 @@ quarantine attribute. If the user downloads the asset with a browser instead,
 Gatekeeper blocks the first run: verify the `.sha256` file, then clear the
 attribute with `xattr -d com.apple.quarantine ./pickforge-macos-arm64`. See the [signing policy](docs/releases/SIGNING.md).
 
-To install the npm package with a package manager instead, set
-`BRONTES_INSTALL_RUNTIME=npm` or `bun`. That needs Node.js `^20.19.0`,
-`^22.12.0`, or `>=23.0.0`, and the installer adds the Rust binaries next to
-the package. `npm install -g @pickforge/brontes` alone installs only the
-TypeScript lab commands. Never install with sudo.
-
-To update an install later, run `brontes-lab update`. It moves the standalone
-bundle, or the npm package and the Rust binaries next to it, to the latest
-published release, and only when the release manifest has a valid signature. Do not run it unless the
-user asks: a new version can change behavior.
-
-Tell the user that a global install asks GitHub for the latest release at most
-once in 24 hours and prints one `note:` line when a newer one exists. Any value
-of `PICKFORGE_NO_UPDATE_CHECK` turns this off, and so does `CI`.
-
-### Prereleases
-
-Use `npm install -g pickforge@next` to opt into the TypeScript prerelease
-channel. `@next` is not the stable default. Use the installer above for the
-matching stable Rust and TypeScript release.
-
-Verify all three commands and their versions:
+For an old package installation, use the explicit migration path with the
+user's consent. It leaves existing packages and commands untouched.
 
 ```sh
-command -v pickforge && pickforge --version
-command -v pickforge-lab && pickforge-lab --version
-command -v pickforge-mcp && pickforge-mcp --version
+curl -fsSL https://pickforge.dev/install.sh | sh -s -- --migrate
 ```
 
-If they are not on PATH, the global bin dir (`npm prefix -g`/bin or
-`~/.bun/bin`) is missing from PATH. Fix the user's shell profile or tell them.
-Do not fall back to a local install.
+Put `~/.local/brontes/bin` first on PATH after migration. For a fresh install
+use `~/.local/bin`. A custom prefix uses its own `bin` directory.
+Verify `brontes --version` and `pickforge --version`. On Linux also check
+`brontes-lab --version`, `brontes-mcp --version` and `brontes-viewer --version`.
+Check agent settings for absolute paths that still point to an older install.
+
+Brontes checks for a newer signed release at most once a day after eligible
+commands. Set `BRONTES_NO_UPDATE_CHECK=1` to disable this. Use
+`brontes update --check` to check manually. Only run `brontes update` when
+requested. It verifies the signature and keeps the previous version.
+
+For removal, stop active sessions and preview with `brontes uninstall --dry-run`.
+Run `brontes uninstall` only when requested. It leaves data, project files,
+agent settings and packages installed by other tools intact.
 
 For a local installer smoke test, point the installer at a folder of release
 assets. A standalone install needs `update.json`, which
@@ -78,16 +67,6 @@ assets. A standalone install needs `update.json`, which
 ```sh
 BRONTES_INSTALL_DIR=/absolute/path/prefix \
 BRONTES_INSTALL_RELEASE_BASE_URL=file:///absolute/path/release-assets \
-sh scripts/install.sh
-```
-
-An npm install from a packed tarball needs `brontes-linux-x86_64` or
-`brontes-macos-arm64` plus its `.sha256` file in that folder:
-
-```sh
-BRONTES_INSTALL_FROM_TARBALL=/absolute/path/pickforge-brontes-0.8.0.tgz \
-BRONTES_INSTALL_RELEASE_BASE_URL=file:///absolute/path/release-assets \
-BRONTES_INSTALL_RUNTIME=npm \
 sh scripts/install.sh
 ```
 
