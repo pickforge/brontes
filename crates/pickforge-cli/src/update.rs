@@ -514,7 +514,11 @@ fn open_lock_file(lock_path: &Path) -> io::Result<File> {
 fn acquire_lock(bin_dir: &Path) -> Result<LockGuard, UpdateError> {
     // Lock the existing directory on Unix. A regular lock file would
     // conflict with the Linux installer's PID symlink in a shared prefix.
+    #[cfg(unix)]
     let file = File::open(bin_dir)?;
+    // Windows cannot open a directory as a regular file. Keep the existing lock path.
+    #[cfg(not(unix))]
+    let file = open_lock_file(&bin_dir.join(".pickforge-update.lock"))?;
     match file.try_lock() {
         Ok(()) => Ok(LockGuard { _file: file }),
         Err(TryLockError::WouldBlock) => Err(UpdateError::Message(format!(
@@ -1029,8 +1033,6 @@ mod tests {
     #[test]
     fn acquire_lock_blocks_concurrent_holder_and_recovers_after_drop() {
         let temp = TempDir::new().unwrap();
-        // Dropping the advisory lock leaves no file that could block Linux.
-        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
         let guard = acquire_lock(temp.path()).unwrap();
         let err = acquire_lock(temp.path())
             .err()
@@ -1040,7 +1042,10 @@ mod tests {
             .contains("another pickforge update is running"));
         drop(guard);
         assert!(acquire_lock(temp.path()).is_ok());
+        #[cfg(unix)]
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+        #[cfg(not(unix))]
+        assert!(temp.path().join(".pickforge-update.lock").is_file());
     }
 
     #[test]
