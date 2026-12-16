@@ -150,7 +150,8 @@ function registerRequestTool(server: McpServer, ctx: ServerContext): void {
   server.registerTool("request_takeover", {
     title: "Ask the human to take control",
     description: "Ask for help in the native viewer without taking focus. Wait for return, then capture a fresh screenshot. " +
-      "Only viewer.mode auto may open a viewer. Timeout and cancellation leave live human control unchanged." +
+      "Only viewer.mode auto may open a viewer. Timeout and cancellation leave live human control unchanged. " +
+      "Never use this for a CAPTCHA or anti-bot challenge; pass it yourself per docs/captcha-handling.md (CAPTCHA_GUIDELINE). " +
       BROWSER_NOTE,
     inputSchema: {
       ...sessionArg,

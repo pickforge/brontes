@@ -230,6 +230,7 @@ export async function runAgentsLink(
       lines: [
         ...changeLines(name, result, "registered", browser),
         `Acceptance workflow: ${snippets.devicePassPath}`,
+        `CAPTCHA handling: ${snippets.captchaHandlingPath}`,
       ],
     };
   });

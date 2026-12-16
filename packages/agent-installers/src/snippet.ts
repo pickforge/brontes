@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { agentsDir, DEVICE_PASS_WORKFLOW, ensureDir, type EnvLike } from "@pickforge/lab-core";
+import { agentsDir, CAPTCHA_GUIDELINE, DEVICE_PASS_WORKFLOW, ensureDir, type EnvLike } from "@pickforge/lab-core";
 import type { LinkOptions, McpServerEntry } from "./types.js";
 
 export const MCP_SERVER_NAME = "pickforge-lab";
@@ -12,6 +12,7 @@ export const SHARED_SNIPPET_BASENAMES = [
   "pickforge-mcp.json",
   "pickforge-mcp.toml",
   "device-pass.md",
+  "captcha-handling.md",
 ] as const;
 export const LEGACY_SHARED_SNIPPET_BASENAMES = [
   "picklab-mcp.json",
@@ -104,6 +105,7 @@ export interface SharedSnippets {
   jsonPath: string;
   tomlPath: string;
   devicePassPath: string;
+  captchaHandlingPath: string;
 }
 
 export async function writeSharedSnippets(
@@ -116,5 +118,7 @@ export async function writeSharedSnippets(
   await fs.promises.writeFile(tomlPath, renderTomlSnippet(), "utf8");
   const devicePassPath = path.join(dir, SHARED_SNIPPET_BASENAMES[2]);
   await fs.promises.writeFile(devicePassPath, DEVICE_PASS_WORKFLOW, "utf8");
-  return { jsonPath, tomlPath, devicePassPath };
+  const captchaHandlingPath = path.join(dir, SHARED_SNIPPET_BASENAMES[3]);
+  await fs.promises.writeFile(captchaHandlingPath, CAPTCHA_GUIDELINE, "utf8");
+  return { jsonPath, tomlPath, devicePassPath, captchaHandlingPath };
 }
