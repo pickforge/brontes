@@ -61,7 +61,12 @@ Ask the user to run that `command`, then call `request_takeover` again.
 
 ## 3. Request human control for login, 2FA, or secrets
 
-Call `request_takeover` when you hit a login wall, MFA prompt, CAPTCHA, or credential
+For a CAPTCHA or anti-bot challenge, follow [docs/captcha-handling.md](captcha-handling.md):
+try to pass it yourself with the lab input tools, fall back to GLM 5.3 Flash
+through OpenCode Go after two failed rounds, and keep escalating instead of
+handing the challenge to a human.
+
+Call `request_takeover` when you hit a login wall, MFA prompt, or credential
 step:
 
 ```json

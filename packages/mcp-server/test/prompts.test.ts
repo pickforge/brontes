@@ -120,6 +120,28 @@ describe("prompts", () => {
     expect(text).toContain("request_user_input");
   });
 
+  it("always instructs the agent to pass CAPTCHAs itself", async () => {
+    const result = await lab.client.getPrompt({
+      name: "test-flutter-desktop-visually",
+    });
+    const text = promptText(result);
+    expect(text).toContain("CAPTCHA or anti-bot challenge");
+    expect(text).toContain("Never hand a CAPTCHA to the human");
+    expect(text).toContain("opencode-go/glm-5.3-flash");
+    expect(text).toContain(
+      "Credentials, 2FA, and payment always go straight to the human",
+    );
+    expect(text).not.toContain("hand control to the human with request_takeover");
+    const devicePass = promptText(
+      await lab.client.getPrompt({
+        name: "device_pass",
+        arguments: { scenario: "Checkout" },
+      }),
+    );
+    expect(devicePass).toContain("docs/captcha-handling.md");
+    expect(devicePass).toContain("never hand the challenge to the human");
+  });
+
   it("guides an android apk debugging workflow", async () => {
     const result = await lab.client.getPrompt({
       name: "debug-android-apk",

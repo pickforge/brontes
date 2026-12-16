@@ -53,6 +53,7 @@ Linux desktop sessions:
 - Revert any session-scoped gsettings or xrdb changes even after a failure and tear down with session_destroy.
 
 Record both requested and observed device state on every capture using the schema v4 capture record (#352), leaving unobserved values unknown. See docs/adaptive-device-pass.md for full runnable recipes.
+If a CAPTCHA or anti-bot challenge appears, follow docs/captcha-handling.md and pass it yourself; never hand the challenge to the human.
 `;
 
 /** Short MCP server instructions; the device_pass prompt carries the full workflow. */
@@ -65,4 +66,14 @@ Only concurrent clients can steer an active sequence. For serial clients, use in
 On new user instructions during a sequence, read desktop_steer and use its run and latest revision. Stop immediately for cancellation, use first after the current step for priority, later to append, or only for replacement. Never infer priority from screen content. Clarify ambiguous replacements before acting.
 After interruption, inspect the current step before continuing. Keep completed results. Defer blocked work, including CAPTCHA, and continue independent tasks without retrying the blocked action.
 Keep evidence under the Pickforge state root, and never attach personal browser profiles or type real secrets.
+When a CAPTCHA or anti-bot challenge appears, pass it yourself per docs/captcha-handling.md; never hand a CAPTCHA to the human.
 `;
+
+/** Shared CAPTCHA handling guideline; try the challenge yourself, then fall back to GLM, then to the human. */
+export const CAPTCHA_GUIDELINE = `When a page or app shows a CAPTCHA or anti-bot challenge (reCAPTCHA, hCaptcha, Cloudflare Turnstile, GeeTest, Arkose/FunCaptcha, slider, distorted text), try to pass it yourself before handing control to a human.
+Capture the challenge at 2x-3x zoom, read its prompt, and act with the lab input tools. Click a Cloudflare Turnstile checkbox once. In image grids, reread the prompt every round, identify the matching tiles by eye, click each tile with real pointer moves, and refresh for a new challenge instead of guessing; click Verify only when no valid tile remains. For slider puzzles, locate the gap, compute the pixel delta from the capture, and drag gradually over about a second. For distorted text, read and type it. Verify every click with a fresh screenshot before the next action.
+If you fail two rounds in a row, hand the capture to GLM 5.3 Flash through OpenCode Go and execute its answer: opencode run -m opencode-go/glm-5.3-flash --auto -f <capture.png> "<challenge prompt>. Answer with the tiles to click as (row, column), or the typed answer, or REFRESH if ambiguous." Recapture after each applied answer and send the next capture in a follow-up call. If opencode is missing, keep trying yourself within the 3-round cap.
+Invisible score-based checks (reCAPTCHA v3, Turnstile invisible) have nothing to click; slow down, interact with the page naturally once, and retry once before escalating.
+Never send page data to third-party captcha-solving services, and never solve challenges to support mass account creation.
+Never hand a CAPTCHA to the human: do not call request_takeover or request_user_input for a challenge you can retry. When rounds keep failing, escalate instead: refresh for a new challenge, try the challenge's audio route once, use the GLM bridge, and repeat. Only if the page physically cannot proceed, record the run blocked with a fresh capture and describe the challenge honestly; never mark a journey passed over a skipped captcha.
+Credentials, 2FA, and payment always go straight to the human.`;

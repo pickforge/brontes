@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { DEVICE_PASS_WORKFLOW } from "@pickforge/lab-core";
+import { CAPTCHA_GUIDELINE, DEVICE_PASS_WORKFLOW } from "@pickforge/lab-core";
 import { z } from "zod";
 
 function userMessage(text: string): {
@@ -61,6 +61,8 @@ function registerPrompt1(server: McpServer): void {
           "7. When finished, destroy the session with `session_destroy` and summarize what you verified. Use `artifact_report` to reference the captured screenshots.",
           "",
           "Never run the app on the user's real display; always work inside the Pickforge session.",
+          CAPTCHA_GUIDELINE,
+          "",
           HUMAN_BLOCKER_GUIDELINE,
         ].join("\n"),
       ),
@@ -103,6 +105,8 @@ function registerPrompt2(server: McpServer): void {
           "9. Fix the code, rebuild the APK, reinstall with `android_install_apk`, and verify the fix the same way.",
           "10. Destroy the session with `session_destroy` when done and summarize the root cause and fix.",
           "",
+          CAPTCHA_GUIDELINE,
+          "",
           HUMAN_BLOCKER_GUIDELINE,
         ].join("\n"),
       ),
@@ -142,6 +146,8 @@ function registerPrompt3(server: McpServer): void {
           "6. Collect the verdict per screen: unchanged, intentionally changed, or regression. For regressions, include the run id and the differing region.",
           "7. Destroy the session with `session_destroy`, then report results with `artifact_report` so every captured screenshot is referenced.",
           `8. Only update files in \`${baselineDir}\` if the user confirms the new rendering is intended.`,
+          "",
+          CAPTCHA_GUIDELINE,
           "",
           HUMAN_BLOCKER_GUIDELINE,
         ].join("\n"),
@@ -209,6 +215,8 @@ function registerFlutterComponentPreviewPrompt(server: McpServer): void {
           "6. Keep generated adapters, tests, screenshots, and logs temporary. Add permanent previews or golden baselines only if the user asks for them, and never accept or update goldens automatically.",
           "7. Clean up in every outcome, including failure: stop the previewer or server, destroy the session with `session_destroy`, and delete only the paths you recorded. If a run is interrupted, print the exact paths and commands still needed to clean up.",
           "8. Confirm `git status --short` matches the baseline. Then report evidence for each requested state and viewport: screenshot paths or run ids, check results, and anything you could not verify. Use `artifact_report` for the session's evidence run and record the verdict on that run with `evidence_outcome`. Give inspectedScreenshots only as run-relative `screenshots/<actionId>.png` paths of images you actually inspected.",
+          "",
+          CAPTCHA_GUIDELINE,
           "",
           HUMAN_BLOCKER_GUIDELINE,
         ].join("\n"),

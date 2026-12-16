@@ -37,6 +37,13 @@ it.each([
   );
   expect(workflow).toContain("Adaptive layout matrix");
   expect(workflow).toContain("docs/adaptive-device-pass.md");
+  expect(workflow).toContain("CAPTCHA or anti-bot challenge");
+  const captchaPath = path.join(home, "state", "agents", "captcha-handling.md");
+  expect(output).toHaveBeenCalledWith(`CAPTCHA handling: ${captchaPath}`);
+  const captcha = fs.readFileSync(captchaPath, "utf8");
+  expect(captcha).toContain("Never hand a CAPTCHA to the human");
+  expect(captcha).toContain("opencode-go/glm-5.3-flash");
+  expect(captcha).toContain("Credentials, 2FA, and payment always go straight to the human");
   await buildProgram().parseAsync([...args, "--json"]);
   expect(process.exitCode ?? 0).toBe(0);
   expect(JSON.parse(output.mock.calls.at(-1)![0]).snippets.devicePassPath).toBe(workflowPath);
