@@ -406,7 +406,8 @@ A mismatch, takeover or cancellation stops the run. The run has a 45 second
 cancellation timer. Button release and cleanup can take additional time.
 
 Clients that support concurrent requests can call `desktop_steer` with the
-session ID while the sequence runs. Copy the returned `run` into each edit.
+session ID while the sequence runs. Send the returned `run` and latest `revision` with each edit.
+An older revision cannot override a newer instruction. Stop only needs `run`.
 The caller interprets user intent. No remote classifier is required.
 
 | Request | Send as `change` | Effect |

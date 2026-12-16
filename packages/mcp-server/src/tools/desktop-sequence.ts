@@ -111,11 +111,14 @@ class Sequence {
   readonly run = randomUUID();
   readonly pending: Step[] = [];
   readonly completed: string[] = [];
-  readonly stop = new AbortController();
+  private readonly stop = new AbortController();
+  private readonly signal: AbortSignal;
+  private revision = 0;
   private readonly ids = new Set<string>();
   private current?: Step;
 
-  constructor(steps: Step[]) {
+  constructor(steps: Step[], request: AbortSignal) {
+    this.signal = AbortSignal.any([request, this.stop.signal, AbortSignal.timeout(45_000)]);
     for (const entry of steps) this.append(entry);
   }
 
@@ -128,14 +131,20 @@ class Sequence {
 
   status() {
     return {
-      run: this.run, completed: [...this.completed], current: this.current?.id,
-      pending: this.pending.map(s => s.id), stopping: this.stop.signal.aborted,
+      run: this.run, revision: this.revision, completed: [...this.completed], current: this.current?.id,
+      pending: this.pending.map(s => s.id), stopping: this.signal.aborted,
     };
   }
 
-  steer(edit: Change) {
+  steer(edit: Change, revision?: number) {
     if (edit.kind === "stop") return this.stop.abort();
-    this.stop.signal.throwIfAborted();
+    this.signal.throwIfAborted();
+    if (revision !== this.revision) throw new Error("Queue changed. Read desktop_steer before editing.");
+    this.apply(edit);
+    this.revision++;
+  }
+
+  private apply(edit: Exclude<Change, { kind: "stop" }>) {
     if (edit.kind === "later") return this.append(edit.step);
     const next = this.pending.find(s => s.id === edit.id);
     if (!next && this.current?.id !== edit.id) throw new Error("Step is not outstanding");
@@ -150,8 +159,8 @@ class Sequence {
     }
   }
 
-  async execute(target: Target, track: typeof withTrackedInput, request: AbortSignal): Promise<ToolReport> {
-    const signal = AbortSignal.any([request, this.stop.signal, AbortSignal.timeout(45_000)]);
+  async execute(target: Target, track: typeof withTrackedInput): Promise<ToolReport> {
+    const { signal } = this;
     const dir = sessionDataDir(target.sessionId, target.ctx.env);
     // Catch even a handoff that starts and ends between two observations.
     const watcher = watch(dir, (_, name) => {
@@ -170,9 +179,11 @@ class Sequence {
       }
       return { data: this.status() };
     } catch (error) {
-      return { data: this.status(), errors: [
-        signal.aborted ? "Sequence interrupted. Inspect the screen before continuing." : String(error),
-      ] };
+      const message = error instanceof Error ? error.message : String(error);
+      const errors = signal.aborted
+        ? ["Sequence interrupted. Inspect the screen before continuing.", message]
+        : [message];
+      return { data: this.status(), errors };
     } finally {
       watcher.close();
     }
@@ -240,10 +251,10 @@ export function registerSequenceTools(server: McpServer, ctx: ServerContext, tra
   }, (args, extra) => runTool(async () => {
     const target = await targetFor(ctx, args.session);
     return withDesktopWriter(ctx, target.sessionId, async () => {
-      const plan = new Sequence(args.steps);
+      const plan = new Sequence(args.steps, extra.mcpReq.signal);
       active.set(target.sessionId, plan);
       try {
-        return await plan.execute(target, track, extra.mcpReq.signal);
+        return await plan.execute(target, track);
       } finally {
         active.delete(target.sessionId);
       }
@@ -253,14 +264,14 @@ export function registerSequenceTools(server: McpServer, ctx: ServerContext, tra
     title: "Check or steer an active desktop sequence",
     description: "On the same connection, omit change to read the active run ID. Stop immediately, do a pending " +
       "step first after the current one, keep only one step, or append a validated step for later. " +
-      "Use the current run ID for edits. An interrupted input requires inspection.",
-    inputSchema: { session, run: z.string().optional(), change: change.optional() },
+      "Send the current run ID and revision for edits. Stop requires only the run ID. An interrupted input requires inspection.",
+    inputSchema: { session, run: z.string().optional(), revision: z.number().int().nonnegative().optional(), change: change.optional() },
   }, args => runTool(async () => {
     const plan = active.get(args.session);
     if (!plan) throw new Error("No active sequence on this connection");
     if (args.change) {
       if (args.run !== plan.run) throw new Error("Stale or missing run ID");
-      plan.steer(args.change);
+      plan.steer(args.change, args.revision);
     }
     return { data: plan.status() };
   }));

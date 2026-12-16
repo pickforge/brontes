@@ -165,6 +165,8 @@ describe("behavioral: desktop input builders (pure argv)", () => {
       "10",
       "20",
       "click",
+      "--delay",
+      "0",
       "1",
     ]);
     expect(() => buildClickArgs({ x: 1.5, y: 2 })).toThrow(/Invalid x/);
@@ -178,7 +180,7 @@ describe("behavioral: desktop input builders (pure argv)", () => {
     ]);
     expect(buildScrollArgs({ deltaX: 0, deltaY: -1 })).toEqual(["click", "4"]);
     expect(
-      buildDragArgs({ fromX: 0, fromY: 0, toX: 1, toY: 1, durationMs: 100 }),
+      buildDragArgs({ fromX: 0, fromY: 0, toX: 1, toY: 1, durationMs: 16 }),
     ).toEqual([
       "mousemove",
       "0",
@@ -186,12 +188,12 @@ describe("behavioral: desktop input builders (pure argv)", () => {
       "mousedown",
       "1",
       "sleep",
-      "0.05",
+      "0.008",
       "mousemove",
       "1",
       "1",
       "sleep",
-      "0.05",
+      "0.008",
       "mouseup",
       "1",
     ]);

@@ -110,8 +110,14 @@ fn agent_motion_retargets_until_click_or_hide_and_never_replays() {
     app.update_cursor(cursor.clone(), (10, 10));
     let end = app.cursor_glide.as_ref().unwrap().end();
     assert_eq!(app.tick_cursor(end), None, "idle has no cursor timer");
+    app.cursor_moved = None;
+    app.snap_next_cursor = true;
+    app.update_cursor(cursor.clone(), (30, 40));
+    assert!(app.cursor_moved.is_some() && app.cursor_glide.is_none());
+    app.cursor_moved = None;
     app.reduced_motion = true;
     app.update_cursor(cursor, (90, 90));
+    assert!(app.cursor_moved.is_some(), "keep the agent badge");
     assert!(app.cursor_glide.is_none(), "reduced motion");
 }
 

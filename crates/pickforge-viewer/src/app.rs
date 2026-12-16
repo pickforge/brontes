@@ -1709,18 +1709,20 @@ impl App {
             self.damage_rows(rect.y, rect.bottom());
         }
         if image.is_none()
-            || self.reduced_motion
             || self.control.is_paused()
             || self.controller.controlling()
             || self.ended
             || self.banner.is_some()
         {
             self.cursor_glide = None;
-        } else if self.cursor.is_some() && !self.snap_next_cursor && self.cursor_pos != pos {
+        } else if self.cursor.is_some() && self.cursor_pos != pos {
             let now = Instant::now();
             self.cursor_moved = Some(now);
             // Host events can also arrive before the matching X11 capture.
-            self.cursor_glide = if self.pulse.is_some_and(|p| p.at(pos)) {
+            self.cursor_glide = if self.reduced_motion
+                || self.snap_next_cursor
+                || self.pulse.is_some_and(|p| p.at(pos))
+            {
                 None
             } else {
                 cursor::Glide::new(self.displayed_cursor(now), pos, now)

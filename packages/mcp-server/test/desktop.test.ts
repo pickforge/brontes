@@ -261,14 +261,15 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
       const result = call("desktop_sequence", { steps: [item, { ...item, id: "two" }] });
       const status = async () => parseToolJson(await call("desktop_steer"));
       await expect.poll(async () => (await status()).current).toBe("one");
-      const { run } = await status();
-      const steer = async (change: object, token = run) =>
-        parseToolJson(await call("desktop_steer", { run: token, change }));
+      const { run, revision } = await status();
+      const steer = async (change: object, version = revision, token = run) =>
+        parseToolJson(await call("desktop_steer", { run: token, revision: version, change }));
       expect((await call("desktop_click", { x: 9, y: 9 })).isError).toBe(true);
-      expect((await steer({ kind: "stop" }, "old")).ok).toBe(false);
+      expect((await steer({ kind: "stop" }, undefined, "old")).ok).toBe(false);
       expect((await steer({ kind: "later", step: { ...item, id: "three" } })).pending).toEqual(["two", "three"]);
-      expect((await steer({ kind: "first", id: "three" })).pending).toEqual(["three", "two"]);
-      await steer({ kind: "only", id: "two" });
+      expect((await steer({ kind: "only", id: "two" })).ok).toBe(false);
+      expect((await steer({ kind: "first", id: "three" }, revision + 1)).pending).toEqual(["three", "two"]);
+      await steer({ kind: "only", id: "two" }, revision + 2);
       expect(parseToolJson(await result)).toMatchObject({
         ok: false, stopping: true, completed: [], current: "one", pending: ["two"],
       });
