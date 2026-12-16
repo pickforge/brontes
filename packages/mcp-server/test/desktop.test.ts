@@ -270,6 +270,12 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
       const held = new Promise<Response>(resolve => { respond = resolve; });
       const fetch = vi.spyOn(globalThis, "fetch").mockReturnValue(held);
       try {
+        const blind = await lab.client.callTool({
+          name: "desktop_suggest_priority",
+          arguments: { instruction: "prioritize report", tasks: [{ id: "two", label: "report" }] },
+        });
+        expect(parseToolJson(blind).errors[0]).toContain("Include active");
+        expect(fetch).not.toHaveBeenCalled();
         const advice = lab.client.callTool({
           name: "desktop_suggest_priority", arguments: {
             active: { session, run, revision }, instruction: "prioritize report",

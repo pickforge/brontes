@@ -93,6 +93,7 @@ export async function openVncViewer(
   assertValidPort(opts.port);
   const endpoint = `vnc://127.0.0.1:${opts.port}`;
   const env = { ...process.env, ...opts.env };
+  delete env.BRONTES_JEV_API_KEY;
   const hasGui =
     (env.DISPLAY !== undefined && env.DISPLAY !== "") ||
     (env.WAYLAND_DISPLAY !== undefined && env.WAYLAND_DISPLAY !== "");

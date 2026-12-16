@@ -8,6 +8,7 @@ describe("createIsolatedDesktopEnvironment", () => {
     const source = {
       PATH: "/custom/bin",
       KEEP_ME: "unchanged",
+      BRONTES_JEV_API_KEY: "fixture",
       DISPLAY: ":0",
       WAYLAND_DISPLAY: "wayland-1",
       WAYLAND_SOCKET: "42",
@@ -23,6 +24,7 @@ describe("createIsolatedDesktopEnvironment", () => {
 
     const result = createIsolatedDesktopEnvironment(":90", source);
 
+    expect(result).not.toHaveProperty("BRONTES_JEV_API_KEY");
     expect(result).toMatchObject({
       PATH: "/custom/bin",
       KEEP_ME: "unchanged",

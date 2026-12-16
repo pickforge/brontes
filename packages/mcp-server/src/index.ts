@@ -20,7 +20,9 @@ export function createMcpServer(
   opts: CreateMcpServerOptions = {},
 ): McpServer {
   const ctx = resolveContext(opts);
-  const instructions = opts.jevApiKey
+  const key = opts.jevApiKey?.trim();
+  if (key && !/^[!-~]+$/.test(key)) throw new Error("Invalid Jev key format");
+  const instructions = key
     ? DEVICE_PASS_SUMMARY + "\nFor ambiguous priorities, desktop_suggest_priority can ask TypeSafe with " +
       "approved non-sensitive text. Check advice against the latest user request before steering. " +
       "Stop locally immediately, even with advice pending."
@@ -30,7 +32,7 @@ export function createMcpServer(
     { instructions, inputRequired: { roundTimeoutMs: 60_000 } },
   );
   registerSessionTools(server, ctx);
-  registerDesktopTools(server, ctx, opts.jevApiKey);
+  registerDesktopTools(server, ctx, key);
   registerAndroidTools(server, ctx);
   registerArtifactTools(server, ctx);
   registerTakeoverTools(server, ctx);

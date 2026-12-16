@@ -17,7 +17,7 @@ type Request = z.infer<z.ZodObject<typeof input>>;
 type Snapshot = {
   run: string; revision: number; current?: string; pending: string[]; stopping: boolean;
 };
-type ReadQueue = (session: string) => Snapshot | undefined;
+type Runs = ReadonlyMap<string, { status(): Snapshot }>;
 
 const intents = {
   first: "Move a named task up, including after finishing current work. Keep the rest.",
@@ -93,10 +93,13 @@ async function suggest(key: string, args: Request, signal: AbortSignal) {
   return interpret(raw, args.tasks);
 }
 
-function checkQueue(args: Request, read: ReadQueue) {
-  if (!args.active) return;
+function checkQueue(args: Request, runs: Runs) {
+  if (!args.active) {
+    if (runs.size) throw new Error("Include active from desktop_steer during a run");
+    return;
+  }
   const { session, run, revision } = args.active;
-  const plan = read(session);
+  const plan = runs.get(session)?.status();
   if (!plan || plan.stopping || plan.run !== run || plan.revision !== revision) {
     throw new Error("Stale queue. Read desktop_steer again.");
   }
@@ -105,8 +108,8 @@ function checkQueue(args: Request, read: ReadQueue) {
   return plan.current;
 }
 
-export function registerDesktopPriority(server: McpServer, key: string, read: ReadQueue) {
-  const latest = new Map<string, symbol>();
+export function registerDesktopPriority(server: McpServer, key: string, runs: Runs) {
+  const latest = new Map<string, AbortController>();
   server.registerTool("desktop_suggest_priority", {
     title: "Ask Jev about an ambiguous priority",
     description: "Optional external request to TypeSafe. Send only a short non-sensitive user instruction and " +
@@ -114,17 +117,21 @@ export function registerDesktopPriority(server: McpServer, key: string, read: Re
       "Returns advice only. Never wait for advice to stop. Do not retry automatically.",
     inputSchema: input,
   }, (args, extra) => runTool(async () => {
-    const current = checkQueue(args, read);
-    const run = args.active?.run;
-    const token = Symbol();
-    if (run) latest.set(run, token);
+    const current = checkQueue(args, runs);
+    const run = args.active?.run ?? "preflight";
+    const token = new AbortController();
+    latest.get(run)?.abort();
+    latest.set(run, token);
     try {
-      const suggestion = await suggest(key, args, extra.mcpReq.signal);
-      if (run && latest.get(run) !== token) throw new Error("Newer priority request received");
-      if (checkQueue(args, read) !== current) throw new Error("Step changed. Discard this suggestion.");
+      const signal = AbortSignal.any([extra.mcpReq.signal, token.signal]);
+      const suggestion = await suggest(key, args, signal);
+      if (checkQueue(args, runs) !== current) throw new Error("Step changed. Discard this suggestion.");
       return { data: { suggestion, applied: false } };
+    } catch (error) {
+      if (token.signal.aborted) throw new Error("Newer priority request received");
+      throw error;
     } finally {
-      if (run && latest.get(run) === token) latest.delete(run);
+      if (latest.get(run) === token) latest.delete(run);
     }
   }));
 }

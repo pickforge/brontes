@@ -99,7 +99,7 @@ describe("tool inventory", () => {
 
 it("limits Jev to explicit text and keeps uncertain or failed decisions local", async () => {
   const enabled = await connectLab({
-    projectDir: dirs.projectDir, env: { PICKFORGE_HOME: dirs.home }, jevApiKey: "fixture-key",
+    projectDir: dirs.projectDir, env: { PICKFORGE_HOME: dirs.home }, jevApiKey: " fixture-key\n",
   });
   const ask = async (instruction: string) => parseToolJson(await enabled.client.callTool({
     name: "desktop_suggest_priority",

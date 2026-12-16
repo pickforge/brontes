@@ -249,7 +249,7 @@ export async function withDesktopWriter(
 export function registerSequenceTools(server: McpServer, ctx: ServerContext, track: typeof withTrackedInput, jevApiKey?: string) {
   registerRegion(server, ctx);
   const active = new Map<string, Sequence>();
-  if (jevApiKey) registerDesktopPriority(server, jevApiKey, session => active.get(session)?.status());
+  if (jevApiKey) registerDesktopPriority(server, jevApiKey, active);
   server.registerTool("desktop_sequence", {
     title: "Run a verified desktop sequence",
     description: "Run up to 24 known reversible UI steps serially. Use desktop_region digests from inspected " +
