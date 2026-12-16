@@ -393,7 +393,8 @@ challenges, publishing or irreversible actions.
 
 The tool returns a cursor-free preview and an RGB digest. Pass the last digest
 as `known` to omit an unchanged image, or `inline: false` for just the digest.
-Each call reads live pixels. No preview is saved as evidence. Each side is
+Each call reads live pixels. The journal records input and position.
+It does not store the preview or the expected region digests. Each side is
 limited to 2048 pixels and the area to 524288 pixels.
 
 For a repeat, send `desktop_sequence` the session ID and up to 24 independent
@@ -418,7 +419,8 @@ The caller interprets user intent. No remote classifier is required.
 | Stop | `{kind: "stop"}` | Interrupt and discard the active run. |
 
 Inspect `completed`, `current` and `pending` on return. A current step can have
-taken effect even when interrupted. Releasing a drag can drop an object.
+taken effect even when interrupted. An interrupted drag returns to its start before
+release if the display and point still verify. Release can still change the app.
 Inspect a fresh screenshot before resuming. Never replay uncertain input.
 Defer a blocked target and proceed only with unrelated work. Keep other
 connections and CLI writers off this session. Clients with serial requests

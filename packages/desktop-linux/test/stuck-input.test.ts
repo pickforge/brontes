@@ -128,6 +128,10 @@ process.exit(result.status ?? 1);
       else await startHumanTakeover(id, { transport: "viewer", registryEnv: env, env });
       expect(await result).toMatchObject({ message: expect.stringContaining("Desktop drag cancelled") });
       expect((await pointerButtons(xvfb.display))[0]! & 8).toBe(0);
+      const location = await runCommand("xdotool", ["getmouselocation", "--shell"], {
+        env: { DISPLAY: xvfb.display }, check: true, timeoutMs: 3000,
+      });
+      expect(location.stdout).toContain("X=10\nY=10\n");
     } finally {
       controller.abort();
       await result;

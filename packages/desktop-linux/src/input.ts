@@ -5,7 +5,7 @@ import { prepareText, typingEnvironment } from "./x11-prebind.js";
 import { DesktopTextPreparationError, remaining } from "./x11-wire.js";
 import {
   DesktopInputTargetError, DesktopPointerOutOfBoundsError, validateTypingTarget,
-  verifyOwnedDisplayTarget, verifyOwnedPointerTarget, type OwnedDisplayIdentity, type OwnedDisplayScreen,
+  verifyOwnedPointerTarget, type OwnedDisplayIdentity, type OwnedDisplayScreen,
 } from "./x11-target.js";
 import { captureX11RgbDigest, type CaptureRegion } from "./x11-capture.js";
 import { stopOnTakeover } from "./stop-on-takeover.js";
@@ -340,6 +340,34 @@ async function verifyRegion(identity: OwnedDisplayIdentity, expected: ExpectedRe
   }
 }
 
+interface PointerDispatch {
+  points: PointerPoint[];
+  signal?: AbortSignal;
+  drag?: DragArgsOptions;
+  expected?: ExpectedRegion;
+}
+
+// Keep the permit during cleanup. Avoid dropping onto an intermediate target
+// when the original point is still on the same screen. A release can still
+// change the app, so an interrupted drag always requires inspection.
+async function releaseDrag(sessionId: string, original: OwnedDisplayIdentity, env: EnvLike, drag: DragArgsOptions) {
+  const display = original.display;
+  const current = await verifyOwnedPointerTarget(sessionId, display, env).catch(() => undefined);
+  if (current?.identity.pid !== original.pid || current.identity.startTicks !== original.startTicks) {
+    throw new Error("Desktop drag interrupted. Could not verify the display for button release");
+  }
+  const { fromX, fromY } = drag;
+  const screen = current.screen;
+  const args = screen && fromX < screen.width && fromY < screen.height
+    ? buildMoveArgs({ x: fromX, y: fromY }) : [];
+  args.push("mouseup", String(drag.button ?? 1));
+  try {
+    await runCommand("xdotool", args, { env: { DISPLAY: display }, check: true, timeoutMs: 1_000, killGraceMs: 100 });
+  } catch {
+    throw new Error("Desktop drag interrupted. Button release could not be confirmed");
+  }
+}
+
 /**
  * Runs xdotool only when the display verifies as the session's owned Xvfb,
  * with the check typing uses (pickforge/pickforge#219), and every pointer
@@ -354,11 +382,9 @@ async function runXdotool(
   env: EnvLike,
   args: string[],
   timeoutMs: number,
-  points: PointerPoint[] = [],
-  signal?: AbortSignal,
-  dragButton?: number,
-  expected?: ExpectedRegion,
+  pointer: PointerDispatch = { points: [] },
 ): Promise<OwnedDisplayIdentity> {
+  const { points, signal, drag, expected } = pointer;
   parseDisplayNumber(display);
   const target = await verifyOwnedPointerTarget(sessionId, display, env, points.length > 0);
   if (target === undefined) {
@@ -368,21 +394,13 @@ async function runXdotool(
   if (expected) await verifyRegion(target.identity, expected, signal);
   if (signal?.aborted) throw new DesktopInputTargetError("Desktop input cancelled before dispatch");
   const command = { env: { DISPLAY: display }, timeoutMs, check: true };
-  if (dragButton === undefined) {
+  if (!drag) {
     await runCommand("xdotool", args, command);
   } else {
     try {
       await runCommand("xdotool", args, { ...command, signal, killGraceMs: 250 });
     } catch (error) {
-      // Cancellation may kill xdotool between mousedown and mouseup. Keep
-      // the permit until cleanup. Never release on a replacement display.
-      const current = await verifyOwnedDisplayTarget(sessionId, display, env);
-      if (current?.pid !== target.identity.pid || current.startTicks !== target.identity.startTicks) {
-        throw new Error("Desktop drag interrupted. Could not verify the display for button release");
-      }
-      await runCommand("xdotool", ["mouseup", String(dragButton)], {
-        ...command, timeoutMs: 1_000, killGraceMs: 100,
-      });
+      await releaseDrag(sessionId, target.identity, env, drag);
       const reason = error instanceof CommandError ? commandFailure(error) : "cancelled or failed";
       throw new Error(`Desktop drag ${reason}. Check the result before retrying`);
     }
@@ -424,10 +442,7 @@ async function dispatchClick(opts: ClickOptions, expected?: ExpectedRegion): Pro
       env,
       buildClickArgs({ x: opts.x, y: opts.y, button: opts.button }),
       INPUT_TIMEOUT_MS,
-      [point(opts.x, opts.y)],
-      opts.signal,
-      undefined,
-      expected,
+      { points: [point(opts.x, opts.y)], signal: opts.signal, expected },
     ),
   );
   await pulseNativeViewer(opts.sessionId, target, opts, env);
@@ -441,8 +456,7 @@ export async function move(opts: MoveOptions): Promise<void> {
       opts.env ?? process.env,
       buildMoveArgs({ x: opts.x, y: opts.y }),
       INPUT_TIMEOUT_MS,
-      [point(opts.x, opts.y)],
-      opts.signal,
+      { points: [point(opts.x, opts.y)], signal: opts.signal },
     ),
   );
 }
@@ -460,7 +474,7 @@ export async function scroll(opts: ScrollOptions): Promise<void> {
         y: opts.y,
       }),
       INPUT_TIMEOUT_MS,
-      opts.x === undefined || opts.y === undefined ? [] : [point(opts.x, opts.y)],
+      { points: opts.x === undefined || opts.y === undefined ? [] : [point(opts.x, opts.y)] },
     ),
   );
 }
@@ -475,10 +489,12 @@ async function dispatchDrag(opts: DragOptions, expected?: ExpectedRegion): Promi
     stopOnTakeover(sessionId, env, (takeover) => runXdotool(
       sessionId, display, env, buildDragArgs(opts),
       INPUT_TIMEOUT_MS + MAX_DRAG_DURATION_MS,
-      [point(opts.fromX, opts.fromY, "fromX", "fromY"), point(opts.toX, opts.toY, "toX", "toY")],
-      signal === undefined ? takeover : AbortSignal.any([signal, takeover]),
-      opts.button ?? 1,
-      expected,
+      {
+        points: [point(opts.fromX, opts.fromY, "fromX", "fromY"), point(opts.toX, opts.toY, "toX", "toY")],
+        signal: signal === undefined ? takeover : AbortSignal.any([signal, takeover]),
+        drag: opts,
+        expected,
+      },
     ), "drag"),
   );
 }
@@ -497,7 +513,7 @@ export async function doubleClick(opts: DoubleClickOptions): Promise<void> {
         intervalMs: opts.intervalMs,
       }),
       INPUT_TIMEOUT_MS + MAX_DOUBLE_CLICK_INTERVAL_MS,
-      [point(opts.x, opts.y)],
+      { points: [point(opts.x, opts.y)] },
     ),
   );
   await pulseNativeViewer(opts.sessionId, target, opts, env);

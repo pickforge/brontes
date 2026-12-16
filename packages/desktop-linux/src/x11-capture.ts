@@ -122,9 +122,11 @@ export interface CaptureRegion {
 
 function fits(screen: X11ScreenFormat, rect: CaptureRegion): boolean {
   const { x, y, width, height } = rect;
-  return [x, y, width, height].every(Number.isInteger) &&
-    x >= 0 && y >= 0 && x <= 32767 && y <= 32767 && width > 0 && height > 0 &&
-    x + width <= screen.width && y + height <= screen.height;
+  // X11 encodes origins as signed 16-bit values and extents as unsigned.
+  const fitsAxis = (origin: number, length: number, limit: number) =>
+    origin >= 0 && origin <= 32767 && length > 0 && origin + length <= limit;
+  if (![x, y, width, height].every(Number.isInteger)) return false;
+  return fitsAxis(x, width, screen.width) && fitsAxis(y, height, screen.height);
 }
 
 function buildGetImageRequest(screen: X11ScreenFormat, rect?: CaptureRegion): Buffer {

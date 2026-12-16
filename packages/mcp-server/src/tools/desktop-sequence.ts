@@ -113,6 +113,7 @@ class Sequence {
   readonly completed: string[] = [];
   private readonly stop = new AbortController();
   private readonly signal: AbortSignal;
+  private readonly deadline = performance.now() + 45_000;
   private revision = 0;
   private readonly ids = new Set<string>();
   private current?: Step;
@@ -172,6 +173,11 @@ class Sequence {
       if (!identity) throw new Error("Unverified display");
       while (this.pending.length) {
         signal.throwIfAborted();
+        const action = this.pending[0]!.action;
+        const duration = action.kind === "drag" ? action.durationMs ?? 300 : 0;
+        if (performance.now() + duration + 2000 >= this.deadline) {
+          throw new Error("Insufficient time to start another step. Inspect pending work.");
+        }
         this.current = this.pending.shift()!;
         await perform(target, this.current, track, signal, identity);
         this.completed.push(this.current.id);
@@ -246,7 +252,7 @@ export function registerSequenceTools(server: McpServer, ctx: ServerContext, tra
     title: "Run a verified desktop sequence",
     description: "Run up to 24 known reversible UI steps serially. Use desktop_region digests from inspected " +
       "states. Each step checks before input and waits for the expected result. Stop on mismatch, never retry. " +
-      "Use independent steps for steering. Never schedule publishing, credentials or challenges.",
+      "Steering needs concurrent calls. Use single actions on serial clients when priority may change. Never schedule publishing, credentials or challenges.",
     inputSchema: { session, steps: z.array(step).min(1).max(24) },
   }, (args, extra) => runTool(async () => {
     const target = await targetFor(ctx, args.session);

@@ -1708,12 +1708,8 @@ impl App {
         if let Some(rect) = self.cursor_drawn {
             self.damage_rows(rect.y, rect.bottom());
         }
-        if image.is_none()
-            || self.control.is_paused()
-            || self.controller.controlling()
-            || self.ended
-            || self.banner.is_some()
-        {
+        let watching = !self.control.is_paused() && !self.controller.controlling() && !self.ended;
+        if !watching || image.is_none() || self.banner.is_some() {
             self.cursor_glide = None;
         } else if self.cursor.is_some() && self.cursor_pos != pos {
             let now = Instant::now();
@@ -1950,8 +1946,7 @@ impl App {
                     m,
                     rect,
                     self.image,
-                    self.controller.controlling(),
-                    age,
+                    (!self.controller.controlling()).then_some(age),
                 );
             }
         }

@@ -76,8 +76,7 @@ pub fn draw(
     m: Metrics,
     rect: Rect,
     image: Rect,
-    human: bool,
-    age: Duration,
+    agent_age: Option<Duration>,
 ) {
     if rect.intersect(&canvas.clip).is_empty() {
         return;
@@ -86,7 +85,7 @@ pub fn draw(
     let x = (rect.x + m.round(8.0) as i32) as f32;
     let y = (rect.y + m.round(8.0) as i32) as f32;
     let area = Rect::new(rect.x, rect.y, m.round(40.0), m.round(44.0));
-    let (fill, outline) = if human {
+    let (fill, outline) = if agent_age.is_none() {
         (palette::MARBLE, palette::SURFACE)
     } else {
         (palette::SURFACE, palette::MARBLE)
@@ -99,7 +98,7 @@ pub fn draw(
     });
     canvas.shade(area, outline, 255, |u, v| 0.5 - dist(u, v) * scale);
     canvas.shade(area, fill, 255, |u, v| 0.5 - (dist(u, v) + 2.1) * scale);
-    if !human && age < HOLD + FADE {
+    if let Some(age) = agent_age.filter(|age| *age < HOLD + FADE) {
         let opacity = 1.0 - age.saturating_sub(HOLD).as_secs_f32() / FADE.as_secs_f32();
         // Damage spans full rows. Flip the label near the right edge of
         // the PiP and omit it where even a full row cannot fit the badge.
