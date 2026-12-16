@@ -63,6 +63,8 @@ pub struct Controller<S> {
     sink: Option<S>,
     grant: Option<Grant>,
     attention: Option<String>,
+    active_request: Option<String>,
+    request_open: bool,
     take_sent: Option<Instant>,
     note: Option<(Note, Instant)>,
     ended: bool,
@@ -81,6 +83,8 @@ impl<S: Sink> Controller<S> {
             sink,
             grant: None,
             attention: None,
+            active_request: None,
+            request_open: false,
             take_sent: None,
             note: None,
             ended: false,
@@ -113,6 +117,25 @@ impl<S: Sink> Controller<S> {
 
     pub fn attention(&self) -> Option<&str> {
         self.attention.as_deref()
+    }
+
+    /// The request message carried into the current human takeover, if any.
+    pub fn active_request(&self) -> Option<&str> {
+        self.active_request.as_deref()
+    }
+
+    /// Whether the active takeover request card is currently expanded above controls.
+    pub fn request_open(&self) -> bool {
+        self.active_request.is_some() && self.request_open
+    }
+
+    /// Collapses or reopens the active takeover request card without interrupting control.
+    pub fn toggle_request(&mut self) -> bool {
+        if self.active_request.is_none() {
+            return false;
+        }
+        self.request_open = !self.request_open;
+        self.request_open
     }
 
     pub fn note(&self) -> Option<Note> {
@@ -167,20 +190,27 @@ impl<S: Sink> Controller<S> {
         if let Err(e) = sink.grant(lease_id, until) {
             eprintln!("pickforge-viewer: control grant: {e}");
         }
+        let is_renewal =
+            matches!(&self.grant, Some(grant) if grant.id == lease_id && now < grant.until);
         let started_at = match &self.grant {
-            Some(grant) if grant.id == lease_id && now < grant.until => grant.started_at,
+            Some(grant) if is_renewal => grant.started_at,
             _ => {
                 self.note = None;
                 now
             }
         };
+        if !is_renewal {
+            self.active_request = self.attention.take();
+            self.request_open = self.active_request.is_some();
+        } else if self.attention.is_some() {
+            self.attention = None;
+        }
         self.grant = Some(Grant {
             id: lease_id.to_owned(),
             started_at,
             until,
             duration,
         });
-        self.attention = None;
         self.take_sent = None;
         let mut effects = vec![Effect::Emit(Event::ControlAck {
             lease_id: lease_id.to_owned(),
@@ -212,6 +242,8 @@ impl<S: Sink> Controller<S> {
             release(sink.revoke());
         }
         self.grant = None;
+        self.active_request = None;
+        self.request_open = false;
     }
 
     /// The user pressed Take control. Returns the request to send, or

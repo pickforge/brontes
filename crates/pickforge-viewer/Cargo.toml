@@ -20,6 +20,7 @@ name = "pickforge_viewer"
 path = "src/lib.rs"
 
 [dependencies]
+pickforge-ui-tokens = { git = "https://github.com/pickforge/pickforge-platform.git", rev = "97497438f04d582b9c78fdc0726eaa0fef3f06cf" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

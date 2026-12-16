@@ -1457,6 +1457,7 @@ dependencies = [
  "fontdb",
  "image",
  "libc",
+ "pickforge-ui-tokens",
  "serde",
  "serde_json",
  "softbuffer",
@@ -1473,6 +1474,11 @@ dependencies = [
 name = "pickforge-cli-ui"
 version = "0.1.0"
 source = "git+https://github.com/pickforge/pickforge-platform.git?rev=c4a883edee3f4abc329d733bdd2587d1401be683#c4a883edee3f4abc329d733bdd2587d1401be683"
+
+[[package]]
+name = "pickforge-ui-tokens"
+version = "0.1.0"
+source = "git+https://github.com/pickforge/pickforge-platform.git?rev=97497438f04d582b9c78fdc0726eaa0fef3f06cf#97497438f04d582b9c78fdc0726eaa0fef3f06cf"
 
 [[package]]
 name = "pin-project"

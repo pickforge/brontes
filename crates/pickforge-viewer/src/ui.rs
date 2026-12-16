@@ -16,22 +16,24 @@ use unicode_bidi::ParagraphBidiInfo;
 
 const FONT: &[u8] = include_bytes!("../assets/Geist-Medium.ttf");
 
-/// Pickforge Brand v3 (Marble and Ember / Pontilhado) design tokens as `0x00RRGGBB`.
+/// Pickforge Brand v3.2 (Marble and Ember / Pontilhado) design tokens sourced from `pickforge-ui-tokens`.
 pub mod palette {
+    use pickforge_ui_tokens::Colors;
+
     /// `--color-ground` (`--color-surface`), the letterbox.
-    pub const SURFACE: u32 = 0x000a_0a0b;
+    pub const SURFACE: u32 = Colors::GROUND.as_u32();
     /// `--color-surface-1`, behind the collapsed pill.
-    pub const SURFACE_1: u32 = 0x000f_0f11;
+    pub const SURFACE_1: u32 = Colors::SURFACE_1.as_u32();
     /// `--color-surface-2`, floating pills, cards, and secondary controls.
-    pub const SURFACE_2: u32 = 0x0017_171a;
+    pub const SURFACE_2: u32 = Colors::SURFACE_2.as_u32();
     /// `--color-ink` (`--color-text`).
-    pub const TEXT: u32 = 0x00f2_f2f3;
+    pub const TEXT: u32 = Colors::INK.as_u32();
     /// `--color-muted`, secondary text such as the session id.
-    pub const MUTED: u32 = 0x008b_8b93;
+    pub const MUTED: u32 = Colors::MUTED.as_u32();
     /// `--color-marble`, the Brontes portrait and primary highlights.
-    pub const MARBLE: u32 = 0x00e9_e6df;
+    pub const MARBLE: u32 = Colors::MARBLE.as_u32();
     /// `--color-on-marble`, dark ink on marble or ember pills.
-    pub const ON_MARBLE: u32 = 0x000a_0a0b;
+    pub const ON_MARBLE: u32 = Colors::ON_MARBLE.as_u32();
     /// White for hairlines and hover overlays.
     pub const WHITE: u32 = 0x00ff_ffff;
     /// `--color-hairline` opacity, 0.10.
@@ -43,7 +45,7 @@ pub mod palette {
     /// Pressed fill opacity.
     pub const PRESSED: u8 = 34;
     /// `--color-ember`, the forge light, click feedback and lease fuse.
-    pub const EMBER: u32 = 0x00ff_7a1a;
+    pub const EMBER: u32 = Colors::EMBER.as_u32();
 }
 
 /// Blends `src` over `dst` with `alpha` from 0 to 255.
@@ -684,6 +686,10 @@ pub enum Button {
     Hide,
     /// Restore a hidden thumbnail and resume capture (#534).
     Show,
+    /// Collapse the active takeover request card above controls (#139).
+    HideRequest,
+    /// Reopen the collapsed takeover request card above controls (#139).
+    ShowRequest,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -739,6 +745,8 @@ fn label(button: Button, fullscreen: bool) -> &'static str {
         Button::Paste => "Paste",
         Button::Hide => "Hide",
         Button::Show => "Show",
+        Button::HideRequest => "Hide request",
+        Button::ShowRequest => "Show request",
     }
 }
 
@@ -1112,6 +1120,7 @@ fn ellipsize(lines: &mut [String], max_w: f32, measure: &mut impl FnMut(&str) ->
 #[derive(Debug, Clone)]
 pub struct Banner {
     pub rect: Rect,
+    pub compact: bool,
     portrait: Rect,
     bubble: Rect,
     lines: Vec<String>,
@@ -1121,6 +1130,62 @@ pub struct Banner {
 }
 
 impl Banner {
+    /// Compact bottom-anchored control request bar for thumbnails (#139).
+    /// Keeps the live session visible and undimmed above the bar.
+    pub fn layout_thumbnail(
+        area: Rect,
+        message: &str,
+        m: Metrics,
+        with_button: bool,
+        text: &mut Text,
+    ) -> Option<Self> {
+        let margin = m.round(10.0);
+        let pad = m.round(10.0);
+        let gap = m.round(8.0);
+        let width = area.w.saturating_sub(2 * margin);
+        let btn_h = m.round(32.0);
+        let h = btn_h + 2 * m.round(8.0);
+        if width < m.round(120.0) || area.h < h + margin {
+            return None;
+        }
+        let btn_w = if with_button {
+            label_width(text, m, Button::BannerTake, false).min(width / 2)
+        } else {
+            0
+        };
+        let rect = Rect::new(
+            area.x + margin as i32,
+            area.bottom() - margin as i32 - h as i32,
+            width,
+            h,
+        );
+        let button = with_button.then(|| {
+            Rect::new(
+                rect.right() - pad as i32 - btn_w as i32,
+                rect.y + ((h - btn_h) / 2) as i32,
+                btn_w,
+                btn_h,
+            )
+        });
+        let font = m.px(12.5);
+        let line_h = (font * 1.3).round() as u32;
+        let text_room =
+            width.saturating_sub(2 * pad + btn_w + if with_button { gap } else { 0 }) as f32;
+        let lines = wrap(&text.displayable(message), text_room.max(24.0), 1, |s| {
+            text.width(s, font)
+        });
+        Some(Self {
+            rect,
+            compact: true,
+            portrait: Rect::default(),
+            bubble: rect,
+            lines,
+            font,
+            line_h,
+            button,
+        })
+    }
+
     pub fn layout(
         area: Rect,
         message: &str,
@@ -1173,6 +1238,7 @@ impl Banner {
         let rect = portrait.union(&bubble).union(&button.unwrap_or_default());
         Some(Self {
             rect,
+            compact: false,
             portrait,
             bubble,
             lines,
@@ -1197,31 +1263,49 @@ impl Banner {
         pressed: Option<Button>,
         step: u64,
     ) {
-        bust::draw(canvas, self.portrait, true, step);
+        if !self.compact {
+            bust::draw(canvas, self.portrait, true, step);
+        }
         let b = self.bubble;
         canvas.float(b, m.px(20.0), palette::SURFACE_2);
-        let tail = m.round(6.0);
-        let cy = b.y + b.h as i32 / 2;
-        let tip = b.x - tail as i32;
-        canvas.shade(
-            Rect::new(tip, cy - tail as i32, tail, tail * 2),
-            palette::SURFACE_2,
-            255,
-            |x, y| x - tip as f32 - (y - cy as f32).abs() + 0.5,
-        );
-        let pad = m.round(14.0) as i32;
+        if !self.compact {
+            let tail = m.round(6.0);
+            let cy = b.y + b.h as i32 / 2;
+            let tip = b.x - tail as i32;
+            canvas.shade(
+                Rect::new(tip, cy - tail as i32, tail, tail * 2),
+                palette::SURFACE_2,
+                255,
+                |x, y| x - tip as f32 - (y - cy as f32).abs() + 0.5,
+            );
+        }
+        let pad = m.round(if self.compact { 10.0 } else { 14.0 }) as i32;
         let clip = canvas.clip;
         canvas.clip = clip.intersect(&b);
-        for (i, line) in self.lines.iter().enumerate() {
-            let y = (b.y + pad) as f32 + (i as f32 + 0.5) * self.line_h as f32;
-            text.draw(
-                canvas,
-                line,
-                (b.x + pad) as f32,
-                y,
-                self.font,
-                palette::TEXT,
-            );
+        if self.compact {
+            if let Some(line) = self.lines.first() {
+                let cy = b.y as f32 + b.h as f32 / 2.0;
+                text.draw(
+                    canvas,
+                    line,
+                    (b.x + pad) as f32,
+                    cy,
+                    self.font,
+                    palette::TEXT,
+                );
+            }
+        } else {
+            for (i, line) in self.lines.iter().enumerate() {
+                let y = (b.y + pad) as f32 + (i as f32 + 0.5) * self.line_h as f32;
+                text.draw(
+                    canvas,
+                    line,
+                    (b.x + pad) as f32,
+                    y,
+                    self.font,
+                    palette::TEXT,
+                );
+            }
         }
         canvas.clip = clip;
         if let Some(r) = self.button {
@@ -1234,6 +1318,112 @@ impl Banner {
                 (hover, pressed),
             );
         }
+    }
+}
+
+/// Collapsible active takeover request card positioned directly above the human control bar (#139).
+/// Expanding or collapsing never moves the session ID, lease timer, or Return control button.
+#[derive(Debug, Clone)]
+pub struct RequestCard {
+    pub rect: Rect,
+    pub toggle: (Button, Rect),
+    pub open: bool,
+    lines: Vec<String>,
+    font: f32,
+    line_h: u32,
+}
+
+impl RequestCard {
+    pub fn layout(
+        content: Rect,
+        gutter_top: i32,
+        message: &str,
+        open: bool,
+        m: Metrics,
+        text: &mut Text,
+    ) -> Option<Self> {
+        let margin = m.round(10.0);
+        let pad = m.round(12.0);
+        let btn_h = m.round(30.0);
+        let button = if open {
+            Button::HideRequest
+        } else {
+            Button::ShowRequest
+        };
+        let btn_w = label_width(text, m, button, false);
+        if !open {
+            let x = (content.right() - margin as i32 - btn_w as i32).max(margin as i32);
+            let y = (gutter_top - btn_h as i32 - m.round(6.0) as i32).max(0);
+            let r = Rect::new(x, y, btn_w, btn_h);
+            return Some(Self {
+                rect: r,
+                toggle: (button, r),
+                open: false,
+                lines: Vec::new(),
+                font: m.font_px(),
+                line_h: 0,
+            });
+        }
+        let width = content.w.saturating_sub(2 * margin);
+        if width < btn_w + 3 * pad {
+            return None;
+        }
+        let font = m.px(13.0);
+        let line_h = (font * 1.35).round() as u32;
+        let text_room = (width - btn_w - 3 * pad) as f32;
+        let lines = wrap(&text.displayable(message), text_room, 2, |s| {
+            text.width(s, font)
+        });
+        let h = (2 * pad + line_h * lines.len().max(1) as u32).max(btn_h + 2 * m.round(6.0));
+        let y = (gutter_top - h as i32 - m.round(6.0) as i32).max(0);
+        let rect = Rect::new(content.x + margin as i32, y, width, h);
+        let toggle_rect = Rect::new(
+            rect.right() - pad as i32 - btn_w as i32,
+            rect.y + ((h - btn_h) / 2) as i32,
+            btn_w,
+            btn_h,
+        );
+        Some(Self {
+            rect,
+            toggle: (button, toggle_rect),
+            open: true,
+            lines,
+            font,
+            line_h,
+        })
+    }
+
+    pub fn hit(&self, px: f64, py: f64) -> Option<Button> {
+        self.toggle.1.contains(px, py).then_some(self.toggle.0)
+    }
+
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        m: Metrics,
+        text: &mut Text,
+        hover: Option<Button>,
+        pressed: Option<Button>,
+    ) {
+        if self.open {
+            canvas.float(self.rect, m.px(16.0), palette::SURFACE_2);
+            let pad = m.round(12.0) as i32;
+            let clip = canvas.clip;
+            canvas.clip = clip.intersect(&self.rect);
+            for (i, line) in self.lines.iter().enumerate() {
+                let y = (self.rect.y + pad) as f32 + (i as f32 + 0.5) * self.line_h as f32;
+                text.draw(
+                    canvas,
+                    line,
+                    (self.rect.x + pad) as f32,
+                    y,
+                    self.font,
+                    palette::TEXT,
+                );
+            }
+            canvas.clip = clip;
+        }
+        draw_button(canvas, text, m, self.toggle, false, (hover, pressed));
     }
 }
 
