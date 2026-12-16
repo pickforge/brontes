@@ -5,8 +5,10 @@ import { prepareText, typingEnvironment } from "./x11-prebind.js";
 import { DesktopTextPreparationError, remaining } from "./x11-wire.js";
 import {
   DesktopInputTargetError, DesktopPointerOutOfBoundsError, validateTypingTarget,
-  verifyOwnedPointerTarget, type OwnedDisplayIdentity, type OwnedDisplayScreen,
+  verifyOwnedDisplayTarget, verifyOwnedPointerTarget, type OwnedDisplayIdentity, type OwnedDisplayScreen,
 } from "./x11-target.js";
+import { captureX11RgbDigest, type CaptureRegion } from "./x11-capture.js";
+import { stopOnTakeover } from "./stop-on-takeover.js";
 import { pulseNativeViewer } from "./viewer-host.js";
 
 const TYPE_DELAY_MS = 50;
@@ -31,10 +33,17 @@ export interface ClickArgsOptions {
   button?: number;
 }
 
+interface ExpectedRegion {
+  region: CaptureRegion;
+  digest: string;
+  identity: OwnedDisplayIdentity;
+}
+
 export interface ClickOptions extends ClickArgsOptions {
   display: string;
   sessionId: string;
   env?: EnvLike;
+  signal?: AbortSignal;
 }
 
 export interface MoveArgsOptions {
@@ -46,6 +55,7 @@ export interface MoveOptions extends MoveArgsOptions {
   display: string;
   sessionId: string;
   env?: EnvLike;
+  signal?: AbortSignal;
 }
 
 export interface ScrollArgsOptions {
@@ -74,6 +84,7 @@ export interface DragOptions extends DragArgsOptions {
   display: string;
   sessionId: string;
   env?: EnvLike;
+  signal?: AbortSignal;
 }
 
 export interface DoubleClickArgsOptions {
@@ -145,6 +156,7 @@ export function buildClickArgs(opts: ClickArgsOptions): string[] {
     String(opts.x),
     String(opts.y),
     "click",
+    "--delay", "0", // One click. Readiness belongs to the caller, not a fixed post-click sleep.
     String(button),
   ];
 }
@@ -219,23 +231,23 @@ export function buildDragArgs(opts: DragArgsOptions): string[] {
       `Invalid durationMs ${durationMs}: expected an integer in 0-${MAX_DRAG_DURATION_MS}`,
     );
   }
-  const halfSleep = msToSeconds(durationMs / 2);
-  return [
-    "mousemove",
-    String(opts.fromX),
-    String(opts.fromY),
-    "mousedown",
-    String(button),
-    "sleep",
-    halfSleep,
-    "mousemove",
-    String(opts.toX),
-    String(opts.toY),
-    "sleep",
-    halfSleep,
-    "mouseup",
-    String(button),
-  ];
+  // One X connection and one process for the entire gesture. Sample by
+  // time, not distance, and keep the last half-frame for the drop target.
+  const args = ["mousemove", String(opts.fromX), String(opts.fromY), "mousedown", String(button)];
+  const steps = Math.max(1, Math.ceil(durationMs * 60 / 1000));
+  let elapsed = 0;
+  for (let i = 1; i <= steps; i++) {
+    const due = Math.round(durationMs * (i - 0.5) / steps);
+    if (due > elapsed) args.push("sleep", msToSeconds(due - elapsed));
+    elapsed = due;
+    const t = i / steps;
+    const x = Math.round(opts.fromX + t * (opts.toX - opts.fromX));
+    const y = Math.round(opts.fromY + t * (opts.toY - opts.fromY));
+    args.push("mousemove", String(x), String(y));
+  }
+  if (durationMs > elapsed) args.push("sleep", msToSeconds(durationMs - elapsed));
+  args.push("mouseup", String(button));
+  return args;
 }
 
 export function buildDoubleClickArgs(opts: DoubleClickArgsOptions): string[] {
@@ -316,6 +328,18 @@ function assertOnScreen(points: PointerPoint[], screen: OwnedDisplayScreen | und
   }
 }
 
+// Re-read inside the input permit, after checking ownership and before dispatch.
+async function verifyRegion(identity: OwnedDisplayIdentity, expected: ExpectedRegion, signal?: AbortSignal) {
+  if (identity.pid !== expected.identity.pid || identity.startTicks !== expected.identity.startTicks ||
+      identity.display !== expected.identity.display) throw new DesktopInputTargetError();
+  const actual = await captureX11RgbDigest(identity.display, {
+    region: expected.region, timeoutMs: 1000, signal,
+  }).catch(() => undefined);
+  if (actual === undefined || actual !== expected.digest) {
+    throw new DesktopInputTargetError("Target changed or unavailable. No input sent for this step.");
+  }
+}
+
 /**
  * Runs xdotool only when the display verifies as the session's owned Xvfb,
  * with the check typing uses (pickforge/pickforge#219), and every pointer
@@ -331,6 +355,9 @@ async function runXdotool(
   args: string[],
   timeoutMs: number,
   points: PointerPoint[] = [],
+  signal?: AbortSignal,
+  dragButton?: number,
+  expected?: ExpectedRegion,
 ): Promise<OwnedDisplayIdentity> {
   parseDisplayNumber(display);
   const target = await verifyOwnedPointerTarget(sessionId, display, env, points.length > 0);
@@ -338,11 +365,28 @@ async function runXdotool(
     throw new DesktopInputTargetError();
   }
   assertOnScreen(points, target.screen);
-  await runCommand("xdotool", args, {
-    env: { DISPLAY: display },
-    timeoutMs,
-    check: true,
-  });
+  if (expected) await verifyRegion(target.identity, expected, signal);
+  if (signal?.aborted) throw new DesktopInputTargetError("Desktop input cancelled before dispatch");
+  const command = { env: { DISPLAY: display }, timeoutMs, check: true };
+  if (dragButton === undefined) {
+    await runCommand("xdotool", args, command);
+  } else {
+    try {
+      await runCommand("xdotool", args, { ...command, signal, killGraceMs: 250 });
+    } catch (error) {
+      // Cancellation may kill xdotool between mousedown and mouseup. Keep
+      // the permit until cleanup. Never release on a replacement display.
+      const current = await verifyOwnedDisplayTarget(sessionId, display, env);
+      if (current?.pid !== target.identity.pid || current.startTicks !== target.identity.startTicks) {
+        throw new Error("Desktop drag interrupted. Could not verify the display for button release");
+      }
+      await runCommand("xdotool", ["mouseup", String(dragButton)], {
+        ...command, timeoutMs: 1_000, killGraceMs: 100,
+      });
+      const reason = error instanceof CommandError ? commandFailure(error) : "cancelled or failed";
+      throw new Error(`Desktop drag ${reason}. Check the result before retrying`);
+    }
+  }
   return target.identity;
 }
 
@@ -361,6 +405,17 @@ async function runXdotool(
  */
 
 export async function click(opts: ClickOptions): Promise<void> {
+  await dispatchClick(opts);
+}
+
+export async function guardedPointerInput(
+  opts: ClickOptions | DragOptions, expected: ExpectedRegion,
+): Promise<void> {
+  if ("fromX" in opts) await dispatchDrag(opts, expected);
+  else await dispatchClick(opts, expected);
+}
+
+async function dispatchClick(opts: ClickOptions, expected?: ExpectedRegion): Promise<void> {
   const env = opts.env ?? process.env;
   const target = await withAgentPermit(opts.sessionId, env, () =>
     runXdotool(
@@ -370,6 +425,9 @@ export async function click(opts: ClickOptions): Promise<void> {
       buildClickArgs({ x: opts.x, y: opts.y, button: opts.button }),
       INPUT_TIMEOUT_MS,
       [point(opts.x, opts.y)],
+      opts.signal,
+      undefined,
+      expected,
     ),
   );
   await pulseNativeViewer(opts.sessionId, target, opts, env);
@@ -384,6 +442,7 @@ export async function move(opts: MoveOptions): Promise<void> {
       buildMoveArgs({ x: opts.x, y: opts.y }),
       INPUT_TIMEOUT_MS,
       [point(opts.x, opts.y)],
+      opts.signal,
     ),
   );
 }
@@ -407,22 +466,20 @@ export async function scroll(opts: ScrollOptions): Promise<void> {
 }
 
 export async function drag(opts: DragOptions): Promise<void> {
-  await withAgentPermit(opts.sessionId, opts.env ?? process.env, () =>
-    runXdotool(
-      opts.sessionId,
-      opts.display,
-      opts.env ?? process.env,
-      buildDragArgs({
-        fromX: opts.fromX,
-        fromY: opts.fromY,
-        toX: opts.toX,
-        toY: opts.toY,
-        button: opts.button,
-        durationMs: opts.durationMs,
-      }),
+  await dispatchDrag(opts);
+}
+
+async function dispatchDrag(opts: DragOptions, expected?: ExpectedRegion): Promise<void> {
+  const { sessionId, display, env = process.env, signal } = opts;
+  await withAgentPermit(sessionId, env, () =>
+    stopOnTakeover(sessionId, env, (takeover) => runXdotool(
+      sessionId, display, env, buildDragArgs(opts),
       INPUT_TIMEOUT_MS + MAX_DRAG_DURATION_MS,
       [point(opts.fromX, opts.fromY, "fromX", "fromY"), point(opts.toX, opts.toY, "toX", "toY")],
-    ),
+      signal === undefined ? takeover : AbortSignal.any([signal, takeover]),
+      opts.button ?? 1,
+      expected,
+    ), "drag"),
   );
 }
 

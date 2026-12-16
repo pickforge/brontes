@@ -65,6 +65,57 @@ fn same_geometry_cursor_updates_damage_old_and_new_rows() {
 }
 
 #[test]
+fn agent_motion_retargets_until_click_or_hide_and_never_replays() {
+    let mut app = app();
+    app.reduced_motion = false;
+    app.size = PhysicalSize::new(100, 100);
+    app.relayout();
+    let cursor = Some(Arc::new(CursorImage {
+        width: 1,
+        height: 1,
+        xhot: 0,
+        yhot: 0,
+        serial: 1,
+        pixels: vec![0xffffffff],
+    }));
+    app.update_cursor(cursor.clone(), (0, 0));
+    assert!(app.cursor_glide.is_none(), "first capture");
+    app.update_cursor(cursor.clone(), (90, 90));
+    let start = app.cursor_moved.unwrap();
+    let first = app.tick_cursor(start).unwrap();
+    let (x, y) = app.displayed_cursor(first);
+    assert!(x > 0.0 && x < 90.0 && x == y);
+    assert_eq!(app.cursor_pos, (90, 90), "the real target never lags");
+
+    app.mode = Mode::Expanded;
+    app.update_cursor(cursor.clone(), (5, 95));
+    app.start_pulse(90, 90, Instant::now());
+    assert!(app.cursor_glide.is_some(), "late click on the old target");
+    app.start_pulse(5, 95, Instant::now());
+    assert_eq!(app.tick_cursor(Instant::now()), None);
+    assert_eq!(app.displayed_cursor(Instant::now()), (5.0, 95.0));
+
+    app.start_pulse(85, 20, Instant::now());
+    app.update_cursor(cursor.clone(), (85, 20));
+    assert!(app.cursor_glide.is_none(), "pulse arrived before capture");
+    app.update_cursor(cursor.clone(), (10, 10));
+    assert!(app.cursor_glide.is_some());
+    app.occluded = true;
+    app.update_pause();
+    app.occluded = false;
+    app.update_pause();
+    app.update_cursor(cursor.clone(), (95, 80));
+    assert!(app.cursor_glide.is_none() && app.pulse.is_none());
+
+    app.update_cursor(cursor.clone(), (10, 10));
+    let end = app.cursor_glide.as_ref().unwrap().end();
+    assert_eq!(app.tick_cursor(end), None, "idle has no cursor timer");
+    app.reduced_motion = true;
+    app.update_cursor(cursor, (90, 90));
+    assert!(app.cursor_glide.is_none(), "reduced motion");
+}
+
+#[test]
 fn x11_pause_refresh_observes_unmap_and_iconic_state_without_resize() {
     use crate::test_common::{xvfb_ready, Painter, Xvfb};
     use x11rb::protocol::xproto::PropMode;

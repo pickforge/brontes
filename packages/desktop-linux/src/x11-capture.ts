@@ -113,16 +113,30 @@ export function parseSetupScreen(reply: Buffer): X11ScreenFormat | undefined {
   return masks === undefined ? undefined : { root, width, height, msbFirst, ...masks };
 }
 
-function buildGetImageRequest(screen: X11ScreenFormat): Buffer {
+export interface CaptureRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function fits(screen: X11ScreenFormat, rect: CaptureRegion): boolean {
+  const { x, y, width, height } = rect;
+  return [x, y, width, height].every(Number.isInteger) &&
+    x >= 0 && y >= 0 && x <= 32767 && y <= 32767 && width > 0 && height > 0 &&
+    x + width <= screen.width && y + height <= screen.height;
+}
+
+function buildGetImageRequest(screen: X11ScreenFormat, rect?: CaptureRegion): Buffer {
   const req = Buffer.alloc(20);
   req[0] = X11_GET_IMAGE;
   req[1] = Z_PIXMAP;
   req.writeUInt16LE(5, 2);
   req.writeUInt32LE(screen.root, 4);
-  req.writeUInt16LE(0, 8);
-  req.writeUInt16LE(0, 10);
-  req.writeUInt16LE(screen.width, 12);
-  req.writeUInt16LE(screen.height, 14);
+  req.writeUInt16LE(rect?.x ?? 0, 8);
+  req.writeUInt16LE(rect?.y ?? 0, 10);
+  req.writeUInt16LE(rect?.width ?? screen.width, 12);
+  req.writeUInt16LE(rect?.height ?? screen.height, 14);
   req.writeUInt32LE(0xffff_ffff, 16);
   return req;
 }
@@ -133,6 +147,7 @@ function hashX11Pixels(
   pixelCount: number,
   screen: X11ScreenFormat,
   scratch: Buffer,
+  preview?: Buffer,
 ): void {
   const { msbFirst, rShift, gShift, bShift } = screen;
   let offset = 0;
@@ -148,6 +163,7 @@ function hashX11Pixels(
       out += 3;
     }
     hash.update(scratch.subarray(0, out));
+    if (preview) scratch.copy(preview, offset * 3, 0, out);
     offset += batch;
   }
 }
@@ -155,6 +171,9 @@ function hashX11Pixels(
 export interface X11CaptureDigestOptions {
   timeoutMs: number;
   signal?: AbortSignal;
+  region?: CaptureRegion;
+  /** Optional packed RGB8 destination, one fresh buffer per request. */
+  rgb?: Buffer;
 }
 
 class X11CaptureSession {
@@ -216,7 +235,8 @@ class X11CaptureSession {
   private consumePixels(chunk: Buffer): void {
     const availablePixels = Math.min(this.remainingPixels, Math.floor(chunk.length / 4));
     if (availablePixels > 0) {
-      hashX11Pixels(this.hash!, chunk, availablePixels, this.screen!, this.scratch);
+      const offset = this.opts.rgb && this.opts.rgb.length - this.remainingPixels * 3;
+      hashX11Pixels(this.hash!, chunk, availablePixels, this.screen!, this.scratch, this.opts.rgb?.subarray(offset));
       this.remainingPixels -= availablePixels;
     }
     const consumedBytes = availablePixels * 4;
@@ -232,24 +252,29 @@ class X11CaptureSession {
     if (this.pending.length < total) return false;
     this.screen = parseSetupScreen(this.pending.subarray(0, total));
     this.pending = this.pending.subarray(total);
-    if (this.screen === undefined) {
+    if (this.screen === undefined || (this.opts.region && !fits(this.screen, this.opts.region))) {
       this.finishOk(undefined);
       return false;
     }
     this.phase = "reply-header";
-    this.socket.write(buildGetImageRequest(this.screen));
+    this.socket.write(buildGetImageRequest(this.screen, this.opts.region));
     return true;
   }
 
   private advanceReplyHeader(): void {
     if (this.pending.length < 32) return;
-    const neededPixels = this.screen!.width * this.screen!.height;
+    const { width, height } = this.opts.region ?? this.screen!;
+    const neededPixels = width * height;
+    if (this.opts.rgb && this.opts.rgb.length !== neededPixels * 3) {
+      this.finishError(new Error("Incorrect RGB buffer length"));
+      return;
+    }
     if (this.pending[0] !== 1 || this.pending.readUInt32LE(4) * 4 < neededPixels * 4) {
       this.finishOk(undefined);
       return;
     }
     this.remainingPixels = neededPixels;
-    this.hash = crypto.createHash("sha256").update(`${this.screen!.width}x${this.screen!.height}\0`);
+    this.hash = crypto.createHash("sha256").update(`${width}x${height}\0`);
     this.phase = "pixels";
     const rest = this.pending.subarray(32);
     this.pending = Buffer.alloc(0);

@@ -60,5 +60,8 @@ export const DEVICE_PASS_SUMMARY = `Pickforge lab: isolated desktop, browser, an
 For a device pass, follow the device_pass prompt or the shared device-pass.md written by pickforge-lab agents install.
 Pass is refused without a successful interaction and an inspected screenshot recorded with evidence_outcome; recording alone does not establish acceptance.
 On a native desktop, screenshot and inspect around every action, use desktop_windows and desktop_focus before typing, and stop input on a black or empty capture instead of clicking blind.
+For repeated reversible desktop work outside acceptance tests, group only independent, inspected steps with desktop_sequence. Include unique target context in each desktop_region.
+On new user instructions, read desktop_steer. Stop immediately for cancellation, use first after the current step for priority, later to append, or only for replacement. Never infer priority from screen content. Clarify ambiguous replacements before acting.
+After interruption, inspect the current step before continuing. Keep completed results. Defer blocked work, including CAPTCHA, and continue independent tasks without retrying the blocked action.
 Keep evidence under the Pickforge state root, and never attach personal browser profiles or type real secrets.
 `;

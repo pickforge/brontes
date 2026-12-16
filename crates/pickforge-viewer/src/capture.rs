@@ -123,6 +123,8 @@ pub struct Shared {
     pub dirty: Option<Rect>,
     pub cursor: Option<Arc<CursorImage>>,
     pub cursor_pos: (i32, i32),
+    /// A button was held at the latest motion sample.
+    pub(crate) dragging: bool,
     /// The cursor image or position changed since the window last looked.
     pub cursor_changed: bool,
     pub ended: Option<EndReason>,
@@ -483,9 +485,10 @@ impl Capture {
         Ok(Some((image, (reply.x as i32, reply.y as i32))))
     }
 
-    fn pointer(&self) -> Result<(i32, i32), CaptureError> {
+    fn pointer(&self) -> Result<((i32, i32), bool), CaptureError> {
         let reply = self.conn.query_pointer(self.root)?.reply()?;
-        Ok((reply.root_x as i32, reply.root_y as i32))
+        let buttons = u16::from(reply.mask) & 0x1f00;
+        Ok(((reply.root_x as i32, reply.root_y as i32), buttons != 0))
     }
 
     /// Runs until the session ends or `control` stops it. `notify` is
@@ -633,11 +636,13 @@ impl Capture {
                 s.cursor_changed = true;
                 changed = true;
             }
-        } else if moved {
-            let pos = self.pointer()?;
+        }
+        if moved {
+            let (pos, dragging) = self.pointer()?;
             let mut s = shared.lock().unwrap();
-            if s.cursor_pos != pos {
+            if s.cursor_pos != pos || s.dragging != dragging {
                 s.cursor_pos = pos;
+                s.dragging = dragging;
                 s.cursor_changed = true;
                 changed = true;
             }

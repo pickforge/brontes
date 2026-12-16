@@ -155,6 +155,8 @@ describe("buildClickArgs", () => {
       "10",
       "20",
       "click",
+      "--delay",
+      "0",
       "1",
     ]);
   });
@@ -192,25 +194,15 @@ describe("buildScrollArgs", () => {
 });
 
 describe("buildDragArgs", () => {
-  it("builds press, timed move, and release with defaults", () => {
-    expect(
-      buildDragArgs({ fromX: 10, fromY: 20, toX: 110, toY: 120 }),
-    ).toEqual([
-      "mousemove",
-      "10",
-      "20",
-      "mousedown",
-      "1",
-      "sleep",
-      "0.15",
-      "mousemove",
-      "110",
-      "120",
-      "sleep",
-      "0.15",
-      "mouseup",
-      "1",
-    ]);
+  it("holds the button through intermediate moves within the requested duration", () => {
+    const args = buildDragArgs({ fromX: 110, fromY: 20, toX: 10, toY: 120 });
+    expect(args.slice(0, 5)).toEqual(["mousemove", "110", "20", "mousedown", "1"]);
+    expect(args.slice(-2)).toEqual(["mouseup", "1"]);
+    const points = args.flatMap((op, i) => op === "mousemove" ? [args.slice(i + 1, i + 3)] : []);
+    expect(points).toContainEqual(["60", "70"]);
+    expect(points.at(-1)).toEqual(["10", "120"]);
+    expect(args.reduce((ms, op, i) => op === "sleep" ? ms + Number(args[i + 1]) * 1000 : ms, 0)).toBe(300);
+    expect(buildDragArgs({ fromX: 0, fromY: 0, toX: 20, toY: 50, durationMs: 0 })).not.toContain("sleep");
   });
 });
 
