@@ -25,8 +25,8 @@ pub const BLUE: u32 = 0x0024_58c8;
 pub const YELLOW: u32 = 0x00e0_c040;
 pub const WHITE: u32 = 0x00ff_ffff;
 pub const RED: u32 = 0x00d0_2020;
-/// `--color-surface-1`, the bar.
-pub const BAR: u32 = 0x0017_171a;
+/// `--color-surface-2`, the collapsed bar pill.
+pub const BAR: u32 = 0x0035_3538;
 pub const MARBLE: u32 = 0x00e9_e6df;
 pub const EMBER: u32 = 0x00ff_7a1a;
 pub const WAIT: Duration = Duration::from_secs(10);
