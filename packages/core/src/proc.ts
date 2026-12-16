@@ -15,7 +15,7 @@ export interface RunCommandOptions {
   killGraceMs?: number;
   maxOutputBytes?: number;
   check?: boolean;
-  input?: string;
+  input?: string | Buffer;
   binary?: boolean;
   signal?: AbortSignal;
 }

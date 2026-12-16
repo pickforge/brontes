@@ -250,7 +250,10 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
       const initial = await call("desktop_region", { region });
       const before = parseToolJson(initial).digest;
       expect(initial.content).toHaveLength(2);
-      const same = await call("desktop_region", { region, known: before });
+      const same = await call("desktop_region", { region, known: before, ocr: [region] });
+      expect(parseToolJson(same).readings).toBeUndefined();
+      const outside = await call("desktop_region", { region, ocr: [{ ...region, x: 0 }], inline: false });
+      expect(parseToolJson(outside).errors[0]).toContain("fit the capture");
       expect(parseToolJson(same).unchanged).toBe(true);
       expect(same.content).toHaveLength(1);
       const item = { region, before, after: "0".repeat(64), id: "one", action: { kind: "click", x: 9, y: 9 } };

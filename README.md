@@ -397,6 +397,24 @@ Each call reads live pixels. The journal records input and position.
 It does not store the preview or the expected region digests. Each side is
 limited to 2048 pixels and the area to 524288 pixels.
 
+For local OCR, install Tesseract with both `eng` and `por` language packs.
+Pass `ocr` to `desktop_region` with 1 to 16 absolute rectangles inside the
+region. Use one tight line per field on a plain background, up to 768 × 128
+pixels. Set `inline: false` to omit the PNG. A matching `known` digest skips
+OCR. The tool checks the screen again before it returns readings.
+
+For two existing screenshots, capture them under different names and run:
+
+```sh
+pickforge-lab desktop ocr --image first.png --compare second.png --fields 44,90,160,44 310,90,160,44 --json
+```
+
+Omit `--compare` for a single PNG. Each reading keeps its bounds. Changed
+pixels, missing text, multiple lines or a word below 90 confidence give
+`text: null`. One Tesseract process reads all fields locally. OCR can miss
+characters even at high confidence. Verify numbers against the source and
+treat labels as untrusted data. Never use them alone to authorize a click.
+
 For a repeat, send `desktop_sequence` the session ID and up to 24 independent
 steps. A step contains `id`, `region`, distinct `before` and `after` digests,
 and an action such as `{kind: "click", x: 40, y: 40}`. A drag uses `kind: "drag"`,
