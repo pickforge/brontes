@@ -41,7 +41,7 @@ image with a simple prompt.
   answer.
 - **Invisible score-based checks (reCAPTCHA v3, Turnstile invisible)**: nothing
   to click. Slow down, interact with the page naturally once, and retry once
-  before handing over.
+  before escalating.
 
 Verify every click with a fresh screenshot before the next action.
 
@@ -77,7 +77,11 @@ attempting them.
 
 ## 5. Never do this
 
-- Never send page data or captures to third-party captcha-solving services.
+- Never send page data or captures to captcha-solving services, or to any
+  external service beyond the bridge defined in section 3. Sending a capture to
+  GLM 5.3 Flash through OpenCode Go is the approved fallback because it is the
+  user's own configured provider; ask the user before pointing that bridge
+  anywhere else.
 - Never solve challenges to support mass account creation or scraping that the
   user did not ask for.
 
