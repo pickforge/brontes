@@ -1,0 +1,14 @@
+[Unit]
+Description=Brontes Resident Fluid Hands and Reflex Daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/brontes/handsd.env
+ExecStart=%h/.local/bin/brontes-handsd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

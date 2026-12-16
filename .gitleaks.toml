@@ -36,4 +36,6 @@ regexes = [
   '''^pf409-private-key-marker$''',
   # placeholder env token in the shared redaction corpus (test/fixtures/redaction-corpus.json)
   '''^abc123def456$''',
+  # Chrome MV3 public RSA SubjectPublicKeyInfo used to pin the Brontes Dive extension ID (dive/browser_ext/manifest.json)
+  '''^MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmLD6/45dNNDR7vQjlUIKsoWQNESzdTm9301ZuB0e4SL2JsaIi4E0at3IEtFowdVQp2T5Lqz3rzNtHFY6quHZQKK2yC3BytA85Y\+X63m0bnV61lco71JU/yZF4RsAmdr7o4DUaIBJ\+SrIkIbdwQMJhASsJqvoVZ2S5381ZOdeCZnLlDnZd/KG/SjXcmLqjCS10aSAQaVqSDKlDLluc0BmtgKCAZqOcrBo03zhob86Fvk30B7u1HV8pycwhELTnC55aw7DR3FVLW7S5iI1qGZ2N/K4l0iR0HfqAiTigGSOZy3o8AAu4znpwf25nxp\+fXlVCsOGIITLhULKYVIieddpDwIDAQAB$''',
 ]

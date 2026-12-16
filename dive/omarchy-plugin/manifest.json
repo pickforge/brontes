@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "pickforge.brontes-dive",
+  "name": "Brontes Dive",
+  "version": "1.1.0",
+  "author": "Pickforge Studio",
+  "description": "Skydive-style animated voice control overlay and bar toggle for Brontes Dive",
+  "kinds": ["service", "bar-widget"],
+  "entryPoints": {
+    "service": "IslandService.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Brontes Dive",
+    "description": "Toggle continuous local voice control and confirm sensitive actions from the bar",
+    "category": "AI",
+    "aliases": ["brontes", "dive", "skydive", "voice"],
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

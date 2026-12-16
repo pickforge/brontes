@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+DIVE_DIR="$(dirname "$SCRIPT_DIR")"
+PYTHON="${BRONTES_PYTHON:-}"
+
+if [ -z "$PYTHON" ]; then
+  if [ -x "$DIVE_DIR/.venv/bin/python" ]; then
+    PYTHON="$DIVE_DIR/.venv/bin/python"
+  elif [ -x "$DIVE_DIR/../agent/web/.venv/bin/python" ]; then
+    PYTHON="$DIVE_DIR/../agent/web/.venv/bin/python"
+  else
+    PYTHON="python3"
+  fi
+fi
+
+exec "$PYTHON" -u "$DIVE_DIR/hands_daemon.py" "$@"
