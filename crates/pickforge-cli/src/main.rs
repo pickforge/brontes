@@ -348,8 +348,46 @@ fn run_init_command(
     }
 }
 
+fn is_legacy_invocation(arg0: Option<&std::ffi::OsStr>) -> bool {
+    arg0.and_then(|value| Path::new(value).file_name())
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower == "pickforge" || lower == "pickforge.exe"
+        })
+}
+
+fn maybe_show_first_launch(command: &Command) {
+    if is_legacy_invocation(std::env::args_os().next().as_deref()) {
+        return;
+    }
+    let interactive_cmd = matches!(
+        command,
+        Command::Doctor { json: false, .. }
+            | Command::Init { json: false, .. }
+            | Command::Update { json: false, .. }
+    );
+    if !interactive_cmd {
+        return;
+    }
+    let env = pickforge_cli_ui::TerminalEnv::detect_stderr(pickforge_cli_ui::ColorChoice::Auto);
+    if pickforge_cli_ui::should_show_first_launch(
+        pickforge_cli_ui::Product::Brontes,
+        pickforge_cli_ui::InvocationKind::InteractiveCommand,
+        env,
+        None,
+    ) {
+        let sig =
+            pickforge_cli_ui::render_signature(pickforge_cli_ui::Product::Brontes, None, env, 0);
+        if !sig.is_empty() {
+            eprintln!("{sig}");
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    maybe_show_first_launch(&cli.command);
     let notice = matches!(
         &cli.command,
         Command::Init {
