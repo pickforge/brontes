@@ -1,0 +1,18 @@
+[
+  {
+    "id": "desktop-wayland",
+    "level": "WARN",
+    "title": "Keep the isolated app display sentinel",
+    "files": "^packages/desktop-linux/src/environment[.]ts$",
+    "pattern": "^\\s*(?:WAYLAND_DISPLAY\\s*:\\s*undefined(?=[,}\\s/]|$)|delete\\s+\\w+\\.WAYLAND_DISPLAY\\b)",
+    "lesson": "sessions.md"
+  },
+  {
+    "id": "telemetry-collectors",
+    "level": "WARN",
+    "title": "Use explicit telemetry integrations",
+    "files": "^packages/cli/src/telemetry[.]ts$",
+    "pattern": "^\\s*defaultIntegrations\\s*:\\s*true(?=[,}\\s/]|$)",
+    "lesson": "integrations.md"
+  }
+]

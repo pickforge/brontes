@@ -11,3 +11,6 @@ Run the test suites from a shell where `grep 'realtime timeout' /proc/self/limit
 `test/security` protects argv arrays rather than shell strings, redaction before storage or return, no sudo from MCP, and loopback-only, read-only VNC. MCP screenshot `out` stays inside the project directory; CLI `--out` is deliberately unrestricted.
 
 Releases bump all `packages/*/package.json`, `Cargo.toml` and `bun.lock` together. `node scripts/check-release-versions.mjs [tag]` is the gate; only `packages/cli` is published. Publishing waits for `scripts/candidate-smoke.sh` to install and execute the exact artifacts in a clean Flutter container and on Apple silicon. Workflow dispatch publishes only when `confirm` exactly matches the release tag on `main`.
+
+Before you change code or review a change, read `.agents/lessons/core.md` and follow its routing.
+Use `review-lessons` to capture recurring findings after each review loop and after merge.
