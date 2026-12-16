@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   listRuns,
   listSessions,
@@ -36,7 +36,7 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
   beforeAll(async () => {
     dirs = makeLabDirs();
     registryEnv = { ...process.env, PICKFORGE_HOME: dirs.home };
-    lab = await connectLab({ projectDir: dirs.projectDir, env: registryEnv });
+    lab = await connectLab({ projectDir: dirs.projectDir, env: registryEnv, jevApiKey: "fixture" });
   });
 
   afterAll(async () => {
@@ -266,7 +266,25 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
         parseToolJson(await call("desktop_steer", { run: token, revision: version, change }));
       expect((await call("desktop_click", { x: 9, y: 9 })).isError).toBe(true);
       expect((await steer({ kind: "stop" }, undefined, "old")).ok).toBe(false);
-      expect((await steer({ kind: "later", step: { ...item, id: "three" } })).pending).toEqual(["two", "three"]);
+      let respond!: (response: Response) => void;
+      const held = new Promise<Response>(resolve => { respond = resolve; });
+      const fetch = vi.spyOn(globalThis, "fetch").mockReturnValue(held);
+      try {
+        const advice = lab.client.callTool({
+          name: "desktop_suggest_priority", arguments: {
+            active: { session, run, revision }, instruction: "prioritize report",
+            tasks: [{ id: "two", label: "report" }],
+          },
+        });
+        await expect.poll(() => fetch.mock.calls.length).toBe(1);
+        expect((await steer({ kind: "later", step: { ...item, id: "three" } })).pending).toEqual(["two", "three"]);
+        respond(Response.json({ answers: {
+          intent: { choice: "first", confidence: 1 }, target: { choice: "task0", confidence: 1 },
+        } }));
+        expect(parseToolJson(await advice).errors[0]).toContain("Stale queue");
+      } finally {
+        fetch.mockRestore();
+      }
       expect((await steer({ kind: "only", id: "two" })).ok).toBe(false);
       expect((await steer({ kind: "first", id: "three" }, revision + 1)).pending).toEqual(["three", "two"]);
       await steer({ kind: "only", id: "two" }, revision + 2);

@@ -58,6 +58,9 @@ class ObservedStdioServerTransport extends StdioServerTransport {
 }
 
 export async function runMcpServe(options: CreateMcpServerOptions = {}): Promise<number> {
+  // Keep the provider key out of the environment inherited by lab processes.
+  const jevApiKey = process.env.BRONTES_JEV_API_KEY?.trim();
+  delete process.env.BRONTES_JEV_API_KEY;
   return new Promise<number>((resolve, reject) => {
     const reportError = createMcpErrorReporter();
     let handle: StdioServerHandle | undefined;
@@ -82,7 +85,7 @@ export async function runMcpServe(options: CreateMcpServerOptions = {}): Promise
     for (const signal of SHUTDOWN_SIGNALS) process.on(signal, finish);
 
     try {
-      handle = serveStdio(() => createMcpServer(options), {
+      handle = serveStdio(() => createMcpServer({ jevApiKey, ...options }), {
         legacy: "serve",
         transport,
         onerror: reportError,

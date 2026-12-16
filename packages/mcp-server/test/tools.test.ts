@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordEvidenceOutcome, writeEvidenceReport, appendAction, createRun, isProcessGroupAlive } from "@pickforge/lab-core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { imageContent } from "../src/context.js";
@@ -95,6 +95,48 @@ describe("tool inventory", () => {
       expect(tool.description).toBeTruthy();
     }
   });
+});
+
+it("limits Jev to explicit text and keeps uncertain or failed decisions local", async () => {
+  const enabled = await connectLab({
+    projectDir: dirs.projectDir, env: { PICKFORGE_HOME: dirs.home }, jevApiKey: "fixture-key",
+  });
+  const ask = async (instruction: string) => parseToolJson(await enabled.client.callTool({
+    name: "desktop_suggest_priority",
+    arguments: { instruction, tasks: [{ id: "local-id", label: "report" }] },
+  }));
+  const reply = (confidence: number) => Response.json({ answers: {
+    intent: { choice: "first", confidence: 1 }, target: { choice: "task0", confidence },
+  } });
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(reply(0.99))
+    .mockResolvedValueOnce(reply(0.4))
+    .mockResolvedValueOnce(new Response("fixture-key", { status: 401 }))
+    .mockRejectedValue(new Error("fixture-key"));
+  try {
+    expect((await ask("token=" + PLANTED_TOKEN)).ok).toBe(false);
+    expect((await ask("prioritize fixture-key")).ok).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await ask("prioritize the report")).toMatchObject({
+      ok: true, applied: false, suggestion: { kind: "first", id: "local-id" },
+    });
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe("https://api.typesafe.ai/v1/systemone");
+    expect(init).toMatchObject({ redirect: "error", headers: { Authorization: "Bearer fixture-key" } });
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      state: "prioritize the report", questions: { target: { criteria: { task0: "report" } } },
+    });
+    expect(String(init?.body)).not.toMatch(/local-id|fixture-key/);
+    expect((await ask("maybe")).suggestion).toEqual({ kind: "clarify" });
+    for (const reason of ["HTTP 401", "unavailable"]) {
+      const result = await ask("try report");
+      expect(result.errors[0]).toContain(reason);
+      expect(JSON.stringify(result)).not.toContain("fixture-key");
+    }
+    expect(fetch).toHaveBeenCalledTimes(4);
+  } finally {
+    fetch.mockRestore();
+    await enabled.close();
+  }
 });
 
 describe("artifact report", () => {

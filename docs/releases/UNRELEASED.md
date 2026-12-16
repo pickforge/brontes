@@ -4,6 +4,9 @@
 
 ## Changes
 
+- MCP clients can request optional Jev advice about desktop task priorities.
+  Queue edits and stops stay local. Enable it with `BRONTES_JEV_API_KEY`. (#608)
+
 - The native viewer smooths pointer movement in PiP and expanded views. Desktop drags
   now follow a continuous path and release the button on interruption when the display verifies.
 - MCP supports live desktop regions, checked sequences of reversible actions and

@@ -426,6 +426,40 @@ Defer a blocked target and proceed only with unrelated work. Keep other
 connections and CLI writers off this session. Clients with serial requests
 should use individual actions when they need steering between steps.
 
+### Optional priority advice
+
+To enable `desktop_suggest_priority`, create a [TypeSafe key](https://console.typesafe.ai/keys).
+Set `BRONTES_JEV_API_KEY` through the MCP host's private environment for this
+stdio server only. Restart the server. Remove the variable and restart to disable it.
+Embedded servers can pass `jevApiKey` directly to `createMcpServer`.
+
+Ask only when the user's priority is ambiguous. Handle clear commands and stops
+locally. Each call sends the supplied instruction and task labels to
+[Jev Choice](https://docs.typesafe.ai/primitives/choice) and may use TypeSafe credits.
+Use approved, non-sensitive text. Never copy screen content, credentials or evidence.
+The server checks common secret patterns but cannot detect all private data.
+It sends no task IDs, session metadata or screenshots.
+
+Before starting a sequence, a client can call `desktop_suggest_priority` with:
+
+```json
+{
+  "instruction": "After this, prioritize the report and keep the other work.",
+  "tasks": [{"id":"B","label":"report"},{"id":"C","label":"chart"}]
+}
+```
+
+During a sequence, concurrent clients also supply `active` with `session`, `run`
+and `revision` from the current session and `desktop_steer`. Use outstanding step IDs.
+The server discards live advice if the step or queue changes, the run stops,
+or a newer priority request for that run arrives.
+
+The result includes `applied: false`. Check the suggestion against the latest
+request before calling `desktop_steer` separately. A `later` edit still needs a
+complete verified step. Leave work unchanged on `unchanged`, `clarify` or an error.
+Ask the user if needed. The server requires confidence of at least 0.90 for the
+intent and any required target. It times out after two seconds without retrying.
+
 ### Acceptance workflow
 
 The MCP server provides a short workflow summary. Each client decides whether to show it.

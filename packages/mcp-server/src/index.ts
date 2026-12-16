@@ -20,12 +20,17 @@ export function createMcpServer(
   opts: CreateMcpServerOptions = {},
 ): McpServer {
   const ctx = resolveContext(opts);
+  const instructions = opts.jevApiKey
+    ? DEVICE_PASS_SUMMARY + "\nFor ambiguous priorities, desktop_suggest_priority can ask TypeSafe with " +
+      "approved non-sensitive text. Check advice against the latest user request before steering. " +
+      "Stop locally immediately, even with advice pending."
+    : DEVICE_PASS_SUMMARY;
   const server = new McpServer(
     { name: "pickforge-lab", version },
-    { instructions: DEVICE_PASS_SUMMARY, inputRequired: { roundTimeoutMs: 60_000 } },
+    { instructions, inputRequired: { roundTimeoutMs: 60_000 } },
   );
   registerSessionTools(server, ctx);
-  registerDesktopTools(server, ctx);
+  registerDesktopTools(server, ctx, opts.jevApiKey);
   registerAndroidTools(server, ctx);
   registerArtifactTools(server, ctx);
   registerTakeoverTools(server, ctx);

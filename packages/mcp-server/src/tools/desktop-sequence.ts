@@ -11,6 +11,7 @@ import {
   requireDisplay, resolveSessionRecord, runTool, type ServerContext, type ToolReport,
 } from "../context.js";
 import { withMcpEvidence } from "../evidence.js";
+import { registerDesktopPriority } from "./desktop-priority.js";
 import type { withTrackedInput } from "./desktop.js";
 
 const coord = z.number().int().min(0).max(32767);
@@ -245,9 +246,10 @@ export async function withDesktopWriter(
   }
 }
 
-export function registerSequenceTools(server: McpServer, ctx: ServerContext, track: typeof withTrackedInput) {
+export function registerSequenceTools(server: McpServer, ctx: ServerContext, track: typeof withTrackedInput, jevApiKey?: string) {
   registerRegion(server, ctx);
   const active = new Map<string, Sequence>();
+  if (jevApiKey) registerDesktopPriority(server, jevApiKey, session => active.get(session)?.status());
   server.registerTool("desktop_sequence", {
     title: "Run a verified desktop sequence",
     description: "Run up to 24 known reversible UI steps serially. Use desktop_region digests from inspected " +
