@@ -396,11 +396,14 @@ fn check_thumbnail(rig: &mut Rig, class: &str) {
     rig.viewer.send(&format!(
         r#"{{"cmd":"attention","message":"{LONG_MESSAGE}"}}"#
     ));
+    // Under #139, thumbnail attention keeps the live session undimmed while showing the
+    // ember attention status on the top strip and compact request + Take control at bottom.
     assert!(wait_until(WAIT, || has_ember(
         &rig.screen.shot(),
         thumb,
-        40..208
+        0..34
     )));
+    rig.screen.wait_color(thumb, 100, 80, BLUE);
     save(&rig.screen.shot(), thumb, "thumbnail-banner.png");
     rig.viewer.send(r#"{"cmd":"clearAttention"}"#);
 
@@ -516,11 +519,36 @@ fn check_grant(rig: &mut Rig, window: Placed) {
 
     for x in [45, 593] {
         assert_near(&shot, window, x, 0, BLUE, "top corner");
-        assert_near(&shot, window, x, 411, YELLOW, "bottom corner");
     }
+    // Under #139, the attention request stays visible above the control bar until hidden,
+    // and collapsing/reopening it keeps Paste and Return control fixed in place.
+    save(&rig.screen.shot(), window, "control-bar-request.png");
+    let hide_x = window.x + (window.w as i32) - 60;
+    let hide_y = window.y + (window.h as i32) - 68 - 28;
+    rig.screen.click(hide_x, hide_y);
+    let collapsed_shot = rig.screen.wait_color(window, 45, 411, YELLOW);
+    assert_eq!(
+        rig.paste_point(),
+        (px, py),
+        "Paste stays fixed after collapsing request"
+    );
+    // Reopen the collapsed request card in place without moving controls.
+    let show_y = window.y + (window.h as i32) - 68 - 20;
+    rig.screen.click(hide_x, show_y);
+    assert!(
+        wait_until(WAIT, || {
+            !near(at(&rig.screen.shot(), window, 45, 411), YELLOW, 12)
+        }),
+        "Show request reopens the request card in place"
+    );
+    assert_eq!(
+        rig.paste_point(),
+        (px, py),
+        "Paste stays fixed after reopening request"
+    );
     for x in [0, window.w - 1] {
         assert!(
-            !near(at(&shot, window, x, window.h - 1), EMBER, 12),
+            !near(at(&collapsed_shot, window, x, window.h - 1), EMBER, 12),
             "rounded fuse"
         );
     }

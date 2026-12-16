@@ -15,8 +15,8 @@ use crate::protocol::{
 use crate::pulse::Pulse;
 use crate::scale::Scaler;
 use crate::ui::{
-    self, cursor, palette, Banner, Bar, BarKind, Button, Canvas, Heading, Metrics, StripState,
-    StripStatus, Text, TitleStrip,
+    self, cursor, palette, Banner, Bar, BarKind, Button, Canvas, Heading, Metrics, RequestCard,
+    StripState, StripStatus, Text, TitleStrip,
 };
 use crate::{procstat, EXIT_DISPLAY, EXIT_NO_WINDOW_SYSTEM};
 use softbuffer::{Context, Surface};
@@ -354,6 +354,7 @@ struct App {
 
     controller: Controller<Injector>,
     banner: Option<Banner>,
+    request_card: Option<RequestCard>,
     /// The activity title from `--title` or `setTitle`.
     title: Option<String>,
     /// The thumbnail's title strip.
@@ -459,6 +460,7 @@ impl App {
             thumb_press: false,
             controller: Controller::new(injector),
             banner: None,
+            request_card: None,
             strip: None,
             hovering: false,
             entering: false,
@@ -795,12 +797,21 @@ impl App {
             46.0
         });
         let bottom = self.metrics.round(64.0);
-        self.layout_banner(Rect::new(
-            0,
-            top as i32,
-            content.w,
-            content.h.saturating_sub(top + bottom),
-        ));
+        if self.mode == Mode::Thumbnail {
+            self.layout_banner(Rect::new(
+                0,
+                top as i32,
+                content.w,
+                content.h.saturating_sub(top),
+            ));
+        } else {
+            self.layout_banner(Rect::new(
+                0,
+                top as i32,
+                content.w,
+                content.h.saturating_sub(top + bottom),
+            ));
+        }
         let take = self.controller.can_take();
         let kind = match self.mode {
             mode if self.banner.is_some() => BarKind::Attention {
@@ -811,7 +822,10 @@ impl App {
             _ => BarKind::Watch { take },
         };
         let visible = content.h >= bottom || self.mode != Mode::Thumbnail;
-        self.bar = (!self.user_hidden && visible).then(|| {
+        let show_bar = !self.user_hidden
+            && visible
+            && !(self.mode == Mode::Thumbnail && self.banner.as_ref().is_some_and(|b| b.compact));
+        self.bar = show_bar.then(|| {
             Bar::layout(
                 content,
                 self.metrics,
@@ -821,6 +835,24 @@ impl App {
                 &mut self.text,
             )
         });
+        self.request_card = if !self.user_hidden && self.controller.forwarding(self.mode) {
+            self.controller.active_request().and_then(|msg| {
+                let bar_top = (content
+                    .h
+                    .saturating_sub(self.metrics.round(ui::CONTROL_GUTTER as f64)))
+                    as i32;
+                RequestCard::layout(
+                    content,
+                    bar_top,
+                    msg,
+                    self.controller.request_open(),
+                    self.metrics,
+                    &mut self.text,
+                )
+            })
+        } else {
+            None
+        };
     }
 
     /// The guest image ends above this strip. Clip all viewer controls,
@@ -851,7 +883,7 @@ impl App {
         self.layout_overlays(content);
         let area = if let Some(gutter) = self.control_gutter() {
             Rect::new(0, 0, w, gutter.y as u32)
-        } else if self.banner.is_some() {
+        } else if self.banner.as_ref().is_some_and(|b| !b.compact) {
             Rect::new(
                 (w / 50) as i32,
                 (h / 50) as i32,
@@ -909,7 +941,17 @@ impl App {
         let with_button = self.controller.can_take();
         self.banner = match self.controller.attention() {
             Some(message) if !self.controller.controlling() && !self.user_hidden => {
-                Banner::layout(content, message, self.metrics, with_button, &mut self.text)
+                if self.mode == Mode::Thumbnail {
+                    Banner::layout_thumbnail(
+                        content,
+                        message,
+                        self.metrics,
+                        with_button,
+                        &mut self.text,
+                    )
+                } else {
+                    Banner::layout(content, message, self.metrics, with_button, &mut self.text)
+                }
             }
             _ => None,
         };
@@ -1153,6 +1195,11 @@ impl App {
                 self.control_changed();
             }
             Button::Paste => self.start_paste(),
+            Button::HideRequest | Button::ShowRequest => {
+                self.controller.toggle_request();
+                self.pressed = None;
+                self.relayout();
+            }
         }
     }
 
@@ -1341,7 +1388,8 @@ impl App {
 
     fn hit(&self, x: f64, y: f64) -> Option<Button> {
         let bar = self.bar.as_ref().and_then(|bar| bar.hit(x, y));
-        bar.or_else(|| self.banner.as_ref().and_then(|b| b.hit(x, y)))
+        bar.or_else(|| self.request_card.as_ref().and_then(|c| c.hit(x, y)))
+            .or_else(|| self.banner.as_ref().and_then(|b| b.hit(x, y)))
             .or_else(|| self.strip.as_ref().and_then(|s| s.hit(x, y)))
     }
 
@@ -1433,12 +1481,19 @@ impl App {
     }
 
     /// The session pixel under the pointer while input is forwarded. The
-    /// bar, the letterbox and the thumbnail map to nothing.
+    /// bar, the floating request card, the letterbox and the thumbnail map to nothing.
     fn session_pointer(&self) -> Option<(i32, i32)> {
         if !self.controller.forwarding(self.mode) {
             return None;
         }
         let (x, y) = self.pointer?;
+        if self
+            .request_card
+            .as_ref()
+            .is_some_and(|card| card.rect.contains(x, y))
+        {
+            return None;
+        }
         let (sx, sy) = geometry::session_point(self.image, self.session.0, self.session.1, x, y)?;
         Some((sx as i32, sy as i32))
     }
@@ -1954,16 +2009,18 @@ impl App {
         let control_clip = gutter.map_or(clip, |area| clip.intersect(&area));
         canvas.clip = control_clip;
         if let Some(banner) = &self.banner {
-            canvas.round_frame(self.image, m.px(22.0));
-            canvas.blend_fill(clip, palette::SURFACE, 207);
-            banner.draw(
+            draw_banner(
                 &mut canvas,
-                m,
+                banner,
+                self.image,
                 &mut self.text,
-                self.hover,
-                self.pressed,
-                self.step,
+                (m, self.hover, self.pressed, self.step),
             );
+        }
+        if let Some(card) = &self.request_card {
+            canvas.clip = clip;
+            card.draw(&mut canvas, m, &mut self.text, self.hover, self.pressed);
+            canvas.clip = control_clip;
         }
         if let Some(bar) = &self.bar {
             bar.draw(
@@ -1995,15 +2052,33 @@ impl App {
         if let Some(status) = border_status {
             ui::draw_thumbnail_border(&mut canvas, frame, m, status, hover_t);
         }
-        if let Some((_, fraction)) = hold {
-            let width = (fraction * w as f32).round() as u32;
-            let height = m.round(2.0).max(2);
-            canvas.fill(
-                Rect::new(0, h as i32 - height as i32, width, height),
-                palette::EMBER,
-            );
-        }
+        draw_lease_fuse(&mut canvas, frame, m, hold.map(|(_, f)| f));
         canvas.round_frame(frame, m.px(22.0));
+    }
+}
+
+fn draw_banner(
+    canvas: &mut Canvas<'_>,
+    banner: &Banner,
+    image: Rect,
+    text: &mut Text,
+    (m, hover, pressed, step): (Metrics, Option<Button>, Option<Button>, u64),
+) {
+    if !banner.compact {
+        canvas.round_frame(image, m.px(22.0));
+        canvas.blend_fill(image, palette::SURFACE, 207);
+    }
+    banner.draw(canvas, m, text, hover, pressed, step);
+}
+
+fn draw_lease_fuse(canvas: &mut Canvas<'_>, frame: Rect, m: Metrics, fraction: Option<f32>) {
+    if let Some(fraction) = fraction {
+        let width = (fraction * frame.w as f32).round() as u32;
+        let height = m.round(2.0).max(2);
+        canvas.fill(
+            Rect::new(0, frame.h as i32 - height as i32, width, height),
+            palette::EMBER,
+        );
     }
 }
 
