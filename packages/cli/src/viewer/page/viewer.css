@@ -1,26 +1,30 @@
-/* Passive viewer page (pickforge/pickforge#207). Brand v3 ("Marble and Ember" /
-   Pontilhado) tokens. No external fonts or images: the CSP allows only
+/* Passive viewer page (pickforge/pickforge#207). Design System v3.3
+   (Warm Bronze app surfaces) tokens. No external fonts or images: the CSP allows only
    same-origin styles and data: images. */
 :root {
   color-scheme: dark;
-  --color-ground: #0a0a0b;
+  --color-brand-black: #0a0a0b;
+  --color-ground: #222225;
   --color-surface: var(--color-ground);
-  --color-surface-1: #0f0f11;
-  --color-surface-2: #17171a;
+  --color-surface-1: #352c29;
+  --color-surface-2: #353538;
+  --color-group: #47403e;
+  --color-field: #47423f;
+  --color-selection: #51423b;
   --color-ink: #f2f2f3;
   --color-text: var(--color-ink);
-  --color-muted: #8b8b93;
+  --color-muted: #bdb6b1;
   --color-hairline: rgba(255, 255, 255, 0.1);
   --color-hairline-strong: rgba(255, 255, 255, 0.16);
   --color-marble: #e9e6df;
-  --color-on-marble: #0a0a0b;
+  --color-on-marble: var(--color-brand-black);
   --color-ember: #ff7a1a;
   --font-sans: "Geist", "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --radius-pill: 999px;
-  --ease-forge: cubic-bezier(0.16, 1, 0.3, 1);
-  --duration-press: 140ms;
-  --duration-state: 220ms;
+  --ease-forge: cubic-bezier(0.28, 0.76, 0.24, 1);
+  --duration-press: 190ms;
+  --duration-state: 360ms;
 }
 
 html,
@@ -67,7 +71,7 @@ body[data-mode="expanded"] #shield {
   padding: 6px 12px;
   border: 1px solid var(--color-hairline);
   border-radius: var(--radius-pill);
-  background: rgba(23, 23, 26, 0.92);
+  background: rgba(53, 53, 56, 0.92);
   font: 500 11px/1.2 var(--font-mono);
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -89,7 +93,7 @@ body[data-mode="expanded"] #shield {
   margin: 0;
   padding: 6px 12px;
   border-bottom: 1px solid var(--color-hairline);
-  background: rgba(15, 15, 17, 0.92);
+  background: rgba(53, 44, 41, 0.92);
   font: 500 12px/1.25 var(--font-sans);
   white-space: nowrap;
   pointer-events: none;
@@ -245,7 +249,7 @@ body[data-status="live"] #status {
   padding: 6px 12px;
   border: 1px solid var(--color-hairline);
   border-radius: var(--radius-pill);
-  background: rgba(23, 23, 26, 0.92);
+  background: rgba(53, 53, 56, 0.92);
   color: var(--color-ink);
   font: 500 11px/1.2 var(--font-mono);
   letter-spacing: 0.12em;
@@ -265,7 +269,7 @@ body[data-status="live"] #status {
   padding: 6px 12px;
   border: 1px solid var(--color-hairline);
   border-radius: var(--radius-pill);
-  background: rgba(23, 23, 26, 0.92);
+  background: rgba(53, 53, 56, 0.92);
   font: 500 12px/1.2 var(--font-sans);
   white-space: nowrap;
 }

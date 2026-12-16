@@ -182,6 +182,8 @@ fn ink_over(frame: &Frame, window: Placed, area: (u32, u32, u32, u32), floor: u3
 
 /// The muted session id is grey, between the dark strip and bright text.
 const MUTED_FLOOR: u32 = 64;
+/// Above the muted grey, below the text white.
+const TEXT_FLOOR: u32 = 200;
 
 #[test]
 fn shows_the_title_and_reports_hover() {
@@ -221,13 +223,17 @@ fn shows_the_title_and_reports_hover() {
     assert!(
         [dark >> 16, dark >> 8, dark]
             .iter()
-            .all(|c| c & 0xff < 0x30),
+            .all(|c| c & 0xff < 0x40),
         "strip {dark:06x}"
     );
     assert_near(&shot, thumb, 200, 40, BLUE, "image below the strip");
     let id = ink_over(&shot, thumb, (230, 0, 95, 32), MUTED_FLOOR);
     assert!(id > INK, "id ink {id}");
-    assert_eq!(ink(&shot, thumb, 230, 0, 95, 32), 0, "the id is muted");
+    assert_eq!(
+        ink_over(&shot, thumb, (230, 0, 95, 32), TEXT_FLOOR),
+        0,
+        "the id is muted"
+    );
     assert!(
         ink_over(&shot, thumb, (326, 0, 56, 32), MUTED_FLOOR) > 0,
         "hide button at the right"

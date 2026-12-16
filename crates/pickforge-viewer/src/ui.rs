@@ -16,7 +16,7 @@ use unicode_bidi::ParagraphBidiInfo;
 
 const FONT: &[u8] = include_bytes!("../assets/Geist-Medium.ttf");
 
-/// Pickforge Brand v3.2 (Marble and Ember / Pontilhado) design tokens sourced from `pickforge-ui-tokens`.
+/// Pickforge Design System v3.3 (Warm Bronze app surfaces) design tokens sourced from `pickforge-ui-tokens`.
 pub mod palette {
     use pickforge_ui_tokens::Colors;
 

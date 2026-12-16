@@ -34,7 +34,7 @@ tempfile = "3"
 toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
 which = "8"
 image = { version = "0.25.10", default-features = false, features = ["png", "webp"] }
-pickforge-cli-ui = { git = "https://github.com/pickforge/pickforge-platform.git", rev = "c4a883edee3f4abc329d733bdd2587d1401be683" }
+pickforge-cli-ui = { git = "https://github.com/pickforge/pickforge-platform.git", rev = "1aadac311f2bca67fd53258e76b426d42ef263f4" }
 
 [target.'cfg(unix)'.dependencies]
 # Only for the `O_DIRECTORY`/`O_NOFOLLOW` open flags and `ELOOP` that pin
