@@ -21,6 +21,29 @@ import {
 } from "./commands-harness.js";
 
 describe("pickforge-lab desktop", () => {
+  it("keeps OCR readings aligned across blank, changing and uncertain fields", async () => {
+    const dir = makeProjectDir();
+    const env = makeEnv({ bins: { tesseract: `
+      /bin/cat >/dev/null
+      printf 'level\\tpage_num\\t...\\n'
+      printf '5\\t1\\t1\\t1\\t1\\t1\\t1\\t33\\t4\\t4\\t-1\\t  \\n'
+      for row in "1 95 41" "65 89 42" "97 91 0"; do
+        set -- $row
+        printf '5\\t1\\t1\\t1\\t1\\t1\\t1\\t%s\\t4\\t4\\t%s\\t%s\\n' "$1" "$2" "$3"
+      done` } });
+    const pixels = Buffer.alloc(32 * 8 * 3);
+    fs.writeFileSync(path.join(dir, "first.png"), encodePng(32, 8, pixels));
+    pixels[0] = 255;
+    fs.writeFileSync(path.join(dir, "second.png"), encodePng(32, 8, pixels));
+    const args = ["desktop", "ocr", "--image", "first.png", "--compare", "second.png", "--json", "--fields"];
+    const result = await runCli([...args, "0,0,8,8", "8,0,8,8", "16,0,8,8", "24,0,8,8"], env, dir);
+    expect(parseJson(result).readings).toMatchObject([
+      { text: null, reason: "changed" }, { text: null, reason: "empty" },
+      { text: null, reason: "uncertain" }, { text: "0", reason: null },
+    ]);
+    expect((await runCli([...args, "31,0,8,8"], env, dir)).code).not.toBe(0);
+  });
+
   it("prints an eval-ready isolated environment in text and JSON", async () => {
     const projectDir = makeProjectDir();
     const env = makeEnv({
