@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Brontes Dive Grounding Bridge",
+  "version": "1.0.0",
+  "description": "Live DOM/ARIA and browser tab grounding for Pickforge Brontes Dive (local native messaging only, no open ports).",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmLD6/45dNNDR7vQjlUIKsoWQNESzdTm9301ZuB0e4SL2JsaIi4E0at3IEtFowdVQp2T5Lqz3rzNtHFY6quHZQKK2yC3BytA85Y+X63m0bnV61lco71JU/yZF4RsAmdr7o4DUaIBJ+SrIkIbdwQMJhASsJqvoVZ2S5381ZOdeCZnLlDnZd/KG/SjXcmLqjCS10aSAQaVqSDKlDLluc0BmtgKCAZqOcrBo03zhob86Fvk30B7u1HV8pycwhELTnC55aw7DR3FVLW7S5iI1qGZ2N/K4l0iR0HfqAiTigGSOZy3o8AAu4znpwf25nxp+fXlVCsOGIITLhULKYVIieddpDwIDAQAB",
+  "permissions": [
+    "tabs",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

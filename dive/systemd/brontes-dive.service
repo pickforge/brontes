@@ -1,0 +1,15 @@
+[Unit]
+Description=Brontes Dive Local Voice PC Controller
+PartOf=graphical-session.target
+After=graphical-session.target brontes-handsd.service pipewire.service
+Wants=brontes-handsd.service
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/brontes/dive.env
+ExecStart=%h/.local/bin/brontes-dive
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
