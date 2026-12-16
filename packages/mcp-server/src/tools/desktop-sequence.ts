@@ -281,7 +281,8 @@ export function registerSequenceTools(
       description: "Use a fresh inspected desktop_region and its before digest. List reversible controls in one row " +
         "or column, in order, with absolute bounds. Target is the exact label. Share only user-approved, non-sensitive " +
         "crops with TypeSafe via share:true on a local miss. Never use for secrets, challenges or publishing. " +
-        "Preview by default. execute:true clicks a selected center and requires an expected after digest per control. " +
+        "Preview by default. Check suggestedStep, supply after and use desktop_sequence to avoid a second upload. " +
+        "execute:true clicks a selected center and requires an expected after digest per control. " +
         "Stop via desktop_steer. Inspect errors, never retry uncertain input.",
       inputSchema: visualInput,
     }, (args, extra) => runTool(async () => {

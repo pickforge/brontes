@@ -115,12 +115,13 @@ export function visualResolver(key: string) {
     const control = args.controls[index]!;
     const b = control.bounds;
     const action = { kind: "click" as const, x: b.x + Math.floor(b.width / 2), y: b.y + Math.floor(b.height / 2) };
-    const data = { source: hit === undefined ? "jev" : "local", selected: control.id, action };
+    const data = { source: hit === undefined ? "jev" : "cached-jev", selected: control.id, action };
+    const suggestedStep = { id: control.id, region: args.region, before: args.before, after: control.after, action };
     if (!args.execute) {
       await observe(false);
-      return { data };
+      return { data: { ...data, suggestedStep } };
     }
-    const step = { id: control.id, region: args.region, before: args.before, after: control.after!, action };
+    const step = { ...suggestedStep, after: control.after! };
     const confirm = () => {
       if (hit !== undefined) return;
       if (verified.size >= 64) verified.delete(verified.keys().next().value!);

@@ -269,7 +269,8 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
       expect((await match(digest, true)).ok).toBe(false);
       expect((await match(digest, true)).ok).toBe(false);
       expect(await match(digest, true)).toMatchObject({
-        ok: true, selected: "local-action", completed: [], action: { kind: "click", x: 86, y: 90 },
+        ok: true, selected: "local-action", completed: [],
+        suggestedStep: { id: "local-action", region, before: digest, action: { kind: "click", x: 86, y: 90 } },
       });
       const body = String(fetch.mock.calls[0]![1]?.body);
       for (const local of [session, digest, "fixture", "local-action"]) expect(body).not.toContain(local);
@@ -327,6 +328,14 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
           },
         });
         await expect.poll(() => fetch.mock.calls.length).toBe(1);
+        const invalid = await lab.client.callTool({
+          name: "desktop_suggest_priority", arguments: {
+            active: { session, run, revision }, instruction: "prioritize report",
+            tasks: [{ id: "two", label: "report" }, { id: "two", label: "chart" }],
+          },
+        });
+        expect(parseToolJson(invalid).errors[0]).toContain("distinct");
+        expect(fetch.mock.calls[0]![1]?.signal?.aborted).toBe(false);
         expect((await steer({ kind: "later", step: { ...item, id: "three" } })).pending).toEqual(["two", "three"]);
         respond(Response.json({ answers: {
           intent: { choice: "first", confidence: 1 }, target: { choice: "task0", confidence: 1 },

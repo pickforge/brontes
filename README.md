@@ -489,8 +489,8 @@ bottom. Use absolute display pixels for each button's `bounds`. For example:
 }
 ```
 
-Both flags default to false. With user approval, `share: true` allows a single
-[TypeSafe image request](https://docs.typesafe.ai/images) on a local miss. It
+Both flags default to false. With user approval, `share: true` allows one
+[TypeSafe image request](https://docs.typesafe.ai/images) per call on a local miss. It
 includes the approved crop, target label and control order. TypeSafe credits may
 apply. Each side can be at most 1568 pixels. Small crops get white padding on
 the right or bottom up to 280 pixels. No neighboring pixels are included.
@@ -499,7 +499,11 @@ Jev checks presence, chooses a position and locates the button in one request.
 The server requires a presence score and choice confidence of at least 0.90.
 The box must overlap the selected bounds by at least 0.70 intersection over union.
 These checks can still miss or misidentify a button. Inspect the preview result
-before enabling execution. Use local steps for targets you already know.
+before enabling execution. To avoid a second upload and charge, check the
+selected button against the inspected image. Add the expected `after` digest
+to `suggestedStep` if missing, then pass it to `desktop_sequence`. This uses
+the exact preview choice. Calling the visual tool again can trigger a new
+selection and another charge.
 
 For `execute: true`, provide each control's expected `after` digest for the entire
 region from a previous trial. Brontes verifies the pixels again just before
@@ -509,7 +513,9 @@ If interrupted or unconfirmed, inspect the screen before continuing.
 
 A verified click returns a reusable `step` for `desktop_sequence`. Repeating
 the same request with `share: false` also works on the same connection. It keeps
-up to 64 verified control indexes keyed by a hash of the display identity, session,
+up to 64 control indexes after confirmed clicks. A `cached-jev` result reuses
+the model's choice. Confirmation verifies the resulting pixels. The caller
+must still check the intended label. The cache key hashes display identity, session,
 target, region, input digest and controls. Every replay checks live pixels.
 The cache holds no images or labels. A changed screen needs a new inspection.
 

@@ -77,12 +77,6 @@ function interpret(raw: unknown, tasks: Request["tasks"]) {
   return { kind, id: task.id, confidence: Math.min(intent.confidence, target.confidence) };
 }
 
-async function suggest(key: string, args: Request, signal: AbortSignal) {
-  const body = requestBody(args, key);
-  const raw = await askJev(key, body, signal);
-  return interpret(raw, args.tasks);
-}
-
 function checkQueue(args: Request, runs: Runs) {
   if (!args.active) {
     if (runs.size) throw new Error("Include active from desktop_steer during a run");
@@ -108,13 +102,14 @@ export function registerDesktopPriority(server: McpServer, key: string, runs: Ru
     inputSchema: input,
   }, (args, extra) => runTool(async () => {
     const current = checkQueue(args, runs);
+    const body = requestBody(args, key);
     const run = args.active?.run ?? "preflight";
     const token = new AbortController();
     latest.get(run)?.abort();
     latest.set(run, token);
     try {
       const signal = AbortSignal.any([extra.mcpReq.signal, token.signal]);
-      const suggestion = await suggest(key, args, signal);
+      const suggestion = interpret(await askJev(key, body, signal), args.tasks);
       if (checkQueue(args, runs) !== current) throw new Error("Step changed. Discard this suggestion.");
       return { data: { suggestion, applied: false } };
     } catch (error) {
