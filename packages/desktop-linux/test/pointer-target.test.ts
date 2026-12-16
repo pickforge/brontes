@@ -175,6 +175,25 @@ it("any other key dispatch error never echoes the key", async () => {
 });
 
 const at = () => ({ sessionId, display: desktop.display, env });
+it("drops queued input cancelled while the X server is being checked", async () => {
+  const controller = new AbortController();
+  server.fault = (_opcode, reply) => { controller.abort(); return reply; };
+  const opts = { ...at(), x: 1, y: 2, signal: controller.signal };
+  await expect(click(opts)).rejects.toBeInstanceOf(DesktopInputTargetError);
+  await expect(move(opts)).rejects.toBeInstanceOf(DesktopInputTargetError);
+  await expect(drag({ ...opts, fromX: 1, fromY: 2, toX: 4, toY: 6 })).rejects.toBeInstanceOf(DesktopInputTargetError);
+  expect(runCommand).not.toHaveBeenCalled();
+});
+
+it("never sends a cleanup mouseup to a replaced display after drag failure", async () => {
+  vi.mocked(runCommand).mockImplementationOnce(async () => {
+    writeProc(1, "778\n");
+    throw new Error("cancelled");
+  });
+  await expect(inputs.drag()).rejects.toThrow("Could not verify the display for button release");
+  expect(runCommand).toHaveBeenCalledTimes(1);
+});
+
 const pointers: Record<string, (x: number, y: number) => Promise<void>> = {
   click: (x, y) => click({ ...at(), x, y }),
   move: (x, y) => move({ ...at(), x, y }),

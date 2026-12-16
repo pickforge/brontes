@@ -43,6 +43,10 @@ impl Pulse {
         })
     }
 
+    pub fn at(&self, pos: (i32, i32)) -> bool {
+        (self.x as i32, self.y as i32) == pos
+    }
+
     pub fn done(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.start) >= DURATION
     }

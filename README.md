@@ -377,6 +377,55 @@ Directories created in the shared state tree (the state root, `projects/`,
 directory permissions are never modified. Future layout versions may only add unassigned
 entry names while keeping version `1` readable by both tools.
 
+### Repeatable desktop work
+
+Use one isolated Linux desktop and a single MCP connection. The native viewer
+smooths large pointer jumps in PiP and expanded views. Clicks and real drags
+need no animation delay. Set `PICKFORGE_VIEWER_REDUCED_MOTION=1` before opening
+the viewer to disable motion effects. No viewer is needed in the background.
+
+For a known, reversible operation, inspect the screen and read `desktop_region`
+before and after the first manual trial. Pass the session ID and a rectangle
+`{x, y, width, height}` in full display pixels. Include a unique item label,
+the control and its result. Avoid clocks and animations. Matching pixels alone
+cannot distinguish identical rows. Never use this flow with sensitive data,
+challenges, publishing or irreversible actions.
+
+The tool returns a cursor-free preview and an RGB digest. Pass the last digest
+as `known` to omit an unchanged image, or `inline: false` for just the digest.
+Each call reads live pixels. The journal records input and position.
+It does not store the preview or the expected region digests. Each side is
+limited to 2048 pixels and the area to 524288 pixels.
+
+For a repeat, send `desktop_sequence` the session ID and up to 24 independent
+steps. A step contains `id`, `region`, distinct `before` and `after` digests,
+and an action such as `{kind: "click", x: 40, y: 40}`. A drag uses `kind: "drag"`,
+`fromX`, `fromY`, `toX`, `toY` and optional `durationMs` (0 to 2000).
+Keep all endpoints inside the region. The server checks each target immediately
+before input, then waits up to about two seconds for the expected result.
+A mismatch, takeover or cancellation stops the run. The run has a 45 second
+cancellation timer. Button release and cleanup can take additional time.
+
+Clients that support concurrent requests can call `desktop_steer` with the
+session ID while the sequence runs. Send the returned `run` and latest `revision` with each edit.
+An older revision cannot override a newer instruction. Stop only needs `run`.
+The caller interprets user intent. No remote classifier is required.
+
+| Request | Send as `change` | Effect |
+| --- | --- | --- |
+| Finish this, then B | `{kind: "first", id: "B"}` | Move B to the front of the pending steps. |
+| Also do C later | `{kind: "later", step: C}` | Append a complete validated step with a new ID. |
+| Only B | `{kind: "only", id: "B"}` | Drop other pending work. If a different step is active, interrupt it and return B for revalidation. |
+| Stop | `{kind: "stop"}` | Interrupt and discard the active run. |
+
+Inspect `completed`, `current` and `pending` on return. A current step can have
+taken effect even when interrupted. An interrupted drag returns to its start before
+release if the display and point still verify. Release can still change the app.
+Inspect a fresh screenshot before resuming. Never replay uncertain input.
+Defer a blocked target and proceed only with unrelated work. Keep other
+connections and CLI writers off this session. Clients with serial requests
+should use individual actions when they need steering between steps.
+
 ### Acceptance workflow
 
 The MCP server provides a short workflow summary. Each client decides whether to show it.
@@ -946,7 +995,9 @@ combined, and auto-viewing is suppressed for `--vnc-control`.
 - **Desktop:** `desktop_windows`, `desktop_focus`, `desktop_launch`, `desktop_exec`,
   `desktop_screenshot`, `desktop_wait`, `desktop_click`, `desktop_move`, `desktop_scroll`,
   `desktop_drag`, `desktop_double_click`, `desktop_type`, `desktop_key`,
-  `desktop_record_start`, `desktop_record_stop`. Only `desktop_windows` and
+  [`desktop_region`, `desktop_sequence`, `desktop_steer`](#repeatable-desktop-work),
+  `desktop_record_start`, `desktop_record_stop`. During takeover, steering can still
+  inspect or cancel a queue without sending input. Only `desktop_windows` and
   `desktop_record_stop` remain available during a takeover. Other tools fail closed with a busy error during a live human lease (including
   `desktop_launch` and `desktop_exec`, because a new client could grab focus on the shared
   display; screenshots and waits also hold an agent permit and takeover aborts in-flight

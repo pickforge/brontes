@@ -4,6 +4,11 @@
 
 ## Changes
 
+- The native viewer smooths pointer movement in PiP and expanded views. Desktop drags
+  now follow a continuous path and release the button on interruption when the display verifies.
+- MCP supports live desktop regions, checked sequences of reversible actions and
+  mid-run priority changes. Single clicks return without the extra 100 ms delay.
+
 - The native viewer, browser tab and offline reports now use the Brontes cyclops portrait with an orange play button.
 
 - Desktop pointer and key input now verify that the display still belongs to the session's

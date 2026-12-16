@@ -335,6 +335,9 @@ struct App {
 
     cursor: Option<Arc<CursorImage>>,
     cursor_pos: (i32, i32),
+    cursor_glide: Option<cursor::Glide>,
+    reduced_motion: bool,
+    snap_next_cursor: bool,
     cursor_drawn: Option<Rect>,
     cursor_moved: Option<Instant>,
     host_cursor_hidden: bool,
@@ -440,6 +443,9 @@ impl App {
             damage: None,
             cursor: None,
             cursor_pos: (0, 0),
+            cursor_glide: None,
+            reduced_motion: std::env::var("PICKFORGE_VIEWER_REDUCED_MOTION").as_deref() == Ok("1"),
+            snap_next_cursor: false,
             cursor_drawn: None,
             cursor_moved: None,
             host_cursor_hidden: false,
@@ -930,6 +936,12 @@ impl App {
         ]
         .into_iter()
         .any(|paused| paused);
+        if paused {
+            // On return the first fresh capture replaces the last visible
+            // position. Never animate through work performed off screen.
+            self.snap_next_cursor = true;
+            self.clear_agent_motion();
+        }
         self.control.set_paused(paused);
     }
 
@@ -952,6 +964,7 @@ impl App {
     fn end_session(&mut self) {
         if !self.ended {
             self.ended = true;
+            self.clear_agent_motion();
             self.control.stop();
             self.controller.end_session();
             self.keys.clear();
@@ -1153,8 +1166,7 @@ impl App {
             self.keys.clear();
         } else {
             // The human clicks now, so an agent ring would mislead.
-            self.pulse = None;
-            self.cursor_moved = None;
+            self.clear_agent_motion();
         }
         self.pressed = None;
         self.relayout();
@@ -1593,10 +1605,20 @@ impl App {
         }
     }
 
+    fn clear_agent_motion(&mut self) {
+        self.pulse = None;
+        self.cursor_moved = None;
+        self.cursor_glide = None;
+    }
+
     /// Shows a ring at a session pixel. There is none while the human holds
     /// control or after the session ended.
     fn start_pulse(&mut self, x: u32, y: u32, now: Instant) {
-        if self.controller.controlling() || self.ended {
+        if self.controller.controlling()
+            || self.ended
+            || self.control.is_paused()
+            || self.reduced_motion
+        {
             return;
         }
         let Some(next) = Pulse::new(x, y, self.session, now) else {
@@ -1604,6 +1626,10 @@ impl App {
             return;
         };
         self.damage_pulse();
+        // A late pulse for an earlier action cannot rewind a newer move.
+        if next.at(self.cursor_pos) {
+            self.cursor_glide = None;
+        }
         self.pulse = Some(next);
         self.cursor_moved = Some(now);
         if let Some(r) = self.cursor_rect() {
@@ -1645,8 +1671,8 @@ impl App {
         self.capture_pending.store(false, Ordering::SeqCst);
         let (dirty, cursor, ended) = {
             let mut s = self.shared.lock().unwrap();
-            let cursor =
-                std::mem::take(&mut s.cursor_changed).then(|| (s.cursor.clone(), s.cursor_pos));
+            let cursor = std::mem::take(&mut s.cursor_changed)
+                .then(|| (s.cursor.clone(), s.cursor_pos, s.dragging));
             (s.dirty.take(), cursor, s.ended)
         };
         if let Some(dirty) = dirty {
@@ -1661,7 +1687,13 @@ impl App {
             }
             self.request_redraw();
         }
-        if let Some((image, pos)) = cursor {
+        if let Some((image, pos, dragging)) = cursor {
+            // A drag already contains a sampled trajectory. Keep the tip
+            // aligned with the object even across dropped capture frames.
+            if dragging {
+                self.cursor_glide = None;
+                self.snap_next_cursor = true;
+            }
             self.update_cursor(image, pos);
         }
         if let Some(reason) = ended {
@@ -1676,14 +1708,54 @@ impl App {
         if let Some(rect) = self.cursor_drawn {
             self.damage_rows(rect.y, rect.bottom());
         }
-        if self.cursor.is_some() && self.cursor_pos != pos && !self.controller.controlling() {
-            self.cursor_moved = Some(Instant::now());
+        let watching = !self.control.is_paused() && !self.controller.controlling() && !self.ended;
+        if !watching || image.is_none() || self.banner.is_some() {
+            self.cursor_glide = None;
+        } else if self.cursor.is_some() && self.cursor_pos != pos {
+            let now = Instant::now();
+            self.cursor_moved = Some(now);
+            // Host events can also arrive before the matching X11 capture.
+            self.cursor_glide = if self.reduced_motion
+                || self.snap_next_cursor
+                || self.pulse.is_some_and(|p| p.at(pos))
+            {
+                None
+            } else {
+                cursor::Glide::new(self.displayed_cursor(now), pos, now)
+            };
         }
+        self.snap_next_cursor = self.control.is_paused();
         self.cursor = image;
         self.cursor_pos = pos;
         if let Some(rect) = self.cursor_rect() {
             self.damage_rows(rect.y, rect.bottom());
         }
+    }
+
+    fn displayed_cursor(&self, now: Instant) -> (f64, f64) {
+        let pos = self.cursor_pos;
+        self.cursor_glide
+            .as_ref()
+            .map_or((pos.0 as f64, pos.1 as f64), |g| g.position(pos, now))
+    }
+
+    fn tick_cursor(&mut self, now: Instant) -> Option<Instant> {
+        let glide = self.cursor_glide.as_mut()?;
+        if now < glide.next_frame {
+            return Some(glide.next_frame);
+        }
+        if now >= glide.end() {
+            self.cursor_glide = None;
+        } else {
+            glide.next_frame = (now + crate::pulse::FRAME).min(glide.end());
+        }
+        // draw() marks both old and new pointer rows for repaint.
+        if let Some(rect) = self.cursor_rect() {
+            if Some(rect.intersect(&self.image)) != self.cursor_drawn {
+                self.request_redraw();
+            }
+        }
+        self.cursor_glide.as_ref().map(|g| g.next_frame)
     }
 
     fn cursor_rect(&self) -> Option<Rect> {
@@ -1694,13 +1766,8 @@ impl App {
             self.pointer?
         } else {
             self.cursor.as_ref()?;
-            geometry::view_point(
-                self.image,
-                self.session.0,
-                self.session.1,
-                self.cursor_pos.0 as f64,
-                self.cursor_pos.1 as f64,
-            )
+            let (x, y) = self.displayed_cursor(Instant::now());
+            geometry::view_point(self.image, self.session.0, self.session.1, x, y)
         };
         Some(cursor::bounds(
             x.round() as i32,
@@ -1878,8 +1945,8 @@ impl App {
                     &mut self.text,
                     m,
                     rect,
-                    self.controller.controlling(),
-                    age,
+                    self.image,
+                    (!self.controller.controlling()).then_some(age),
                 );
             }
         }
@@ -2078,6 +2145,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.check_paste_read(now),
             self.controller.deadline(),
             self.tick_pulse(now),
+            self.tick_cursor(now),
             self.tick_hover(now),
             self.tick_activity(now),
             self.tick_presence(now),

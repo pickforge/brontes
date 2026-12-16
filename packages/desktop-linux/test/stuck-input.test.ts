@@ -6,6 +6,7 @@ import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSession, isPidAlive, readHumanLease, readProcessStartTicks, readActions, resolveRunStorage, updateSession, runCommand, sessionDataDir, stopPid, type EnvLike } from "@pickforge/lab-core";
 import { startXvfb, stopXvfb, type XvfbHandle } from "../src/display.js";
+import { drag } from "../src/input.js";
 import { releaseStuckInput } from "../src/stuck-input.js";
 import { endHumanTakeover, recoverStaleHumanLease, startHumanTakeover } from "../src/takeover.js";
 import { findOnPath } from "../src/util.js";
@@ -114,6 +115,28 @@ process.exit(result.status ?? 1);
     expect(await keymap(xvfb.display)).toEqual(Buffer.alloc(32));
     expect((await pointerButtons(xvfb.display)).every((byte) => byte === 0)).toBe(true);
   });
+
+  it.each(["stop", "takeover"])("releases the held button on mid-drag %s", async (reason) => {
+    const id = await sessionId();
+    const controller = new AbortController();
+    const result = drag({ display: xvfb.display, sessionId: id, env, signal: controller.signal,
+      fromX: 10, fromY: 10, toX: 300, toY: 80, button: 3, durationMs: 8_000,
+    }).catch((error: unknown) => error);
+    try {
+      await expect.poll(async () => ((await pointerButtons(xvfb.display))[0]! & 8) !== 0).toBe(true);
+      if (reason === "stop") controller.abort();
+      else await startHumanTakeover(id, { transport: "viewer", registryEnv: env, env });
+      expect(await result).toMatchObject({ message: expect.stringContaining("Desktop drag cancelled") });
+      expect((await pointerButtons(xvfb.display))[0]! & 8).toBe(0);
+      const location = await runCommand("xdotool", ["getmouselocation", "--shell"], {
+        env: { DISPLAY: xvfb.display }, check: true, timeoutMs: 3000,
+      });
+      expect(location.stdout).toContain("X=10\nY=10\n");
+    } finally {
+      controller.abort();
+      await result;
+    }
+  }, 15_000);
 
   it("releases input before returning a viewer lease", async () => {
     const id = await sessionId();

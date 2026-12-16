@@ -1,12 +1,13 @@
 import {
-  MAX_BASELINE_BYTES, ObservationTimeoutError, HumanControlActiveError, checkHumanLeaseBusy, withAgentPermit,
-  observationBudget, readBaselineFile, redactSecrets, type EnvLike, type HumanLease,
+  MAX_BASELINE_BYTES, ObservationTimeoutError, withAgentPermit,
+  observationBudget, readBaselineFile, redactSecrets, type EnvLike,
 } from "@pickforge/lab-core";
 import { listWindows, type WindowInfo } from "./apps.js";
 import { parseDisplayNumber } from "./display.js";
 import { pngPixelDigest } from "./png.js";
 import { screenshot } from "./screenshot.js";
 import { sleep } from "./util.js";
+import { stopOnTakeover } from "./stop-on-takeover.js";
 import { WaitScratch } from "./wait-scratch.js";
 import { captureX11RgbDigest } from "./x11-capture.js";
 
@@ -20,7 +21,6 @@ export const MAX_STABLE_MS = 60_000;
 export const WAIT_SUBPROCESS_KILL_GRACE_MS = 4_000;
 const SAMPLE_GAP_MS = 100;
 const WINDOW_QUERY_MS = 5_000;
-const TAKEOVER_POLL_MS = 100;
 // SIGTERM, SIGKILL and forced settlement of a cancelled capture together stay
 // far below the human lease drain timeout.
 const CANCEL_KILL_GRACE_MS = 500;
@@ -131,39 +131,7 @@ function withSamplePermit<T>(opts: DesktopWaitOptions, sample: (signal?: AbortSi
   const { sessionId } = opts;
   if (sessionId === undefined) return sample();
   const env = opts.env ?? process.env;
-  return withAgentPermit(sessionId, env, () => stopOnTakeover(sessionId, env, sample));
-}
-
-/**
- * A takeover publishes its lease before it drains permits. A sample that sees
- * the lease stops its commands, so its permit drains well before the timeout.
- */
-async function stopOnTakeover<T>(
-  sessionId: string,
-  env: EnvLike,
-  sample: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
-  const controller = new AbortController();
-  let lease: HumanLease | undefined;
-  let checking = false;
-  const timer = setInterval(() => {
-    if (checking || controller.signal.aborted) return;
-    checking = true;
-    // A failed read leaves the drain timeout as the bound.
-    void checkHumanLeaseBusy(sessionId, env).then((found) => {
-      if (found === undefined) return;
-      lease = found;
-      controller.abort();
-    }, () => {}).finally(() => { checking = false; });
-  }, TAKEOVER_POLL_MS);
-  try {
-    return await sample(controller.signal);
-  } catch (error) {
-    if (lease !== undefined) throw new HumanControlActiveError(lease);
-    throw error;
-  } finally {
-    clearInterval(timer);
-  }
+  return withAgentPermit(sessionId, env, () => stopOnTakeover(sessionId, env, sample, "wait"));
 }
 
 async function waitGap(deadline: number): Promise<void> {

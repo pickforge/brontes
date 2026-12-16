@@ -237,4 +237,45 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
     },
     TEST_TIMEOUT_MS,
   );
+
+  it("rejects stale pixels and steers only the active desktop run", async () => {
+    const created = parseToolJson(await lab.client.callTool({
+      name: "session_create", arguments: { type: "desktop", width: 800, height: 600 },
+    }));
+    const session = created.sessions[0].id;
+    const call = async (name: string, args: Record<string, unknown> = {}) =>
+      lab.client.callTool({ name, arguments: { session, ...args } });
+    const region = { x: 4, y: 4, width: 60, height: 48 };
+    try {
+      const initial = await call("desktop_region", { region });
+      const before = parseToolJson(initial).digest;
+      expect(initial.content).toHaveLength(2);
+      const same = await call("desktop_region", { region, known: before });
+      expect(parseToolJson(same).unchanged).toBe(true);
+      expect(same.content).toHaveLength(1);
+      const item = { region, before, after: "0".repeat(64), id: "one", action: { kind: "click", x: 9, y: 9 } };
+      const stale = await call("desktop_sequence", {
+        steps: [{ ...item, before: item.after, after: before }],
+      });
+      expect(parseToolJson(stale).errors[0]).toContain("No input sent");
+      const result = call("desktop_sequence", { steps: [item, { ...item, id: "two" }] });
+      const status = async () => parseToolJson(await call("desktop_steer"));
+      await expect.poll(async () => (await status()).current).toBe("one");
+      const { run, revision } = await status();
+      const steer = async (change: object, version = revision, token = run) =>
+        parseToolJson(await call("desktop_steer", { run: token, revision: version, change }));
+      expect((await call("desktop_click", { x: 9, y: 9 })).isError).toBe(true);
+      expect((await steer({ kind: "stop" }, undefined, "old")).ok).toBe(false);
+      expect((await steer({ kind: "later", step: { ...item, id: "three" } })).pending).toEqual(["two", "three"]);
+      expect((await steer({ kind: "only", id: "two" })).ok).toBe(false);
+      expect((await steer({ kind: "first", id: "three" }, revision + 1)).pending).toEqual(["three", "two"]);
+      await steer({ kind: "only", id: "two" }, revision + 2);
+      expect(parseToolJson(await result)).toMatchObject({
+        ok: false, stopping: true, completed: [], current: "one", pending: ["two"],
+      });
+      expect((await status()).ok).toBe(false);
+    } finally {
+      await lab.client.callTool({ name: "session_destroy", arguments: { sessionId: session } });
+    }
+  }, TEST_TIMEOUT_MS);
 });

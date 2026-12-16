@@ -49,6 +49,7 @@ import {
   type ServerContext,
   type ToolReport,
 } from "../context.js";
+import { registerSequenceTools, withDesktopWriter } from "./desktop-sequence.js";
 import { registerDesktopRecordingTools } from "./desktop-recording.js";
 import {
   evidenceStatus, withMcpEvidence,
@@ -98,6 +99,16 @@ async function resolveDesktop(
     type: record.type,
     desktop: record.desktop,
   };
+}
+
+function runDesktopInput(
+  ctx: ServerContext, session: string | undefined,
+  action: (desktop: Awaited<ReturnType<typeof resolveDesktop>>) => Promise<ToolReport>,
+) {
+  return runTool(async () => {
+    const desktop = await resolveDesktop(ctx, session);
+    return withDesktopWriter(ctx, desktop.id, () => action(desktop));
+  });
 }
 
 async function recordCaptureDevice(
@@ -150,8 +161,7 @@ function registerLaunchTool(server: McpServer, ctx: ServerContext): void {
       },
     },
     (args) =>
-      runTool(async () => {
-        const { id, display } = await resolveDesktop(ctx, args.session);
+      runDesktopInput(ctx, args.session, async ({ id, display }) => {
         return withMcpEvidence(
           ctx,
           {
@@ -228,8 +238,7 @@ function registerExecTool(server: McpServer, ctx: ServerContext): void {
       },
     },
     (args) =>
-      runTool(async () => {
-        const { id, display } = await resolveDesktop(ctx, args.session);
+      runDesktopInput(ctx, args.session, async ({ id, display }) => {
         return withMcpEvidence(
           ctx,
           {
@@ -490,7 +499,7 @@ async function trackInput(
  * Uncaptured input with evidence. A failed input still reports the inputState
  * that trackInput wrote to the evidence record, with the error text unchanged.
  */
-async function withTrackedInput(
+export async function withTrackedInput(
   ctx: ServerContext,
   options: McpEvidenceOptions<ToolReport>,
   input: (evidence: EvidenceOperationContext) => Promise<ToolReport>,
@@ -589,8 +598,7 @@ function registerClickTool(server: McpServer, ctx: ServerContext): void {
       },
     },
     (args) =>
-      runTool(async () => {
-        const { id, display } = await resolveDesktop(ctx, args.session);
+      runDesktopInput(ctx, args.session, async ({ id, display }) => {
         return withInputCapture(
           ctx,
           {
@@ -639,8 +647,7 @@ function registerMoveTool(server: McpServer, ctx: ServerContext): void {
       },
     },
     (args) =>
-      runTool(async () => {
-        const { id, display } = await resolveDesktop(ctx, args.session);
+      runDesktopInput(ctx, args.session, async ({ id, display }) => {
         return withTrackedInput(
           ctx,
           {
@@ -693,8 +700,7 @@ function registerScrollTool(server: McpServer, ctx: ServerContext): void {
       },
     },
     (args) =>
-      runTool(async () => {
-        const { id, display } = await resolveDesktop(ctx, args.session);
+      runDesktopInput(ctx, args.session, async ({ id, display }) => {
         const point = args.x !== undefined && args.y !== undefined;
         return withInputCapture(
           ctx,
@@ -757,9 +763,8 @@ function registerDragTool(server: McpServer, ctx: ServerContext): void {
           .describe("Total drag duration in ms (default 300)"),
       },
     },
-    (args) =>
-      runTool(async () => {
-        const { id, display } = await resolveDesktop(ctx, args.session);
+    (args, extra) =>
+      runDesktopInput(ctx, args.session, async ({ id, display }) => {
         return withInputCapture(
           ctx,
           {
@@ -771,6 +776,7 @@ function registerDragTool(server: McpServer, ctx: ServerContext): void {
           display, args.capture,
           async () => {
             await drag({
+              signal: extra.mcpReq.signal,
               display,
               sessionId: id,
               env: ctx.env,
@@ -820,8 +826,7 @@ function registerDoubleClickTool(server: McpServer, ctx: ServerContext): void {
       },
     },
     (args) =>
-      runTool(async () => {
-        const { id, display } = await resolveDesktop(ctx, args.session);
+      runDesktopInput(ctx, args.session, async ({ id, display }) => {
         return withInputCapture(
           ctx,
           {
@@ -869,8 +874,7 @@ function registerTypeTool(server: McpServer, ctx: ServerContext): void {
       },
     },
     (args) =>
-      runTool(async () => {
-        const { id, display } = await resolveDesktop(ctx, args.session);
+      runDesktopInput(ctx, args.session, async ({ id, display }) => {
         return withInputCapture(
           ctx,
           {
@@ -907,8 +911,7 @@ function registerKeyTool(server: McpServer, ctx: ServerContext): void {
       },
     },
     (args) =>
-      runTool(async () => {
-        const { id, display } = await resolveDesktop(ctx, args.session);
+      runDesktopInput(ctx, args.session, async ({ id, display }) => {
         return withInputCapture(
           ctx,
           {
@@ -945,8 +948,7 @@ function registerWindowsTools(server: McpServer, ctx: ServerContext): void {
       name: z.string().min(1).optional(),
       timeoutMs: z.number().int().min(1).max(MAX_FOCUS_TIMEOUT_MS).optional(),
     },
-  }, (args) => runTool(async () => {
-    const { id, display } = await resolveDesktop(ctx, args.session);
+  }, (args) => runDesktopInput(ctx, args.session, async ({ id, display }) => {
     let window;
     try {
       window = await selectDesktopWindow(display, args, ctx.env);
@@ -1063,6 +1065,7 @@ export function registerDesktopTools(
   registerExecTool(server, ctx);
   registerScreenshotTool(server, ctx);
   registerWaitTool(server, ctx);
+  registerSequenceTools(server, ctx, withTrackedInput);
   registerClickTool(server, ctx);
   registerMoveTool(server, ctx);
   registerScrollTool(server, ctx);

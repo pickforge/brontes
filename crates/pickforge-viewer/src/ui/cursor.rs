@@ -1,9 +1,50 @@
 //! Geometry in logical pixels, independent of the session's X cursor theme.
 use super::{palette, Canvas, Metrics, Rect, Text};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const HOLD: Duration = Duration::from_millis(320);
 pub const FADE: Duration = Duration::from_millis(280);
+
+/// A single viewer-only transition in session pixels. Small deltas (notably
+/// continuous drag samples) follow the real pointer directly.
+pub struct Glide {
+    from: (f64, f64),
+    started: Instant,
+    duration: Duration,
+    pub next_frame: Instant,
+}
+
+impl Glide {
+    pub fn new(from: (f64, f64), to: (i32, i32), now: Instant) -> Option<Self> {
+        let distance = (to.0 as f64 - from.0).hypot(to.1 as f64 - from.1);
+        (distance >= 24.0).then(|| Self {
+            from,
+            started: now,
+            duration: Duration::from_millis((distance * 0.42).clamp(120.0, 200.0) as u64),
+            next_frame: now + crate::pulse::FRAME,
+        })
+    }
+
+    pub fn end(&self) -> Instant {
+        self.started + self.duration
+    }
+
+    pub fn position(&self, to: (i32, i32), now: Instant) -> (f64, f64) {
+        let elapsed = now.saturating_duration_since(self.started);
+        let x = (elapsed.as_secs_f64() / self.duration.as_secs_f64()).min(1.0);
+        // Solve x(t) for the brand curve cubic-bezier(.16, 1, .3, 1).
+        let mut t = x;
+        for _ in 0..4 {
+            let error = ((0.58 * t - 0.06) * t + 0.48) * t - x;
+            t -= error / ((1.74 * t - 0.12) * t + 0.48);
+        }
+        let progress = 1.0 - (1.0 - t).powi(3);
+        (
+            self.from.0 + (to.0 as f64 - self.from.0) * progress,
+            self.from.1 + (to.1 as f64 - self.from.1) * progress,
+        )
+    }
+}
 
 // The distance to the inset kite, dilated with a round 3 px nib.
 // Match the root cursor in desktop-linux.
@@ -34,8 +75,8 @@ pub fn draw(
     text: &mut Text,
     m: Metrics,
     rect: Rect,
-    human: bool,
-    age: Duration,
+    image: Rect,
+    agent_age: Option<Duration>,
 ) {
     if rect.intersect(&canvas.clip).is_empty() {
         return;
@@ -44,7 +85,7 @@ pub fn draw(
     let x = (rect.x + m.round(8.0) as i32) as f32;
     let y = (rect.y + m.round(8.0) as i32) as f32;
     let area = Rect::new(rect.x, rect.y, m.round(40.0), m.round(44.0));
-    let (fill, outline) = if human {
+    let (fill, outline) = if agent_age.is_none() {
         (palette::MARBLE, palette::SURFACE)
     } else {
         (palette::SURFACE, palette::MARBLE)
@@ -57,22 +98,28 @@ pub fn draw(
     });
     canvas.shade(area, outline, 255, |u, v| 0.5 - dist(u, v) * scale);
     canvas.shade(area, fill, 255, |u, v| 0.5 - (dist(u, v) + 2.1) * scale);
-    if !human && age < HOLD + FADE {
+    if let Some(age) = agent_age.filter(|age| *age < HOLD + FADE) {
         let opacity = 1.0 - age.saturating_sub(HOLD).as_secs_f32() / FADE.as_secs_f32();
-        badge(
-            canvas,
-            text,
-            m,
-            (x + m.px(15.0)) as i32,
-            (y + m.px(18.0)) as i32,
-            opacity,
-        );
+        // Damage spans full rows. Flip the label near the right edge of
+        // the PiP and omit it where even a full row cannot fit the badge.
+        let mut bx = (x + m.px(15.0)) as i32;
+        let by = (y + m.px(18.0)) as i32;
+        let width = m.round(BADGE_WIDTH) as i32;
+        if bx + width > image.right() {
+            bx = (x - m.px(8.0)) as i32 - width;
+        }
+        if bx >= image.x && by + m.round(BADGE_HEIGHT) as i32 <= image.bottom() {
+            badge(canvas, text, m, bx, by, opacity);
+        }
     }
 }
 
+const BADGE_WIDTH: f64 = 77.0;
+const BADGE_HEIGHT: f64 = 24.0;
+
 fn badge(canvas: &mut Canvas, text: &mut Text, m: Metrics, x: i32, y: i32, opacity: f32) {
-    let w = m.round(77.0);
-    let h = m.round(24.0);
+    let w = m.round(BADGE_WIDTH);
+    let h = m.round(BADGE_HEIGHT);
     let area = Rect::new(x, y, w, h);
     let r = h as f32 / 2.0;
     let visible = area.intersect(&canvas.clip);

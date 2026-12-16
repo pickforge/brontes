@@ -162,7 +162,13 @@ fails.
 - **Attention banner:** sits below the bar at the top of the image. Wraps up to three lines
   with an ellipsis if longer. Thumbnail mode omits the button because clicking the
   thumbnail expands it. Hidden while controlling.
-- **Click pulse:** ember ring expanding from 4 to 20 logical pixels and fading over 500 ms,
+- **Agent cursor:** PiP, expanded and fullscreen views ease large pointer jumps over
+  120–200 ms. New positions replace the current destination. A matching click snaps
+  the overlay to its target. Human control follows the pointer directly. This effect
+  never adds input to the session or delays a command. To disable cursor motion
+  effects and click pulses, set `PICKFORGE_VIEWER_REDUCED_MOTION=1` before launching
+  the viewer.
+- **Click pulse:** ember ring expanding from 4 to 20 logical pixels and fading over 460 ms,
   mapped through scale and letterbox and clipped to the image. Shown in all modes; a new
   pulse replaces the active one.
 - **Fullscreen:** handled by the viewer and reported via `mode`. Esc or Fullscreen exits it.

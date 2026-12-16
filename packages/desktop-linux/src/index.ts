@@ -116,6 +116,7 @@ export {
   buildScrollArgs,
   buildTypeArgs,
   click,
+  guardedPointerInput,
   doubleClick,
   drag,
   MAX_DOUBLE_CLICK_INTERVAL_MS,
@@ -240,3 +241,5 @@ export * from "./viewer-host.js";
 export { stopNativeViewerProcesses, type NativeViewerLaunchRecord } from "./viewer-state.js";
 
 export { releaseStuckInput } from "./stuck-input.js";
+
+export { captureX11RgbDigest, type CaptureRegion } from "./x11-capture.js";
