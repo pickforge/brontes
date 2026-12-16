@@ -449,7 +449,7 @@ Before starting a sequence, a client can call `desktop_suggest_priority` with:
 }
 ```
 
-During a sequence, concurrent clients also supply `active` with `session`, `run`
+While any sequence is active on the connection, supply `active` with `session`, `run`
 and `revision` from the current session and `desktop_steer`. Use outstanding step IDs.
 The server discards live advice if the step or queue changes, the run stops,
 or a newer priority request for that run arrives.
@@ -459,6 +459,59 @@ request before calling `desktop_steer` separately. A `later` edit still needs a
 complete verified step. Leave work unchanged on `unchanged`, `clarify` or an error.
 Ask the user if needed. The server requires confidence of at least 0.90 for the
 intent and any required target. It times out after two seconds without retrying.
+
+### Optional visual actions
+
+Set `BRONTES_JEV_VISION=1` alongside the private key and restart the stdio server.
+Embedded hosts set `jevVision: true`. Remove the setting to disable image sharing.
+Use this only for reversible buttons in a controlled interface. The client must
+approve every possible click. Never include private data, untrusted content,
+challenges, account changes or publishing controls.
+
+Inspect a fresh `desktop_region` preview. Include all buttons in one row or
+column with a unique label for the intended target. Avoid other controls.
+Pass the session, the same region and its digest as `before` to
+`desktop_visual_action`. List up to 12 controls from left to right or top to
+bottom. Use absolute display pixels for each button's `bounds`. For example:
+
+```json
+{
+  "session": "<session>",
+  "region": {"x":0,"y":0,"width":480,"height":180},
+  "before": "<inspected crop digest>",
+  "target": "Report",
+  "controls": [
+    {"id":"summary","bounds":{"x":20,"y":40,"width":200,"height":100}},
+    {"id":"report","bounds":{"x":260,"y":40,"width":200,"height":100}}
+  ],
+  "share": true,
+  "execute": false
+}
+```
+
+Both flags default to false. With user approval, `share: true` allows a single
+[TypeSafe image request](https://docs.typesafe.ai/images) on a local miss. It
+includes the approved crop, target label and control order. TypeSafe credits may
+apply. Each side can be at most 1568 pixels. Small crops get white padding on
+the right or bottom up to 280 pixels. No neighboring pixels are included.
+
+Jev checks presence, chooses a position and locates the button in one request.
+The server requires a presence score and choice confidence of at least 0.90.
+The box must overlap the selected bounds by at least 0.70 intersection over union.
+These checks can still miss or misidentify a button. Inspect the preview result
+before enabling execution. Use local steps for targets you already know.
+
+For `execute: true`, provide each control's expected `after` digest for the entire
+region from a previous trial. Brontes verifies the pixels again just before
+clicking the approved center. It waits for that control's result without retrying.
+During a visual action, `desktop_steer` supports status and stop only.
+If interrupted or unconfirmed, inspect the screen before continuing.
+
+A verified click returns a reusable `step` for `desktop_sequence`. Repeating
+the same request with `share: false` also works on the same connection. It keeps
+up to 64 verified control indexes keyed by a hash of the display identity, session,
+target, region, input digest and controls. Every replay checks live pixels.
+The cache holds no images or labels. A changed screen needs a new inspection.
 
 ### Acceptance workflow
 

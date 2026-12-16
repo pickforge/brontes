@@ -1,3 +1,4 @@
+import { askJev } from "./jev.js";
 import { redactSecrets } from "@pickforge/lab-core";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -78,18 +79,7 @@ function interpret(raw: unknown, tasks: Request["tasks"]) {
 
 async function suggest(key: string, args: Request, signal: AbortSignal) {
   const body = requestBody(args, key);
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
-  const result = await fetch("https://api.typesafe.ai/v1/systemone", {
-    method: "POST", redirect: "error", signal: deadline, body,
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-  }).catch(() => undefined);
-  if (!result) throw new Error("Jev unavailable or cancelled. Keep local control.");
-  if (!result.ok) {
-    await result.body?.cancel().catch(() => {});
-    throw new Error(`Jev returned HTTP ${result.status}. No changes applied.`);
-  }
-  const raw: unknown = await result.json().catch(() => undefined);
-  if (deadline.aborted) throw new Error("Jev request expired or cancelled");
+  const raw = await askJev(key, body, signal);
   return interpret(raw, args.tasks);
 }
 

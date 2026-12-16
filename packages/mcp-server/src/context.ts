@@ -40,6 +40,7 @@ export interface ViewerLauncher {
 
 export interface CreateMcpServerOptions {
   jevApiKey?: string;
+  jevVision?: boolean;
   projectDir?: string;
   env?: EnvLike;
   viewerLauncher?: ViewerLauncher;

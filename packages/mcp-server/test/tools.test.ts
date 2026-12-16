@@ -113,6 +113,7 @@ it("limits Jev to explicit text and keeps uncertain or failed decisions local", 
     .mockResolvedValueOnce(new Response("fixture-key", { status: 401 }))
     .mockRejectedValue(new Error("fixture-key"));
   try {
+    expect((await enabled.client.listTools()).tools.map(t => t.name)).not.toContain("desktop_visual_action");
     expect((await ask("token=" + PLANTED_TOKEN)).ok).toBe(false);
     expect((await ask("prioritize fixture-key")).ok).toBe(false);
     expect(fetch).not.toHaveBeenCalled();

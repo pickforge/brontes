@@ -1059,14 +1059,14 @@ function registerWaitTool(server: McpServer, ctx: ServerContext): void {
 export function registerDesktopTools(
   server: McpServer,
   ctx: ServerContext,
-  jevApiKey?: string,
+  jev?: { key: string; vision: boolean },
 ): void {
   registerWindowsTools(server, ctx);
   registerLaunchTool(server, ctx);
   registerExecTool(server, ctx);
   registerScreenshotTool(server, ctx);
   registerWaitTool(server, ctx);
-  registerSequenceTools(server, ctx, withTrackedInput, jevApiKey);
+  registerSequenceTools(server, ctx, withTrackedInput, jev);
   registerClickTool(server, ctx);
   registerMoveTool(server, ctx);
   registerScrollTool(server, ctx);

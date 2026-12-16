@@ -36,7 +36,7 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
   beforeAll(async () => {
     dirs = makeLabDirs();
     registryEnv = { ...process.env, PICKFORGE_HOME: dirs.home };
-    lab = await connectLab({ projectDir: dirs.projectDir, env: registryEnv, jevApiKey: "fixture" });
+    lab = await connectLab({ projectDir: dirs.projectDir, env: registryEnv, jevApiKey: "fixture", jevVision: true });
   });
 
   afterAll(async () => {
@@ -237,6 +237,50 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
     },
     TEST_TIMEOUT_MS,
   );
+
+  it("binds visual matching to approved pixels and checks the choice against the padded image", async () => {
+    const created = parseToolJson(await lab.client.callTool({
+      name: "session_create", arguments: { type: "desktop", width: 800, height: 600 },
+    }));
+    const session = created.sessions[0].id;
+    const region = { x: 16, y: 20, width: 240, height: 140 };
+    const reply = (choice: string, noul: number) => Response.json({ answers: {
+      slot: { choice, confidence: 1 }, visible: { noul },
+      location: { confidence: 0.95, box: { left: 0, right: 0.5, top: 0, bottom: 0.5 } },
+    } });
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(reply("slot0", 0.1))
+      .mockResolvedValueOnce(reply("slot1", 1)).mockResolvedValueOnce(reply("slot0", 1));
+    try {
+      const { digest } = parseToolJson(await lab.client.callTool({
+        name: "desktop_region", arguments: { session, region, inline: false },
+      }));
+      const match = async (before: string, share: boolean) => parseToolJson(await lab.client.callTool({
+        name: "desktop_visual_action", arguments: {
+          session, region, before, share, target: "Report",
+          controls: [
+            { id: "local-action", bounds: { ...region, width: 140 } },
+            { id: "other", bounds: { ...region, x: 156, width: 100 } },
+          ],
+        },
+      }));
+      expect((await match(digest, false)).ok).toBe(false);
+      expect((await match("0".repeat(64), true)).ok).toBe(false);
+      expect(fetch).not.toHaveBeenCalled();
+      expect((await match(digest, true)).ok).toBe(false);
+      expect((await match(digest, true)).ok).toBe(false);
+      expect(await match(digest, true)).toMatchObject({
+        ok: true, selected: "local-action", completed: [], action: { kind: "click", x: 86, y: 90 },
+      });
+      const body = String(fetch.mock.calls[0]![1]?.body);
+      for (const local of [session, digest, "fixture", "local-action"]) expect(body).not.toContain(local);
+      const [asset] = Object.values(JSON.parse(body).assets) as { data_base64: string }[];
+      const png = Buffer.from(asset!.data_base64, "base64");
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([280, 280]);
+    } finally {
+      fetch.mockRestore();
+      await lab.client.callTool({ name: "session_destroy", arguments: { sessionId: session } });
+    }
+  }, TEST_TIMEOUT_MS);
 
   it("rejects stale pixels and steers only the active desktop run", async () => {
     const created = parseToolJson(await lab.client.callTool({

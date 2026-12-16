@@ -1,4 +1,4 @@
-import { deflateSync, inflateSync, crc32 } from "node:zlib";
+import { deflate, deflateSync, inflateSync, crc32 } from "node:zlib";
 import { completePngSize, MAX_SHARE_IMAGE_BYTES, PNG_SIGNATURE } from "./evidence-png.js";
 import {
   GLYPH_COLOR,
@@ -645,4 +645,29 @@ export function drawPointerGlyph(raster: PngRaster, glyph: PointerGlyph): void {
     drawLayer(raster, shape, GLYPH_HALO_COLOR, (GLYPH_HALO_WIDTH - GLYPH_STROKE_WIDTH) / 2);
     drawLayer(raster, shape, GLYPH_COLOR, 0);
   }
+}
+
+/** Encode a tightly packed RGB crop off the event loop, with white padding at right and bottom. */
+export async function encodeRgbPng(
+  rgb: Buffer, width: number, height: number, minSide: number,
+): Promise<Buffer> {
+  assertRasterSize(width, height);
+  if (rgb.length !== width * height * 3) throw new Error("Invalid RGB buffer length");
+  const w = Math.max(width, minSide);
+  const h = Math.max(height, minSide);
+  assertRasterSize(w, h);
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(w);
+  header.writeUInt32BE(h, 4);
+  header[8] = 8;
+  header[9] = 2;
+  const stride = w * 3 + 1;
+  const raw = Buffer.alloc(stride * h, 255);
+  for (let y = 0; y < h; y++) {
+    raw[y * stride] = 0;
+    if (y < height) rgb.copy(raw, y * stride + 1, y * width * 3, (y + 1) * width * 3);
+  }
+  const data = await new Promise<Buffer>((resolve, reject) =>
+    deflate(raw, { level: 1 }, (error, bytes) => error ? reject(error) : resolve(bytes)));
+  return Buffer.concat([PNG_SIGNATURE, chunk("IHDR", header), chunk("IDAT", data), chunk("IEND", Buffer.alloc(0))]);
 }

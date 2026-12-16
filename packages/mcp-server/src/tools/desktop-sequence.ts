@@ -3,7 +3,7 @@ import { watch } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { encodePng, HUMAN_LEASE_FILE, sessionDataDir, withAgentPermit } from "@pickforge/lab-core";
+import { encodePng, encodeRgbPng, HUMAN_LEASE_FILE, sessionDataDir, withAgentPermit } from "@pickforge/lab-core";
 import {
   captureX11RgbDigest, guardedPointerInput, verifyOwnedDisplayTarget, type CaptureRegion, type OwnedDisplayIdentity,
 } from "@pickforge/lab-desktop-linux";
@@ -11,17 +11,11 @@ import {
   requireDisplay, resolveSessionRecord, runTool, type ServerContext, type ToolReport,
 } from "../context.js";
 import { withMcpEvidence } from "../evidence.js";
+import { digest, id, minimumSide, region, visualInput, visualResolver } from "./desktop-visual.js";
 import { registerDesktopPriority } from "./desktop-priority.js";
 import type { withTrackedInput } from "./desktop.js";
 
 const coord = z.number().int().min(0).max(32767);
-const region = z.strictObject({
-  x: coord, y: coord,
-  width: z.number().int().min(1).max(2048),
-  height: z.number().int().min(1).max(2048),
-}).refine(r => r.width * r.height <= 512 * 1024, "Region exceeds 524288 pixels");
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const id = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 const step = z.strictObject({
   id, region, before: digest, after: digest,
   action: z.discriminatedUnion("kind", [
@@ -106,8 +100,10 @@ function validateStep(item: Step): void {
   }
 }
 
-// A plan belongs to one MCP connection and session. No screen, instruction,
-// or successful input is cached. Only re-read pixels while awaiting a result.
+// Each plan belongs to one MCP connection and session. Always verify live pixels.
+type ResolveVisual = (identity: OwnedDisplayIdentity, signal: AbortSignal) =>
+  ReturnType<ReturnType<typeof visualResolver>>;
+
 class Sequence {
   readonly run = randomUUID();
   readonly pending: Step[] = [];
@@ -119,7 +115,7 @@ class Sequence {
   private readonly ids = new Set<string>();
   private current?: Step;
 
-  constructor(steps: Step[], request: AbortSignal) {
+  constructor(steps: Step[], request: AbortSignal, private readonly resolveVisual?: ResolveVisual) {
     this.signal = AbortSignal.any([request, this.stop.signal, AbortSignal.timeout(45_000)]);
     for (const entry of steps) this.append(entry);
   }
@@ -141,6 +137,7 @@ class Sequence {
   steer(edit: Change, revision?: number) {
     if (edit.kind === "stop") return this.stop.abort();
     this.signal.throwIfAborted();
+    if (this.resolveVisual) throw new Error("Only stop is allowed during a visual action");
     if (revision !== this.revision) throw new Error("Queue changed. Read desktop_steer before editing.");
     this.apply(edit);
     this.revision++;
@@ -172,6 +169,9 @@ class Sequence {
     try {
       const identity = await verifyOwnedDisplayTarget(target.sessionId, target.display, target.ctx.env);
       if (!identity) throw new Error("Unverified display");
+      const selection = await this.resolveVisual?.(identity, signal);
+      signal.throwIfAborted();
+      if (selection?.step) this.append(selection.step);
       while (this.pending.length) {
         signal.throwIfAborted();
         const action = this.pending[0]!.action;
@@ -184,7 +184,8 @@ class Sequence {
         this.completed.push(this.current.id);
         this.current = undefined;
       }
-      return { data: this.status() };
+      selection?.confirm?.();
+      return { data: { ...this.status(), ...selection?.data } };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const errors = signal.aborted
@@ -214,6 +215,7 @@ async function perform(
     // pre-dispatch refusal, even if takeover now prevents the next read.
     record.inputState = "completed";
     const limit = performance.now() + 2000;
+    let pause = 8;
     do {
       const observed = await sample(target, item.region, signal).catch(() => undefined);
       if (!observed || observed.identity.pid !== identity.pid || observed.identity.startTicks !== identity.startTicks) {
@@ -221,7 +223,8 @@ async function perform(
       }
       record.verifiedMapping = { coordinateSpace: "xvfb-root" };
       if (observed.hash === item.after) return {};
-      await sleep(32, undefined, { signal });
+      await sleep(pause, undefined, { signal });
+      pause = Math.min(pause * 2, 32);
     } while (performance.now() < limit);
     throw new Error("Unconfirmed input. Inspect the result before continuing. No retry was sent.");
   });
@@ -246,10 +249,48 @@ export async function withDesktopWriter(
   }
 }
 
-export function registerSequenceTools(server: McpServer, ctx: ServerContext, track: typeof withTrackedInput, jevApiKey?: string) {
+async function approvedCrop(
+  target: Target, area: CaptureRegion, before: string, identity: OwnedDisplayIdentity, signal: AbortSignal, upload: boolean,
+) {
+  const rgb = upload ? Buffer.alloc(area.width * area.height * 3) : undefined;
+  const frame = await sample(target, area, signal, rgb);
+  if (frame.hash !== before || frame.identity.pid !== identity.pid || frame.identity.startTicks !== identity.startTicks) {
+    throw new Error("The approved crop changed. Inspect it again.");
+  }
+  return rgb ? (await encodeRgbPng(rgb, area.width, area.height, minimumSide)).toString("base64") : "";
+}
+
+export function registerSequenceTools(
+  server: McpServer, ctx: ServerContext, track: typeof withTrackedInput, jev?: { key: string; vision: boolean },
+) {
   registerRegion(server, ctx);
   const active = new Map<string, Sequence>();
-  if (jevApiKey) registerDesktopPriority(server, jevApiKey, active);
+  const run = (target: Target, plan: Sequence) => withDesktopWriter(ctx, target.sessionId, async () => {
+    active.set(target.sessionId, plan);
+    try {
+      return await plan.execute(target, track);
+    } finally {
+      active.delete(target.sessionId);
+    }
+  });
+  if (jev) registerDesktopPriority(server, jev.key, active);
+  if (jev?.vision) {
+    const resolve = visualResolver(jev.key);
+    server.registerTool("desktop_visual_action", {
+      title: "Match an approved desktop control",
+      description: "Use a fresh inspected desktop_region and its before digest. List reversible controls in one row " +
+        "or column, in order, with absolute bounds. Target is the exact label. Share only user-approved, non-sensitive " +
+        "crops with TypeSafe via share:true on a local miss. Never use for secrets, challenges or publishing. " +
+        "Preview by default. execute:true clicks a selected center and requires an expected after digest per control. " +
+        "Stop via desktop_steer. Inspect errors, never retry uncertain input.",
+      inputSchema: visualInput,
+    }, (args, extra) => runTool(async () => {
+      const target = await targetFor(ctx, args.session);
+      return run(target, new Sequence([], extra.mcpReq.signal, (identity, signal) =>
+        resolve(args, identity, signal, upload =>
+          approvedCrop(target, args.region, args.before, identity, signal, upload))));
+    }));
+  }
   server.registerTool("desktop_sequence", {
     title: "Run a verified desktop sequence",
     description: "Run up to 24 known reversible UI steps serially. Use desktop_region digests from inspected " +
@@ -258,15 +299,7 @@ export function registerSequenceTools(server: McpServer, ctx: ServerContext, tra
     inputSchema: { session, steps: z.array(step).min(1).max(24) },
   }, (args, extra) => runTool(async () => {
     const target = await targetFor(ctx, args.session);
-    return withDesktopWriter(ctx, target.sessionId, async () => {
-      const plan = new Sequence(args.steps, extra.mcpReq.signal);
-      active.set(target.sessionId, plan);
-      try {
-        return await plan.execute(target, track);
-      } finally {
-        active.delete(target.sessionId);
-      }
-    });
+    return run(target, new Sequence(args.steps, extra.mcpReq.signal));
   }));
   server.registerTool("desktop_steer", {
     title: "Check or steer an active desktop sequence",
