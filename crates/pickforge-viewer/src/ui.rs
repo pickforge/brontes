@@ -884,11 +884,13 @@ impl Bar {
             BarKind::Thumbnail { take: false } | BarKind::Attention { thumbnail: true } => {
                 (&[Expand], &[])
             }
-            BarKind::Watch { take: true } => (&[TakeControl, Learn], &[Close, Collapse, Fullscreen]),
+            BarKind::Watch { take: true } => {
+                (&[TakeControl, Learn], &[Close, Collapse, Fullscreen])
+            }
             BarKind::Watch { take: false } | BarKind::Attention { thumbnail: false } => {
                 (&[Learn], &[Close, Collapse, Fullscreen])
             }
-            BarKind::Control => (&[ReturnControl, Learn, Paste, Fullscreen], &[]),
+            BarKind::Control => (&[ReturnControl, Paste, Learn, Fullscreen], &[]),
         };
         let mut row = |items: &[Button], y: i32| {
             let mut right = area.right() - margin;
@@ -1861,7 +1863,10 @@ mod tests {
         for scale in [1.0, 1.25, 2.0] {
             let m = Metrics { scale };
             for (kind, expected) in [
-                (BarKind::Control, vec![ReturnControl, Learn, Paste, Fullscreen]),
+                (
+                    BarKind::Control,
+                    vec![ReturnControl, Paste, Learn, Fullscreen],
+                ),
                 (
                     BarKind::Watch { take: true },
                     vec![TakeControl, Learn, Close, Collapse, Fullscreen],
