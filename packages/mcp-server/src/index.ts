@@ -7,6 +7,7 @@ import { registerResources } from "./resources.js";
 import { registerAndroidTools } from "./tools/android.js";
 import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerDesktopTools } from "./tools/desktop.js";
+import { registerLearnTools } from "./tools/learn.js";
 import { registerSessionTools } from "./tools/session.js";
 import { registerTakeoverTools } from "./tools/takeover.js";
 import { registerUserTools } from "./tools/user.js";
@@ -29,6 +30,7 @@ export function createMcpServer(
   registerAndroidTools(server, ctx);
   registerArtifactTools(server, ctx);
   registerTakeoverTools(server, ctx);
+  registerLearnTools(server, ctx);
   registerUserTools(server);
   registerResources(server, ctx);
   registerPrompts(server);

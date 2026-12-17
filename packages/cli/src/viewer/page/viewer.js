@@ -16,6 +16,7 @@ const WRITABLE_RETRY_MS = 5000;
 const STATUS_API_PATH = "/api/status";
 const STATUS_TIMEOUT_MS = 5000;
 const SESSION_API_PATH = "/api/session";
+const LEARN_API_PATH = "/api/learn";
 const SESSION_POLL_MS = 5000;
 /** Mirrors VIEWER_LABEL_MAX_CHARS. */
 const LABEL_MAX_CHARS = 256;
@@ -75,6 +76,11 @@ const state = {
   label: "",
   title: "",
   titleTimer: undefined,
+  learnDemo: null,
+  learnDirty: false,
+  learnDrawerDismissed: false,
+  renderedLearnVersion: null,
+  renderedLearnHash: null,
 };
 
 function element(id) {
@@ -111,15 +117,16 @@ function takeFragment() {
     history.replaceState(null, "", location.pathname + location.search);
   }
   const token = params.get("token");
+  const learn = params.get("learn") === "1";
   if (token) {
     const label = params.get("label") ?? "";
     const title = params.get("title") ?? "";
     writeStored("token", token);
     writeStored("label", label);
     writeStored("title", title);
-    return { token, label, title };
+    return { token, label, title, learn };
   }
-  return { token: readStored("token"), label: readStored("label"), title: readStored("title") };
+  return { token: readStored("token"), label: readStored("label"), title: readStored("title"), learn };
 }
 
 function plainText(raw, maxChars) {
@@ -177,6 +184,7 @@ async function pollTitle() {
     showLabel();
   }
   scheduleTitlePoll();
+  void loadLearnState(false);
 }
 
 /** The title from a session response, "" when unset, undefined when unusable. */
@@ -483,10 +491,296 @@ function onKeyDown(event) {
   }
 }
 
+function renderLearnSteps(demo) {
+  const list = element("learn-steps");
+  list.replaceChildren();
+  for (const step of demo.draft.steps ?? []) {
+    const li = document.createElement("li");
+    li.className = "learn-step-row";
+    const meta = document.createElement("div");
+    meta.className = "learn-step-meta";
+    const origin = document.createElement("span");
+    origin.className = "muted";
+    origin.textContent = `[${step.action}] ${step.provenance.momentId} · ${step.provenance.sourceKind}`;
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "tool-btn";
+    removeBtn.textContent = "Remover";
+    removeBtn.addEventListener("click", () => {
+      const payload = buildCurrentEditPayload(demo.demoId, { removeStepIds: [step.id] });
+      payload.stepUpdates = payload.stepUpdates.filter((s) => s.id !== step.id);
+      void callLearnApi(payload);
+    });
+    meta.append(origin, removeBtn);
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = step.description;
+    input.dataset.stepId = step.id;
+    input.addEventListener("input", () => { state.learnDirty = true; });
+    li.append(meta, input);
+    list.appendChild(li);
+  }
+}
+
+function renderLearnParamsAndDoubts(demo) {
+  const paramsBox = element("learn-params");
+  paramsBox.replaceChildren();
+  for (const param of demo.draft.parameters ?? []) {
+    const row = document.createElement("div");
+    row.className = "learn-param-row";
+    const label = document.createElement("span");
+    label.textContent = `${param.name} (${param.label}) · ${param.constant ? "Fixo" : "Variável"}`;
+    const fixedInput = document.createElement("input");
+    fixedInput.type = "text";
+    fixedInput.placeholder = "Valor fixo revisado";
+    fixedInput.value = param.fixedValue ?? "";
+    fixedInput.hidden = !param.constant;
+    fixedInput.dataset.fixedParam = param.name;
+    fixedInput.addEventListener("input", () => { state.learnDirty = true; });
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "tool-btn";
+    toggle.textContent = param.constant ? "Tornar variável" : "Fixar valor";
+    toggle.addEventListener("click", () => {
+      const updates = collectParamUpdates().filter((p) => p.name !== param.name);
+      updates.push({
+        name: param.name,
+        constant: !param.constant,
+        ...(fixedInput.value ? { fixedValue: fixedInput.value } : {}),
+      });
+      void callLearnApi(buildCurrentEditPayload(demo.demoId, { parameterUpdates: updates }));
+    });
+    row.append(label, fixedInput, toggle);
+    paramsBox.appendChild(row);
+  }
+  const doubtsBox = element("learn-doubts");
+  doubtsBox.replaceChildren();
+  for (const doubt of demo.draft.doubts ?? []) {
+    const row = document.createElement("div");
+    row.className = "learn-doubt-row";
+    const txt = document.createElement("span");
+    txt.textContent = `${doubt.resolved ? "Resolvida" : "Aberta"}: ${doubt.question}`;
+    row.appendChild(txt);
+    if (!doubt.resolved) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tool-btn";
+      btn.textContent = "Confirmar padrão";
+      btn.addEventListener("click", () => void callLearnApi(buildCurrentEditPayload(demo.demoId, {
+        doubtResolutions: [{ id: doubt.id, resolution: doubt.suggestedDefault ?? "Confirmado pelo dono" }],
+      })));
+      row.appendChild(btn);
+    }
+    doubtsBox.appendChild(row);
+  }
+}
+
+function renderLearnDrawer(demo) {
+  const draft = demo.draft;
+  state.renderedLearnVersion = demo.currentVersion;
+  state.renderedLearnHash = demo.draftHash ?? null;
+  element("learn-meta").textContent = `v${demo.currentVersion} · ${demo.approved ? "aprovado" : "rascunho"}`;
+  element("learn-title-input").value = draft.title ?? "";
+  element("learn-intent-input").value = draft.intent ?? "";
+  element("learn-export").disabled = !demo.approved;
+  renderLearnSteps(demo);
+  renderLearnParamsAndDoubts(demo);
+  element("learn-skill-preview").textContent = demo.skillMarkdown ?? "";
+}
+
+function renderSelectableTargets(payload) {
+  const select = element("learn-target");
+  const prevValue = select.value;
+  const items = payload.tabs?.length ? payload.tabs : (payload.windows ?? []);
+  select.replaceChildren();
+  for (const item of items) {
+    const opt = document.createElement("option");
+    opt.value = item.targetId ?? item.id ?? "";
+    opt.textContent = item.title || item.url || opt.value;
+    select.appendChild(opt);
+  }
+  if (prevValue && items.some((i) => (i.targetId ?? i.id ?? "") === prevValue)) {
+    select.value = prevValue;
+  }
+  select.hidden = items.length === 0;
+}
+
+function renderLearnUi() {
+  const demo = state.learnDemo;
+  const status = demo ? demo.status : "";
+  const active = status === "recording" || status === "paused";
+  const paused = status === "paused";
+  const reviewable = status === "review" || status === "approved";
+  element("learn-btn").hidden = active;
+  element("learn-import-toggle").hidden = active;
+  element("learn-indicator").hidden = !active;
+  element("learn-indicator").dataset.paused = String(paused);
+  element("learn-indicator-text").textContent = demo?.indicator?.label ?? "Aprendendo";
+  element("learn-capture").hidden = !active || demo?.sourceKind !== "desktop-window";
+  element("learn-pause").hidden = !active;
+  element("learn-pause").textContent = paused ? "Retomar" : "Pausar";
+  element("learn-finish").hidden = !active;
+  element("learn-cancel").hidden = !active;
+  element("learn-drawer").hidden = !reviewable || state.learnDrawerDismissed;
+  if (reviewable && demo?.draft && !state.learnDirty) renderLearnDrawer(demo);
+}
+
+function setLearnNotice(text) {
+  const node = element("learn-notice");
+  node.textContent = text;
+  node.hidden = text === "";
+}
+
+// Each action makes any state read that started before it stale.
+let learnStateSeq = 0;
+
+async function callLearnApi(payload) {
+  if (state.token === "") return null;
+  learnStateSeq += 1;
+  const response = await fetch(LEARN_API_PATH, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${state.token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+  }).catch(() => null);
+  learnStateSeq += 1;
+  if (response === null) return null;
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    setLearnNotice(body?.error ?? "Falha na operação Brontes Aprender.");
+    return null;
+  }
+  setLearnNotice(body?.exported ? `Exportado: ${body.exported.skillMdPath}` : "");
+  if (body?.demo) {
+    state.learnDirty = false;
+    state.learnDrawerDismissed = false;
+    state.learnDemo = body.demo;
+    renderLearnUi();
+  }
+  return body;
+}
+
+async function loadLearnState(withTargets) {
+  if (state.token === "") return;
+  const headers = { Authorization: `Bearer ${state.token}` };
+  if (withTargets) headers["X-Brontes-Learn-Targets"] = "1";
+  const seq = learnStateSeq;
+  const response = await fetch(LEARN_API_PATH, {
+    headers,
+    cache: "no-store",
+  }).catch(() => null);
+  if (response === null || !response.ok) return;
+  const body = await response.json().catch(() => null);
+  if (!body) return;
+  if (withTargets) renderSelectableTargets(body);
+  if (seq !== learnStateSeq) return;
+  state.learnDemo = body.demo ?? null;
+  renderLearnUi();
+}
+
+function collectStepUpdates() {
+  return Array.from(element("learn-steps").querySelectorAll("input[data-step-id]")).map((el) => ({
+    id: el.dataset.stepId,
+    description: el.value,
+  }));
+}
+
+function collectParamUpdates() {
+  return Array.from(element("learn-params").querySelectorAll("input[data-fixed-param]")).map((el) => ({
+    name: el.dataset.fixedParam,
+    fixedValue: el.value,
+  }));
+}
+
+function buildCurrentEditPayload(demoId, extra) {
+  return {
+    action: "edit",
+    demoId,
+    title: element("learn-title-input").value,
+    intent: element("learn-intent-input").value,
+    stepUpdates: collectStepUpdates(),
+    parameterUpdates: collectParamUpdates(),
+    ...extra,
+  };
+}
+
+// One target listing at a time: it holds the session's single CDP slot.
+let targetsLoading = null;
+function loadTargets() {
+  targetsLoading ??= loadLearnState(true).finally(() => { targetsLoading = null; });
+}
+
+function bindLearnControls() {
+  element("learn-btn").addEventListener("pointerenter", loadTargets);
+  element("learn-btn").addEventListener("focus", loadTargets);
+  element("learn-title-input").addEventListener("input", () => { state.learnDirty = true; });
+  element("learn-intent-input").addEventListener("input", () => { state.learnDirty = true; });
+  element("learn-btn").addEventListener("click", async () => {
+    await targetsLoading;
+    const targetId = element("learn-target").value || undefined;
+    void callLearnApi({ action: "start", ...(targetId ? { targetId } : {}) });
+  });
+  element("learn-capture").addEventListener("click", () => void callLearnApi({ action: "capture-moment", demoId: state.learnDemo?.demoId }));
+  element("learn-pause").addEventListener("click", () => {
+    const paused = state.learnDemo?.status === "paused";
+    void callLearnApi({ action: paused ? "resume" : "pause", demoId: state.learnDemo?.demoId });
+  });
+  element("learn-finish").addEventListener("click", () => void callLearnApi({ action: "finish", demoId: state.learnDemo?.demoId }));
+  element("learn-cancel").addEventListener("click", () => void callLearnApi({ action: "cancel", demoId: state.learnDemo?.demoId }));
+  element("learn-save").addEventListener("click", () => void callLearnApi({
+    action: "edit",
+    demoId: state.learnDemo?.demoId,
+    title: element("learn-title-input").value,
+    intent: element("learn-intent-input").value,
+    stepUpdates: collectStepUpdates(),
+    parameterUpdates: collectParamUpdates(),
+  }));
+  element("learn-undo").addEventListener("click", () => void callLearnApi({ action: "undo", demoId: state.learnDemo?.demoId }));
+  element("learn-redemo").addEventListener("click", () => {
+    const targetId = element("learn-target").value || state.learnDemo?.selectedTarget?.targetId || undefined;
+    void callLearnApi({ action: "start", demoId: state.learnDemo?.demoId, ...(targetId ? { targetId } : {}) });
+  });
+  element("learn-approve").addEventListener("click", () => {
+    if (state.learnDirty) {
+      setLearnNotice("Salve ou desfaça suas edições antes de aprovar.");
+      return;
+    }
+    void callLearnApi({
+      action: "approve",
+      demoId: state.learnDemo?.demoId,
+      expectedVersion: state.renderedLearnVersion,
+      expectedDraftHash: state.renderedLearnHash,
+    });
+  });
+  element("learn-export").addEventListener("click", () => void callLearnApi({
+    action: "export",
+    demoId: state.learnDemo?.demoId,
+    outDir: element("learn-export-dir").value,
+  }));
+  element("learn-close").addEventListener("click", () => {
+    state.learnDrawerDismissed = true;
+    element("learn-drawer").hidden = true;
+  });
+  element("learn-import-toggle").addEventListener("click", () => { element("learn-import-panel").hidden = false; });
+  element("learn-import-close").addEventListener("click", () => { element("learn-import-panel").hidden = true; });
+  element("learn-import-submit").addEventListener("click", async () => {
+    const res = await callLearnApi({
+      action: "import-video",
+      videoPath: element("learn-video-path").value,
+      title: element("learn-video-title").value || undefined,
+    });
+    if (res?.ok) element("learn-import-panel").hidden = true;
+    else element("learn-import-msg").textContent = "Falha ao importar vídeo local.";
+  });
+}
+
 function start() {
   const match = /^\/viewer\/([^/]+)$/.exec(location.pathname);
   state.launchId = match !== null && LAUNCH_ID_PATTERN.test(match[1]) ? match[1] : "";
-  const fragment = state.launchId === "" ? { token: "", label: "", title: "" } : takeFragment();
+  const fragment = state.launchId === "" ? { token: "", label: "", title: "", learn: false } : takeFragment();
   state.token = fragment.token;
   state.label = fragment.label;
   state.title = fragment.title;
@@ -504,11 +798,12 @@ function start() {
     setHidden(true);
   });
   element("restore").addEventListener("click", () => setHidden(false));
+  bindLearnControls();
   if (state.token === "") {
     setStatus("expired");
     return;
   }
-  const restored = readStored("mode") === "expanded" ? "expanded" : "thumbnail";
+  const restored = fragment.learn || readStored("mode") === "expanded" ? "expanded" : "thumbnail";
   setMode(restored, restored === "expanded");
   if (restored === "thumbnail" && readStored("hidden") === "1") {
     setHidden(true);
@@ -517,6 +812,8 @@ function start() {
     connect();
   }
   scheduleTitlePoll();
+  if (fragment.learn) loadTargets();
+  else void loadLearnState(false);
 }
 
 start();

@@ -48,6 +48,7 @@ export interface WatchOptions extends BaseCliOptions {
   session?: string;
   waitForViewerExit?: boolean;
   control?: boolean;
+  web?: boolean;
   /** @internal test hook: override how the crash-recovery watchdog is spawned. */
   _spawnWatchdog?: SpawnWatchdogFn;
 }
@@ -535,6 +536,12 @@ export async function watchDesktopSession(
   });
   if (opts.control === true && opts.waitForViewerExit === false) {
     throw new Error("--control requires waiting for the viewer to exit, to know when to end human control");
+  }
+  if (opts.web === true) {
+    if (opts.control === true) {
+      throw new Error("--web cannot be combined with --control; the web viewer is read-only for VNC");
+    }
+    return watchWithBrowser(record, opts.waitForViewerExit !== false);
   }
   const binary = await detectNativeViewer();
   const host = binary === null ? undefined : await tryNativeViewer(record.id, binary, opts.control === true);

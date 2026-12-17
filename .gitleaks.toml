@@ -28,6 +28,8 @@ regexes = [
   '''^ghp_0123456789012345678901234567890abcde$''',
   # counting-pattern GitHub PAT (crates/pickforge-cli evidence rule redaction test)
   '''^ghp_123456789012345678901234567890123456$''',
+  # counting-pattern token in a learn demonstration URL (packages/core learn tests)
+  '''^ghp_1234567890abcdef1234567890$''',
   # placeholder key in the CLI secret-shape sweep (crates/pickforge-cli tests)
   '''^api_key=abc123$''',
   # RFC 6455 sample Sec-WebSocket-Key, "the sample nonce" (viewer bridge security tests)

@@ -8,15 +8,18 @@ import { getSession, sessionDataDir, readProcessIdentity, processIdentityMatches
 import {
   prepareViewerLaunch, writeViewerLaunchRecord, verifyOwnedDisplayTarget,
   withViewerDir, writeViewerPrivateFile, sessionViewerDir, withSessionVncLock, lstatViewerSocket, viewerSocketIdentity,
+  ensureSessionVnc,
   VIEWER_MESSAGE_MAX_BYTES, validTakeoverMessage, validTakeoverTimeout,
   type StartHumanTakeoverOptions,
   type NativeViewerCommand, type NativeViewerHostIdentity, type NativeViewerLaunchRecord,
   type NativeViewerMode, type ViewerHostResponse,
 } from "@pickforge/lab-desktop-linux";
+import { restoreCdpBrowser } from "@pickforge/lab-browser";
+import { ensureViewerBridge } from "./bridge-daemon.js";
 import { NativeControl } from "./native-control.js";
 import { NativeRequests } from "./native-requests.js";
 import type { SpawnWatchdogFn } from "../commands/takeover-hold.js";
-import { viewerWindowSizes, viewerWindowClass } from "./launch.js";
+import { detectViewerBrowser, launchViewerWindow, viewerWindowSizes, viewerWindowClass } from "./launch.js";
 import { viewerLabel } from "./contract.js";
 import {
   detectHyprland, hyprlandRuleName, viewerClassPattern, installViewerRule,
@@ -117,6 +120,7 @@ class NativeHost {
   private stackGroupMonitor?: number;
   private pendingGroupShow?: { monitor: number; epoch: number; key: string };
   private pendingGroupShowTimer?: NodeJS.Timeout;
+  private learnLaunchInFlight = false;
   private appliedGroupMonitor?: number;
   private appliedGroupEpoch = 0;
   private appliedGroupKey = "";
@@ -706,10 +710,39 @@ class NativeHost {
         }
         break;
       case "hover": this.hoverEvent(message.inside); break;
+      case "learnRequested": void this.openLearnStudio(); break;
       case "sessionEnded": this.endSession(); break;
       case "closed": this.requests.beginClose(); void this.stop(); break;
       case "error": this.readyReject(new Error("Native viewer reported an error")); void this.stop(); break;
       default: console.error("Unknown native viewer event ignored");
+    }
+  }
+
+  private async openLearnStudio(): Promise<void> {
+    if (!this.receivedReady || this.ended || this.stopped || this.learnLaunchInFlight) return;
+    this.learnLaunchInFlight = true;
+    try {
+      const session = await getSession(this.record.sessionId);
+      if (session?.status !== "running") return;
+      const browser = detectViewerBrowser();
+      if (browser === null) return;
+      await ensureSessionVnc(this.record.sessionId, {
+        beforeRelease: async (id) => { await restoreCdpBrowser(id, process.env); },
+      });
+      const bridge = await ensureViewerBridge(this.record.sessionId);
+      await launchViewerWindow({
+        sessionId: this.record.sessionId,
+        desktop: session.desktop,
+        bridgePort: bridge.port,
+        token: bridge.token,
+        browser,
+        waitForExit: false,
+        learn: true,
+      });
+    } catch {
+      // Opening Aprender studio must never crash the active native viewer host.
+    } finally {
+      setTimeout(() => { this.learnLaunchInFlight = false; }, 1_000).unref();
     }
   }
 

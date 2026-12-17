@@ -203,6 +203,8 @@ export interface LaunchViewerWindowOptions {
   registryEnv?: NodeJS.ProcessEnv;
   /** Upper bound for the Hyprland window wait. */
   windowWaitMs?: number;
+  /** Open already expanded with Brontes Aprender studio controls ready. */
+  learn?: boolean;
   /** @internal test hook: replace the conventional signal exit after an interrupt. */
   _exitOnSignal?: (signal: NodeJS.Signals) => void;
 }
@@ -411,13 +413,14 @@ async function startLocked(
   }
   const { launchId, profileDir } = await prepareViewerLaunch(opts.sessionId, opts.registryEnv);
   const sizes = viewerWindowSizes(opts.desktop);
+  const initialSize = opts.learn ? sizes.expanded : sizes.thumbnail;
   const argsOptions = {
     url: buildViewerUrl(
-      opts.bridgePort, launchId, opts.token, viewerLabel(opts.sessionId, session.projectDir), session.title,
+      opts.bridgePort, launchId, opts.token, viewerLabel(opts.sessionId, session.projectDir), session.title, opts.learn,
     ),
     profileDir,
     launchId,
-    size: sizes.thumbnail,
+    size: initialSize,
   };
   let hyprland: ViewerHyprlandLaunch | undefined;
   try {
@@ -430,7 +433,7 @@ async function startLocked(
       profileDir,
       ...sizes,
     };
-    hyprland = await installRule(opts.browser, env, launchId, sizes.thumbnail);
+    hyprland = await installRule(opts.browser, env, launchId, initialSize);
     if (hyprland !== undefined) record.hyprland = hyprland;
     const args =
       opts.browser.kind === "firefox"

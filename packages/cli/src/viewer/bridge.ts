@@ -21,10 +21,12 @@ import { applyHyprlandWindowMode, HIDDEN_STRIP_HEIGHT } from "./hyprland.js";
 import {
   VIEWER_HOST,
   VIEWER_CLOSE_CODES,
+  VIEWER_LEARN_API_PATH,
   VIEWER_SESSION_API_PATH,
   VIEWER_STATUS_API_PATH,
   type ViewerWindowMode,
 } from "./contract.js";
+import { ViewerLearnController } from "./learn-api.js";
 
 const BUFFER_LIMIT = 256 * 1024;
 const HARD_BUFFER_LIMIT = BUFFER_LIMIT + 64 * 1024;
@@ -355,12 +357,45 @@ function originRequired(method: string | undefined, url: string): boolean {
   );
 }
 
+async function dispatchApiRoute(
+  url: string,
+  request: http.IncomingMessage,
+  response: http.ServerResponse,
+  options: ViewerBridgeOptions,
+  learn: ViewerLearnController,
+): Promise<boolean> {
+  if (url === VIEWER_STATUS_API_PATH) {
+    statusRequest(request, response, options.token);
+    return true;
+  }
+  if (url === VIEWER_SESSION_API_PATH) {
+    await sessionRequest(request, response, options);
+    return true;
+  }
+  if (url === VIEWER_LEARN_API_PATH) {
+    if (!authorizedRequest(request, options.token)) {
+      respond(response, 401);
+      return true;
+    }
+    await learn.handleRequest(request, response, exactHeader);
+    return true;
+  }
+  const launchId = windowLaunchId(url);
+  if (launchId !== undefined) {
+    if (request.method !== "POST") respond(response, 405);
+    else await windowRequest(request, response, launchId, options);
+    return true;
+  }
+  return false;
+}
+
 async function httpRequest(
   request: http.IncomingMessage,
   response: http.ServerResponse,
   port: number,
   options: ViewerBridgeOptions,
   assets: Map<string, Asset>,
+  learn: ViewerLearnController,
 ): Promise<void> {
   for (const [name, value] of Object.entries(viewerResponseHeaders(port))) {
     response.setHeader(name, value);
@@ -370,23 +405,7 @@ async function httpRequest(
     respond(response, 403);
     return;
   }
-  if (url === VIEWER_STATUS_API_PATH) {
-    statusRequest(request, response, options.token);
-    return;
-  }
-  if (url === VIEWER_SESSION_API_PATH) {
-    await sessionRequest(request, response, options);
-    return;
-  }
-  const launchId = windowLaunchId(url);
-  if (launchId !== undefined) {
-    if (request.method !== "POST") {
-      respond(response, 405);
-      return;
-    }
-    await windowRequest(request, response, launchId, options);
-    return;
-  }
+  if (await dispatchApiRoute(url, request, response, options, learn)) return;
   const page = /^\/viewer\/([^/]+)$/.exec(url);
   const asset =
     page && VIEWER_LAUNCH_ID_PATTERN.test(page[1]!)
@@ -727,6 +746,7 @@ function superviseViewerBridge(
   webSocketServer: WebSocketServer,
   options: ViewerBridgeOptions,
   activity: BridgeActivity,
+  onShutdown: () => Promise<void>,
 ): { close: (code?: number) => Promise<void>; isClosing: () => boolean } {
   let registered = false;
   let closing: Promise<void> | undefined;
@@ -741,8 +761,9 @@ function superviseViewerBridge(
       closing = closeBridgeServers(server, webSocketServer, code).then(
         async () => {
           // No new requests or upgrades can start after both servers have closed.
-          // Pending connects include the VNC lock's release and sentinel cleanup.
+          // Pending connects include the VNC lock's release, sentinel cleanup, and learn observer teardown.
           await Promise.allSettled(activity.pending);
+          await onShutdown().catch(() => {});
         },
       );
     }
@@ -811,6 +832,7 @@ export async function startViewerBridge(
     throw new Error("Invalid viewer capability");
   }
   const assets = await buildAssets(options.assets ?? resolveViewerAssets());
+  const learn = new ViewerLearnController(options.sessionId, options.registryEnv);
   let port = 0;
   const activity: BridgeActivity = {
     startedAt: Date.now(),
@@ -828,7 +850,7 @@ export async function startViewerBridge(
     { requireHostHeader: false },
     (request, response) => {
       activity.lastActivity = Date.now();
-      const work = httpRequest(request, response, port, options, assets).catch(
+      const work = httpRequest(request, response, port, options, assets, learn).catch(
         () => {
           if (!response.headersSent) {
             respond(response, 500);
@@ -864,6 +886,7 @@ export async function startViewerBridge(
     webSocketServer,
     options,
     activity,
+    () => learn.close(),
   );
   installUpgrades(server, webSocketServer, port, options, activity, isClosing);
   try {

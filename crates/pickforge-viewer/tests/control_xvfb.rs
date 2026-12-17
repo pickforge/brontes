@@ -616,7 +616,9 @@ fn paste_types_host_text_into_the_session_only() {
     rig.screen.click(thumb.x + 150, thumb.y + 16);
     assert_eq!(rig.viewer.expect("mode")["mode"], "expanded");
     rig.window = rig.screen.wait_size(class, 640, 480);
+    // The watch bar puts Aprender where Paste sits under control.
     rig.screen.click(rig.window.x + 495, rig.window.y + 446);
+    rig.viewer.expect("learnRequested");
     rig.viewer.expect_quiet(Duration::from_millis(300));
     assert_eq!(owner.requests(), 0, "no clipboard read without control");
 
