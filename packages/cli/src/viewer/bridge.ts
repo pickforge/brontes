@@ -26,7 +26,7 @@ import {
   VIEWER_STATUS_API_PATH,
   type ViewerWindowMode,
 } from "./contract.js";
-import { handleViewerLearnRequest } from "./learn-api.js";
+import { ViewerLearnController } from "./learn-api.js";
 
 const BUFFER_LIMIT = 256 * 1024;
 const HARD_BUFFER_LIMIT = BUFFER_LIMIT + 64 * 1024;
@@ -362,6 +362,7 @@ async function dispatchApiRoute(
   request: http.IncomingMessage,
   response: http.ServerResponse,
   options: ViewerBridgeOptions,
+  learn: ViewerLearnController,
 ): Promise<boolean> {
   if (url === VIEWER_STATUS_API_PATH) {
     statusRequest(request, response, options.token);
@@ -376,7 +377,7 @@ async function dispatchApiRoute(
       respond(response, 401);
       return true;
     }
-    await handleViewerLearnRequest(request, response, options.sessionId, options.registryEnv, exactHeader);
+    await learn.handleRequest(request, response, exactHeader);
     return true;
   }
   const launchId = windowLaunchId(url);
@@ -394,6 +395,7 @@ async function httpRequest(
   port: number,
   options: ViewerBridgeOptions,
   assets: Map<string, Asset>,
+  learn: ViewerLearnController,
 ): Promise<void> {
   for (const [name, value] of Object.entries(viewerResponseHeaders(port))) {
     response.setHeader(name, value);
@@ -403,7 +405,7 @@ async function httpRequest(
     respond(response, 403);
     return;
   }
-  if (await dispatchApiRoute(url, request, response, options)) return;
+  if (await dispatchApiRoute(url, request, response, options, learn)) return;
   const page = /^\/viewer\/([^/]+)$/.exec(url);
   const asset =
     page && VIEWER_LAUNCH_ID_PATTERN.test(page[1]!)
@@ -828,6 +830,7 @@ export async function startViewerBridge(
     throw new Error("Invalid viewer capability");
   }
   const assets = await buildAssets(options.assets ?? resolveViewerAssets());
+  const learn = new ViewerLearnController(options.sessionId, options.registryEnv);
   let port = 0;
   const activity: BridgeActivity = {
     startedAt: Date.now(),
@@ -845,7 +848,7 @@ export async function startViewerBridge(
     { requireHostHeader: false },
     (request, response) => {
       activity.lastActivity = Date.now();
-      const work = httpRequest(request, response, port, options, assets).catch(
+      const work = httpRequest(request, response, port, options, assets, learn).catch(
         () => {
           if (!response.headersSent) {
             respond(response, 500);
@@ -907,5 +910,9 @@ export async function startViewerBridge(
     await close();
     throw error;
   }
-  return { port, close };
+  const closeWithLearn = async (): Promise<void> => {
+    await learn.close();
+    await close();
+  };
+  return { port, close: closeWithLearn };
 }

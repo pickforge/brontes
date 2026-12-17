@@ -63,6 +63,14 @@ const EXPECTED_TOOLS = [
   "takeover_status",
   "takeover_wait",
   "request_takeover",
+  "learn_start",
+  "learn_control",
+  "learn_import_video",
+  "learn_status",
+  "learn_edit",
+  "learn_undo",
+  "learn_approve",
+  "learn_export",
   "request_user_input",
 ];
 

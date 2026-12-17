@@ -245,11 +245,15 @@ export async function cancelLearnSession(
   const session = await requireLearnSession(demoId, env);
   const root = learnRootDir(env);
   const dir = learnDemoDir(demoId, env);
-  const framesDir = path.join(dir, "frames");
-  if (await isPathConfined(root, framesDir)) {
-    await fs.promises.rm(framesDir, { recursive: true, force: true });
+  for (const rel of ["frames", DRAFT_SKILL_FILE, PREVIEW_HTML_FILE]) {
+    const candidate = path.join(dir, rel);
+    if (await isPathConfined(root, candidate)) {
+      await fs.promises.rm(candidate, { recursive: true, force: true });
+    }
   }
   session.moments = [];
+  session.versions = [];
+  session.currentVersion = 0;
   session.status = "cancelled";
   delete session.approval;
   session.indicator = { active: false, paused: false, label: "Demonstração cancelada" };
@@ -490,7 +494,11 @@ export async function exportLearnSkill(
     throw new Error(`Portable skill audit failed: ${audit.issues.map((i) => i.code).join(", ")}`);
   }
 
-  const skillDir = path.resolve(outDir, draft.skillName);
+  const outRoot = path.resolve(outDir);
+  const skillDir = path.resolve(outRoot, draft.skillName);
+  if (!(await isPathConfined(outRoot, skillDir))) {
+    throw new Error(`Refusing unsafe export destination "${skillDir}" outside "${outRoot}"`);
+  }
   const skillMdPath = path.join(skillDir, "SKILL.md");
   const provenancePath = path.join(skillDir, provenanceRel);
   const minimalProvenance = {

@@ -486,19 +486,98 @@ function onKeyDown(event) {
   }
 }
 
+function renderLearnSteps(demo) {
+  const list = element("learn-steps");
+  list.replaceChildren();
+  for (const step of demo.draft.steps ?? []) {
+    const li = document.createElement("li");
+    li.className = "learn-step-row";
+    const meta = document.createElement("div");
+    meta.className = "learn-step-meta";
+    const origin = document.createElement("span");
+    origin.className = "muted";
+    origin.textContent = `[${step.action}] ${step.provenance.momentId} · ${step.provenance.sourceKind}`;
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "tool-btn";
+    removeBtn.textContent = "Remover";
+    removeBtn.addEventListener("click", () => void callLearnApi({ action: "edit", demoId: demo.demoId, removeStepIds: [step.id] }));
+    meta.append(origin, removeBtn);
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = step.description;
+    input.dataset.stepId = step.id;
+    li.append(meta, input);
+    list.appendChild(li);
+  }
+}
+
+function renderLearnParamsAndDoubts(demo) {
+  const paramsBox = element("learn-params");
+  paramsBox.replaceChildren();
+  for (const param of demo.draft.parameters ?? []) {
+    const row = document.createElement("div");
+    row.className = "learn-param-row";
+    const label = document.createElement("span");
+    label.textContent = `${param.name} (${param.label}) · ${param.constant ? "Fixo" : "Variável"}`;
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "tool-btn";
+    toggle.textContent = param.constant ? "Tornar variável" : "Fixar valor";
+    toggle.addEventListener("click", () => void callLearnApi({
+      action: "edit",
+      demoId: demo.demoId,
+      parameterUpdates: [{ name: param.name, constant: !param.constant }],
+    }));
+    row.append(label, toggle);
+    paramsBox.appendChild(row);
+  }
+  const doubtsBox = element("learn-doubts");
+  doubtsBox.replaceChildren();
+  for (const doubt of demo.draft.doubts ?? []) {
+    const row = document.createElement("div");
+    row.className = "learn-doubt-row";
+    const txt = document.createElement("span");
+    txt.textContent = `${doubt.resolved ? "Resolvida" : "Aberta"}: ${doubt.question}`;
+    row.appendChild(txt);
+    if (!doubt.resolved) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tool-btn";
+      btn.textContent = "Confirmar padrão";
+      btn.addEventListener("click", () => void callLearnApi({
+        action: "edit",
+        demoId: demo.demoId,
+        doubtResolutions: [{ id: doubt.id, resolution: doubt.suggestedDefault ?? "Confirmado pelo dono" }],
+      }));
+      row.appendChild(btn);
+    }
+    doubtsBox.appendChild(row);
+  }
+}
+
 function renderLearnDrawer(demo) {
   const draft = demo.draft;
   element("learn-meta").textContent = `v${demo.currentVersion} · ${demo.approved ? "aprovado" : "rascunho"}`;
   element("learn-title-input").value = draft.title ?? "";
   element("learn-intent-input").value = draft.intent ?? "";
-  const list = element("learn-steps");
-  list.replaceChildren();
-  for (const step of draft.steps ?? []) {
-    const li = document.createElement("li");
-    li.textContent = `[${step.action}] ${step.description} (${step.provenance.momentId})`;
-    list.appendChild(li);
-  }
+  element("learn-export").disabled = !demo.approved;
+  renderLearnSteps(demo);
+  renderLearnParamsAndDoubts(demo);
   element("learn-skill-preview").textContent = demo.skillMarkdown ?? "";
+}
+
+function renderSelectableTargets(payload) {
+  const select = element("learn-target");
+  const items = payload.tabs?.length ? payload.tabs : (payload.windows ?? []);
+  select.replaceChildren();
+  for (const item of items) {
+    const opt = document.createElement("option");
+    opt.value = item.targetId ?? item.id ?? "";
+    opt.textContent = item.title || item.url || opt.value;
+    select.appendChild(opt);
+  }
+  select.hidden = items.length === 0;
 }
 
 function renderLearnUi() {
@@ -508,9 +587,11 @@ function renderLearnUi() {
   const paused = status === "paused";
   const reviewable = status === "review" || status === "approved";
   element("learn-btn").hidden = active;
+  element("learn-import-toggle").hidden = active;
   element("learn-indicator").hidden = !active;
   element("learn-indicator").dataset.paused = String(paused);
   element("learn-indicator-text").textContent = demo?.indicator?.label ?? "Aprendendo";
+  element("learn-capture").hidden = !active || demo?.sourceKind !== "desktop-window";
   element("learn-pause").hidden = !active;
   element("learn-pause").textContent = paused ? "Retomar" : "Pausar";
   element("learn-finish").hidden = !active;
@@ -519,8 +600,14 @@ function renderLearnUi() {
   if (reviewable && demo?.draft) renderLearnDrawer(demo);
 }
 
+function setLearnNotice(text) {
+  const node = element("learn-notice");
+  node.textContent = text;
+  node.hidden = text === "";
+}
+
 async function callLearnApi(payload) {
-  if (state.token === "") return;
+  if (state.token === "") return null;
   const response = await fetch(LEARN_API_PATH, {
     method: "POST",
     headers: {
@@ -530,12 +617,18 @@ async function callLearnApi(payload) {
     body: JSON.stringify(payload),
     cache: "no-store",
   }).catch(() => null);
-  if (response === null || !response.ok) return;
+  if (response === null) return null;
   const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    setLearnNotice(body?.error ?? "Falha na operação Brontes Aprender.");
+    return null;
+  }
+  setLearnNotice(body?.exported ? `Exportado: ${body.exported.skillMdPath}` : "");
   if (body?.demo) {
     state.learnDemo = body.demo;
     renderLearnUi();
   }
+  return body;
 }
 
 async function loadLearnState() {
@@ -546,12 +639,25 @@ async function loadLearnState() {
   }).catch(() => null);
   if (response === null || !response.ok) return;
   const body = await response.json().catch(() => null);
-  state.learnDemo = body?.demo ?? null;
+  if (!body) return;
+  renderSelectableTargets(body);
+  state.learnDemo = body.demo ?? null;
   renderLearnUi();
 }
 
+function collectStepUpdates() {
+  return Array.from(element("learn-steps").querySelectorAll("input[data-step-id]")).map((el) => ({
+    id: el.dataset.stepId,
+    description: el.value,
+  }));
+}
+
 function bindLearnControls() {
-  element("learn-btn").addEventListener("click", () => void callLearnApi({ action: "start" }));
+  element("learn-btn").addEventListener("click", () => {
+    const targetId = element("learn-target").value || undefined;
+    void callLearnApi({ action: "start", ...(targetId ? { targetId } : {}) });
+  });
+  element("learn-capture").addEventListener("click", () => void callLearnApi({ action: "capture-moment", demoId: state.learnDemo?.demoId }));
   element("learn-pause").addEventListener("click", () => {
     const paused = state.learnDemo?.status === "paused";
     void callLearnApi({ action: paused ? "resume" : "pause", demoId: state.learnDemo?.demoId });
@@ -563,11 +669,28 @@ function bindLearnControls() {
     demoId: state.learnDemo?.demoId,
     title: element("learn-title-input").value,
     intent: element("learn-intent-input").value,
+    stepUpdates: collectStepUpdates(),
   }));
   element("learn-undo").addEventListener("click", () => void callLearnApi({ action: "undo", demoId: state.learnDemo?.demoId }));
   element("learn-redemo").addEventListener("click", () => void callLearnApi({ action: "start", demoId: state.learnDemo?.demoId }));
   element("learn-approve").addEventListener("click", () => void callLearnApi({ action: "approve", demoId: state.learnDemo?.demoId }));
+  element("learn-export").addEventListener("click", () => void callLearnApi({
+    action: "export",
+    demoId: state.learnDemo?.demoId,
+    outDir: element("learn-export-dir").value,
+  }));
   element("learn-close").addEventListener("click", () => { element("learn-drawer").hidden = true; });
+  element("learn-import-toggle").addEventListener("click", () => { element("learn-import-panel").hidden = false; });
+  element("learn-import-close").addEventListener("click", () => { element("learn-import-panel").hidden = true; });
+  element("learn-import-submit").addEventListener("click", async () => {
+    const res = await callLearnApi({
+      action: "import-video",
+      videoPath: element("learn-video-path").value,
+      title: element("learn-video-title").value || undefined,
+    });
+    if (res?.ok) element("learn-import-panel").hidden = true;
+    else element("learn-import-msg").textContent = "Falha ao importar vídeo local.";
+  });
 }
 
 function start() {

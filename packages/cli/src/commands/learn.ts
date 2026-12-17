@@ -24,6 +24,10 @@ import {
   applyPortableSkillInBrowser,
   listLearnBrowserTabs,
 } from "@pickforge/lab-browser";
+import {
+  captureDesktopLearnMoment,
+  listLearnDesktopWindows,
+} from "@pickforge/lab-desktop-linux";
 import { runReported, type BaseCliOptions } from "./shared.js";
 
 function parseKeyValuePairs(entries: readonly string[] | undefined): Record<string, string> {
@@ -45,6 +49,44 @@ export async function runLearnTabs(opts: BaseCliOptions & { session: string }): 
         tabs.length === 0
           ? ["Nenhuma aba aberta na sessão."]
           : tabs.map((t) => `${t.targetId}  ${t.title || "(sem título)"}  ${t.url}`),
+    };
+  });
+}
+
+export async function runLearnWindows(opts: BaseCliOptions & { session: string }): Promise<number> {
+  return runReported(opts, async () => {
+    const windows = await listLearnDesktopWindows(opts.session);
+    return {
+      data: { sessionId: opts.session, windows },
+      lines:
+        windows.length === 0
+          ? ["Nenhuma janela encontrada na sessão desktop."]
+          : windows.map((w) => `${w.id}  ${w.title || "(sem título)"}  ${w.width}x${w.height}`),
+    };
+  });
+}
+
+export async function runLearnCaptureWindow(
+  demoId: string,
+  opts: BaseCliOptions & { session: string; window?: string },
+): Promise<number> {
+  return runReported(opts, async () => {
+    const captured = await captureDesktopLearnMoment({
+      demoId,
+      sessionId: opts.session,
+      windowId: opts.window,
+    });
+    const snap = toLearnContractSnapshot(captured.session);
+    return {
+      data: {
+        ...snap,
+        windowTitle: captured.windowTitle,
+        ocrAvailable: captured.ocrAvailable,
+        sensitiveBlocked: captured.sensitiveBlocked,
+      },
+      lines: [
+        `Momento capturado (${captured.windowTitle}): momentos=${snap.momentCount}, bloqueado=${captured.sensitiveBlocked}`,
+      ],
     };
   });
 }

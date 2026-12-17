@@ -17,13 +17,31 @@
 <div id="toolbar" hidden>
 <span class="live"><span class="dot" aria-hidden="true"></span>Live</span>
 <p id="caption"><span id="caption-title" class="name"></span><span id="caption-id" class="muted"></span></p>
+<select id="learn-target" class="tool-select" aria-label="Aba ou janela para demonstrar" hidden></select>
 <span id="learn-indicator" class="learn-pill" hidden><span class="dot" aria-hidden="true"></span><span id="learn-indicator-text">Aprendendo</span></span>
 <button id="learn-btn" class="tool-btn learn-primary" type="button" title="Iniciar demonstração explícita no Brontes">Aprender</button>
+<button id="learn-import-toggle" class="tool-btn" type="button" title="Importar vídeo local sem envio à nuvem">Importar vídeo</button>
+<button id="learn-capture" class="tool-btn" type="button" hidden>Capturar passo</button>
 <button id="learn-pause" class="tool-btn" type="button" hidden>Pausar</button>
 <button id="learn-finish" class="tool-btn learn-primary" type="button" hidden>Encerrar</button>
 <button id="learn-cancel" class="tool-btn" type="button" hidden>Cancelar</button>
 <button id="collapse" type="button" title="Collapse (Esc)">Collapse</button>
 </div>
+<aside id="learn-import-panel" aria-label="Importar vídeo local" hidden>
+<header class="learn-head">
+<span class="learn-badge">Vídeo local</span>
+<span class="muted">100% local · sem upload</span>
+<button id="learn-import-close" class="tool-btn" type="button">Fechar</button>
+</header>
+<div class="learn-body">
+<label class="learn-field"><span>Caminho do vídeo local (.mp4/.webm/.mkv)</span><input id="learn-video-path" type="text" placeholder="/caminho/para/demo.mp4"></label>
+<label class="learn-field"><span>Título (opcional)</span><input id="learn-video-title" type="text" placeholder="Ex.: Abrir chamado"></label>
+<div class="learn-actions">
+<button id="learn-import-submit" class="tool-btn learn-primary" type="button">Extrair momentos localmente</button>
+</div>
+<p id="learn-import-msg" class="muted"></p>
+</div>
+</aside>
 <aside id="learn-drawer" aria-label="Prévia editável Brontes Aprender" hidden>
 <header class="learn-head">
 <span class="learn-badge">Brontes Aprender</span>
@@ -31,6 +49,7 @@
 <button id="learn-close" class="tool-btn" type="button">Fechar</button>
 </header>
 <div class="learn-body">
+<p id="learn-notice" class="muted" hidden></p>
 <label class="learn-field"><span>Título</span><input id="learn-title-input" type="text"></label>
 <label class="learn-field"><span>Intenção</span><textarea id="learn-intent-input" rows="2"></textarea></label>
 <div class="learn-actions">
@@ -39,7 +58,16 @@
 <button id="learn-redemo" class="tool-btn" type="button">Demonstrar de novo</button>
 <button id="learn-approve" class="tool-btn learn-primary" type="button">Aprovar rascunho</button>
 </div>
+<div class="learn-subhead">Passos com origem</div>
 <ol id="learn-steps"></ol>
+<div class="learn-subhead">Parâmetros</div>
+<div id="learn-params"></div>
+<div class="learn-subhead">Dúvidas</div>
+<div id="learn-doubts"></div>
+<div class="learn-export-row">
+<input id="learn-export-dir" type="text" placeholder="/caminho/destino/skills">
+<button id="learn-export" class="tool-btn learn-primary" type="button" disabled>Exportar SKILL.md</button>
+</div>
 <pre id="learn-skill-preview"></pre>
 </div>
 </aside>

@@ -243,3 +243,11 @@ export { stopNativeViewerProcesses, type NativeViewerLaunchRecord } from "./view
 export { releaseStuckInput } from "./stuck-input.js";
 
 export { captureX11RgbDigest, type CaptureRegion } from "./x11-capture.js";
+
+export {
+  captureDesktopLearnMoment,
+  listLearnDesktopWindows,
+  type CaptureDesktopLearnMomentOptions,
+  type CaptureDesktopLearnMomentResult,
+  type LearnDesktopWindowInfo,
+} from "./learn-desktop.js";

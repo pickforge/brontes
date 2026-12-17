@@ -228,6 +228,10 @@ function registerWatchAndBrowserCommands(program: Command): void {
         .option(
           "--control",
           "pause agent input and grant a temporary writable viewer (supervised human takeover)",
+        )
+        .option(
+          "--web",
+          "open the Brontes web viewer with the Aprender demonstration controls",
         ),
     ),
   ).action(lazy(() => import("./commands/watch.js").then((m) => m.runWatch)));
@@ -954,6 +958,23 @@ function registerLearnCaptureCommands(learn: Command): void {
       .description("List selectable tabs in a Brontes Lab browser session")
       .requiredOption("--session <id>", "browser lab session id")
       .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnTabs))),
+  );
+
+  withJson(
+    learn
+      .command("windows")
+      .description("List selectable windows in a Brontes Lab desktop session")
+      .requiredOption("--session <id>", "desktop lab session id")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnWindows))),
+  );
+
+  withJson(
+    learn
+      .command("capture-window <demoId>")
+      .description("Capture one explicit semantic moment of a selected Lab desktop window")
+      .requiredOption("--session <id>", "desktop lab session id")
+      .option("--window <id>", "selected window id")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnCaptureWindow))),
   );
 
   withJson(

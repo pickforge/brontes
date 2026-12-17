@@ -100,7 +100,7 @@ async function extractBoundedKeyframes(
     throw new Error("ffmpeg não encontrado no PATH; instale ffmpeg para importar vídeo local.");
   }
   await fs.promises.mkdir(framesDir, { recursive: true, mode: 0o700 });
-  // Sample evenly spaced essential frames locally, strictly ignoring audio (-an).
+  // Sample essential frames starting at t=0, strictly ignoring audio (-an).
   const targetFps = durationSec <= maxFrames ? 1 : Math.max(0.2, maxFrames / durationSec);
   const pattern = path.join(framesDir, "frame-%03d.png");
   const res = await runCommand(
@@ -114,7 +114,7 @@ async function extractBoundedKeyframes(
       videoPath,
       "-an",
       "-vf",
-      `fps=${targetFps.toFixed(3)},scale='min(1280,iw)':-2`,
+      `fps=${targetFps.toFixed(3)}:start_time=0:round=down,scale='min(1280,iw)':-2`,
       "-frames:v",
       String(maxFrames),
       pattern,
