@@ -99,6 +99,7 @@ function commandError(what: string, result: { stderr: string; stdout: string }):
 export function assertContainerSandboxArgs(extraArgs: readonly string[] | undefined): void {
   // Chromium on Linux takes switches with one or two leading dashes.
   const off = extraArgs?.find((arg) => {
+    if (!arg.startsWith("-")) return false;
     const name = `--${arg.replace(/^--?/, "").split("=")[0]}`;
     return (SANDBOX_OFF_SWITCHES as readonly string[]).includes(name);
   });
@@ -126,9 +127,9 @@ function dockerProcessEnv(pinned: Record<string, string>, source: EnvLike): Reco
 }
 
 /**
- * Pin the daemon the user's environment selects now, in Docker's order:
- * `DOCKER_CONTEXT`, then `DOCKER_HOST` with its TLS settings, then the
- * current context. A context with a local socket is pinned to that socket,
+ * Pin the daemon the user's environment selects now, in the order the
+ * Docker CLI uses: `DOCKER_HOST` with its TLS settings wins over any
+ * context, then `DOCKER_CONTEXT`, then the current context. A context with a local socket is pinned to that socket,
  * so a later `docker context update` cannot move it. Other contexts keep
  * their TLS material in the context store and stay pinned by name.
  */
@@ -138,7 +139,7 @@ export async function resolveDockerTarget(source: EnvLike, signal?: AbortSignal)
   const config = { DOCKER_CONFIG: source.DOCKER_CONFIG ?? path.join(home, ".docker") };
   const named = source.DOCKER_CONTEXT;
   const host = source.DOCKER_HOST;
-  if ((named === undefined || named === "") && host !== undefined && host !== "") {
+  if (host !== undefined && host !== "") {
     const pinned: Record<string, string> = { ...config, DOCKER_HOST: host };
     for (const name of ["DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"]) {
       const value = source[name];
