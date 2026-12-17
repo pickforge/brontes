@@ -347,6 +347,13 @@ function registerDesktopLaunchCommands(desktop: Command): void {
     ),
   ).action(lazy(() => import("./commands/desktop.js").then((m) => m.runDesktopEnv)));
 
+  withJson(desktop.command("ocr")
+    .description("Read one-line fields locally from an inspected PNG screenshot")
+    .requiredOption("--image <png>", "first screenshot")
+    .option("--compare <png>", "reject fields whose pixels differ in a second screenshot")
+    .requiredOption("--fields <rectangles...>", "absolute x,y,width,height for each field"),
+  ).action(lazy(() => import("./commands/desktop.js").then((m) => m.runDesktopOcr)));
+
   withJson(
     withDesktopSession(
       desktop
