@@ -65,6 +65,23 @@ fn distance(x: f32, y: f32) -> f32 {
     (if inside { -d } else { d }) - 3.0
 }
 
+/// The cursor outline as an icon `size` pixels tall around `center`.
+pub fn icon(canvas: &mut Canvas, center: (f32, f32), (size, stroke): (f32, f32), color: u32) {
+    // With the nib, the kite spans 0..21 by 0..22 units.
+    let s = size / 22.0;
+    let (x, y) = (center.0 - 10.5 * s, center.1 - 11.0 * s);
+    let area = Rect::new(
+        x.floor() as i32 - 1,
+        y.floor() as i32 - 1,
+        (21.0 * s).ceil() as u32 + 3,
+        (22.0 * s).ceil() as u32 + 3,
+    );
+    canvas.shade(area, color, 255, |u, v| {
+        let d = distance((u - x) / s, (v - y) / s) * s;
+        stroke / 2.0 + 0.5 - (d + stroke / 2.0).abs()
+    });
+}
+
 pub fn bounds(x: i32, y: i32, m: Metrics) -> Rect {
     let pad = m.round(9.0) as i32;
     Rect::new(x - pad, y - pad, m.round(112.0), m.round(56.0))
