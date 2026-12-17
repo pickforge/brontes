@@ -16,6 +16,7 @@ const WRITABLE_RETRY_MS = 5000;
 const STATUS_API_PATH = "/api/status";
 const STATUS_TIMEOUT_MS = 5000;
 const SESSION_API_PATH = "/api/session";
+const LEARN_API_PATH = "/api/learn";
 const SESSION_POLL_MS = 5000;
 /** Mirrors VIEWER_LABEL_MAX_CHARS. */
 const LABEL_MAX_CHARS = 256;
@@ -75,6 +76,7 @@ const state = {
   label: "",
   title: "",
   titleTimer: undefined,
+  learnDemo: null,
 };
 
 function element(id) {
@@ -177,6 +179,7 @@ async function pollTitle() {
     showLabel();
   }
   scheduleTitlePoll();
+  void loadLearnState();
 }
 
 /** The title from a session response, "" when unset, undefined when unusable. */
@@ -483,6 +486,90 @@ function onKeyDown(event) {
   }
 }
 
+function renderLearnDrawer(demo) {
+  const draft = demo.draft;
+  element("learn-meta").textContent = `v${demo.currentVersion} · ${demo.approved ? "aprovado" : "rascunho"}`;
+  element("learn-title-input").value = draft.title ?? "";
+  element("learn-intent-input").value = draft.intent ?? "";
+  const list = element("learn-steps");
+  list.replaceChildren();
+  for (const step of draft.steps ?? []) {
+    const li = document.createElement("li");
+    li.textContent = `[${step.action}] ${step.description} (${step.provenance.momentId})`;
+    list.appendChild(li);
+  }
+  element("learn-skill-preview").textContent = demo.skillMarkdown ?? "";
+}
+
+function renderLearnUi() {
+  const demo = state.learnDemo;
+  const status = demo ? demo.status : "";
+  const active = status === "recording" || status === "paused";
+  const paused = status === "paused";
+  const reviewable = status === "review" || status === "approved";
+  element("learn-btn").hidden = active;
+  element("learn-indicator").hidden = !active;
+  element("learn-indicator").dataset.paused = String(paused);
+  element("learn-indicator-text").textContent = demo?.indicator?.label ?? "Aprendendo";
+  element("learn-pause").hidden = !active;
+  element("learn-pause").textContent = paused ? "Retomar" : "Pausar";
+  element("learn-finish").hidden = !active;
+  element("learn-cancel").hidden = !active;
+  element("learn-drawer").hidden = !reviewable;
+  if (reviewable && demo?.draft) renderLearnDrawer(demo);
+}
+
+async function callLearnApi(payload) {
+  if (state.token === "") return;
+  const response = await fetch(LEARN_API_PATH, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${state.token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+  }).catch(() => null);
+  if (response === null || !response.ok) return;
+  const body = await response.json().catch(() => null);
+  if (body?.demo) {
+    state.learnDemo = body.demo;
+    renderLearnUi();
+  }
+}
+
+async function loadLearnState() {
+  if (state.token === "") return;
+  const response = await fetch(LEARN_API_PATH, {
+    headers: { Authorization: `Bearer ${state.token}` },
+    cache: "no-store",
+  }).catch(() => null);
+  if (response === null || !response.ok) return;
+  const body = await response.json().catch(() => null);
+  state.learnDemo = body?.demo ?? null;
+  renderLearnUi();
+}
+
+function bindLearnControls() {
+  element("learn-btn").addEventListener("click", () => void callLearnApi({ action: "start" }));
+  element("learn-pause").addEventListener("click", () => {
+    const paused = state.learnDemo?.status === "paused";
+    void callLearnApi({ action: paused ? "resume" : "pause", demoId: state.learnDemo?.demoId });
+  });
+  element("learn-finish").addEventListener("click", () => void callLearnApi({ action: "finish", demoId: state.learnDemo?.demoId }));
+  element("learn-cancel").addEventListener("click", () => void callLearnApi({ action: "cancel", demoId: state.learnDemo?.demoId }));
+  element("learn-save").addEventListener("click", () => void callLearnApi({
+    action: "edit",
+    demoId: state.learnDemo?.demoId,
+    title: element("learn-title-input").value,
+    intent: element("learn-intent-input").value,
+  }));
+  element("learn-undo").addEventListener("click", () => void callLearnApi({ action: "undo", demoId: state.learnDemo?.demoId }));
+  element("learn-redemo").addEventListener("click", () => void callLearnApi({ action: "start", demoId: state.learnDemo?.demoId }));
+  element("learn-approve").addEventListener("click", () => void callLearnApi({ action: "approve", demoId: state.learnDemo?.demoId }));
+  element("learn-close").addEventListener("click", () => { element("learn-drawer").hidden = true; });
+}
+
 function start() {
   const match = /^\/viewer\/([^/]+)$/.exec(location.pathname);
   state.launchId = match !== null && LAUNCH_ID_PATTERN.test(match[1]) ? match[1] : "";
@@ -504,6 +591,7 @@ function start() {
     setHidden(true);
   });
   element("restore").addEventListener("click", () => setHidden(false));
+  bindLearnControls();
   if (state.token === "") {
     setStatus("expired");
     return;
@@ -517,6 +605,7 @@ function start() {
     connect();
   }
   scheduleTitlePoll();
+  void loadLearnState();
 }
 
 start();

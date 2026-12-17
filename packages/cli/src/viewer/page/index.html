@@ -17,7 +17,31 @@
 <div id="toolbar" hidden>
 <span class="live"><span class="dot" aria-hidden="true"></span>Live</span>
 <p id="caption"><span id="caption-title" class="name"></span><span id="caption-id" class="muted"></span></p>
+<span id="learn-indicator" class="learn-pill" hidden><span class="dot" aria-hidden="true"></span><span id="learn-indicator-text">Aprendendo</span></span>
+<button id="learn-btn" class="tool-btn learn-primary" type="button" title="Iniciar demonstração explícita no Brontes">Aprender</button>
+<button id="learn-pause" class="tool-btn" type="button" hidden>Pausar</button>
+<button id="learn-finish" class="tool-btn learn-primary" type="button" hidden>Encerrar</button>
+<button id="learn-cancel" class="tool-btn" type="button" hidden>Cancelar</button>
 <button id="collapse" type="button" title="Collapse (Esc)">Collapse</button>
 </div>
+<aside id="learn-drawer" aria-label="Prévia editável Brontes Aprender" hidden>
+<header class="learn-head">
+<span class="learn-badge">Brontes Aprender</span>
+<span id="learn-meta" class="muted"></span>
+<button id="learn-close" class="tool-btn" type="button">Fechar</button>
+</header>
+<div class="learn-body">
+<label class="learn-field"><span>Título</span><input id="learn-title-input" type="text"></label>
+<label class="learn-field"><span>Intenção</span><textarea id="learn-intent-input" rows="2"></textarea></label>
+<div class="learn-actions">
+<button id="learn-save" class="tool-btn" type="button">Salvar edição</button>
+<button id="learn-undo" class="tool-btn" type="button">Desfazer</button>
+<button id="learn-redemo" class="tool-btn" type="button">Demonstrar de novo</button>
+<button id="learn-approve" class="tool-btn learn-primary" type="button">Aprovar rascunho</button>
+</div>
+<ol id="learn-steps"></ol>
+<pre id="learn-skill-preview"></pre>
+</div>
+</aside>
 </body>
 </html>

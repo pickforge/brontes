@@ -55,6 +55,13 @@ export const VIEWER_STATUS_API_PATH = "/api/status";
  */
 export const VIEWER_SESSION_API_PATH = "/api/session";
 
+/**
+ * `GET` / `POST` with `Authorization: Bearer <token>`: Brontes Learn by
+ * Demonstration control and editable preview contract (`brontes.learn.v1`),
+ * owned by Brontes and independent of Panteão or any model.
+ */
+export const VIEWER_LEARN_API_PATH = "/api/learn";
+
 /** WebSocket close codes the bridge sends after a successful upgrade. */
 export const VIEWER_CLOSE_CODES = {
   /** No usable read-only VNC server right now. The page retries with backoff. */

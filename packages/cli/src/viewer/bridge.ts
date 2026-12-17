@@ -21,10 +21,12 @@ import { applyHyprlandWindowMode, HIDDEN_STRIP_HEIGHT } from "./hyprland.js";
 import {
   VIEWER_HOST,
   VIEWER_CLOSE_CODES,
+  VIEWER_LEARN_API_PATH,
   VIEWER_SESSION_API_PATH,
   VIEWER_STATUS_API_PATH,
   type ViewerWindowMode,
 } from "./contract.js";
+import { handleViewerLearnRequest } from "./learn-api.js";
 
 const BUFFER_LIMIT = 256 * 1024;
 const HARD_BUFFER_LIMIT = BUFFER_LIMIT + 64 * 1024;
@@ -355,6 +357,37 @@ function originRequired(method: string | undefined, url: string): boolean {
   );
 }
 
+async function dispatchApiRoute(
+  url: string,
+  request: http.IncomingMessage,
+  response: http.ServerResponse,
+  options: ViewerBridgeOptions,
+): Promise<boolean> {
+  if (url === VIEWER_STATUS_API_PATH) {
+    statusRequest(request, response, options.token);
+    return true;
+  }
+  if (url === VIEWER_SESSION_API_PATH) {
+    await sessionRequest(request, response, options);
+    return true;
+  }
+  if (url === VIEWER_LEARN_API_PATH) {
+    if (!authorizedRequest(request, options.token)) {
+      respond(response, 401);
+      return true;
+    }
+    await handleViewerLearnRequest(request, response, options.sessionId, options.registryEnv, exactHeader);
+    return true;
+  }
+  const launchId = windowLaunchId(url);
+  if (launchId !== undefined) {
+    if (request.method !== "POST") respond(response, 405);
+    else await windowRequest(request, response, launchId, options);
+    return true;
+  }
+  return false;
+}
+
 async function httpRequest(
   request: http.IncomingMessage,
   response: http.ServerResponse,
@@ -370,23 +403,7 @@ async function httpRequest(
     respond(response, 403);
     return;
   }
-  if (url === VIEWER_STATUS_API_PATH) {
-    statusRequest(request, response, options.token);
-    return;
-  }
-  if (url === VIEWER_SESSION_API_PATH) {
-    await sessionRequest(request, response, options);
-    return;
-  }
-  const launchId = windowLaunchId(url);
-  if (launchId !== undefined) {
-    if (request.method !== "POST") {
-      respond(response, 405);
-      return;
-    }
-    await windowRequest(request, response, launchId, options);
-    return;
-  }
+  if (await dispatchApiRoute(url, request, response, options)) return;
   const page = /^\/viewer\/([^/]+)$/.exec(url);
   const asset =
     page && VIEWER_LAUNCH_ID_PATTERN.test(page[1]!)
