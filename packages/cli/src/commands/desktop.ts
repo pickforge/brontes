@@ -1,11 +1,13 @@
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import {
+  decodePng, readBaselineFile,
   AgentPermitUnavailableError, HumanControlActiveError, checkHumanLeaseBusy, appendAction, beginEvidenceRun, isEvidenceEnabled, loadConfig, ObservationTimeoutError,
   sanitizeActionTarget, sanitizeErrorText, sanitizeTypedValue, setRunCaptureGeometry, withAgentPermit,
   type EvidenceAction, type RunHandle, type SessionType,
 } from "@pickforge/lab-core";
 import {
-  click,
+  click, readDesktopFields,
   DEFAULT_DESKTOP_WAIT_TIMEOUT_MS,
   DesktopInputTargetError,
   DesktopTextPreparationError,
@@ -384,6 +386,29 @@ export async function runDesktopEnv(
       },
       lines: recipe.lines,
     };
+  });
+}
+
+export async function runDesktopOcr(
+  opts: BaseCliOptions & { image: string; compare?: string; fields: string[] },
+): Promise<number> {
+  return runReported(opts, async () => {
+    const fields = opts.fields.map(value => {
+      if (!/^\d+,\d+,\d+,\d+$/.test(value)) throw new Error("Expected x,y,width,height");
+      const [x, y, width, height] = value.split(",").map(Number);
+      return { x: x!, y: y!, width: width!, height: height! };
+    });
+    const load = async (file: string) => ({
+      ...decodePng(await readBaselineFile(file, Date.now() + 5000)), x: 0, y: 0, channels: 4 as const,
+    });
+    if (opts.compare !== undefined) {
+      const [a, b] = await Promise.all([stat(opts.image), stat(opts.compare)]);
+      if (a.dev === b.dev && a.ino === b.ino) throw new Error("Use two separate screenshots for comparison");
+    }
+    const first = await load(opts.image);
+    const second = opts.compare === undefined ? undefined : await load(opts.compare);
+    const readings = await readDesktopFields(first, fields, { compare: second });
+    return { data: { readings }, lines: readings.map(r => JSON.stringify(r)) };
   });
 }
 
