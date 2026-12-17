@@ -1171,6 +1171,19 @@ impl App {
         matches!(&event.logical_key, Key::Character(ch) if ch.eq_ignore_ascii_case("h"))
     }
 
+    /// Ctrl+Shift+V or Shift+Insert pastes like the Paste button.
+    fn is_paste_shortcut(&self, event: &KeyEvent) -> bool {
+        let mods = self.modifiers.state();
+        if !mods.shift_key() || mods.alt_key() || mods.super_key() {
+            return false;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Insert) => !mods.control_key(),
+            Key::Character(ch) => mods.control_key() && ch.eq_ignore_ascii_case("v"),
+            _ => false,
+        }
+    }
+
     fn activate(&mut self, button: Button) {
         match button {
             Button::Expand => self.expand(),
@@ -1580,6 +1593,14 @@ impl App {
                 Some(Sent::Key(keysym)) => self.forward(|i| i.key(keysym, false)),
                 Some(Sent::Char(c)) => self.forward(|i| i.key_char(c, false)),
                 Some(Sent::Text) | None => {}
+            }
+            return;
+        }
+        // The paste shortcut never reaches the session, and a repeat
+        // starts no second read.
+        if self.is_paste_shortcut(&event) {
+            if !event.repeat {
+                self.start_paste();
             }
             return;
         }
