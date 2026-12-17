@@ -411,6 +411,11 @@ body:not([data-status="live"]) .live {
   color: var(--color-muted);
 }
 
+#learn-notice {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .learn-step-row,
 .learn-param-row,
 .learn-doubt-row {
