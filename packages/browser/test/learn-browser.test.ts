@@ -142,6 +142,12 @@ describe.skipIf(!ready)("Learn by Demonstration in a real browser tab", () => {
     const tabs = await listLearnBrowserTabs(session.id, env);
     expect(tabs.length).toBeGreaterThanOrEqual(1);
     expect(tabs[0]).toEqual({ targetId: expect.any(String), title: expect.any(String), url: expect.any(String) });
+    // A listing on Aprender hover can overlap a fast click: the start waits for the single CDP slot.
+    const [, racing] = await Promise.all([
+      listLearnBrowserTabs(session.id, env),
+      BrowserLearnObserver.start({ sessionId: session.id, env }),
+    ]);
+    await racing.cancel();
   }, 30_000);
 
   it("rejects an unknown tab and a session without a CDP endpoint", async () => {

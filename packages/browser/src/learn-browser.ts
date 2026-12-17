@@ -19,7 +19,7 @@ import {
   type RawLearnMomentInput,
 } from "@pickforge/lab-core";
 import { WebSocket } from "ws";
-import { attachCdpClient, type CdpClientLease } from "./devtools.js";
+import { attachCdpClient, CdpAlreadyAttachedError, type CdpClientLease } from "./devtools.js";
 import { readBrowserSessionCdpEndpoint } from "./session.js";
 
 const CDP_TIMEOUT_MS = 10_000;
@@ -47,6 +47,21 @@ interface CdpMessage {
   result?: Record<string, unknown>;
   error?: { code?: number; message?: string };
   sessionId?: string;
+}
+
+/**
+ * The relay holds one client per session and frees it a moment after close, so a
+ * tab listing right before a start can still hold the slot. Wait briefly for it.
+ */
+async function attachLearnCdpClient(endpoint: Parameters<typeof attachCdpClient>[0]): Promise<CdpClientLease> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await attachCdpClient(endpoint, CDP_TIMEOUT_MS);
+    } catch (err) {
+      if (!(err instanceof CdpAlreadyAttachedError) || attempt >= 10) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
 }
 
 class CdpRpcClient {
@@ -96,7 +111,7 @@ class CdpRpcClient {
     if (endpoint === undefined) {
       throw new Error(`Browser session ${sessionId} has no live CDP endpoint`);
     }
-    const lease = await attachCdpClient(endpoint, CDP_TIMEOUT_MS);
+    const lease = await attachLearnCdpClient(endpoint);
     try {
       const socket = await new Promise<WebSocket>((resolve, reject) => {
         const ws = new WebSocket(lease.browserEndpoint);

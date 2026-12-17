@@ -701,7 +701,10 @@ function buildCurrentEditPayload(demoId, extra) {
 }
 
 function bindLearnControls() {
-  const loadTargets = () => { void loadLearnState(true); };
+  let targetsLoading = null;
+  const loadTargets = () => {
+    targetsLoading ??= loadLearnState(true).finally(() => { targetsLoading = null; });
+  };
   element("learn-btn").addEventListener("pointerenter", loadTargets);
   element("learn-btn").addEventListener("focus", loadTargets);
   element("learn-title-input").addEventListener("input", () => { state.learnDirty = true; });
