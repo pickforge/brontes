@@ -65,7 +65,7 @@ if (!endpointFile || !socketPath || !binary) process.exit(127);
  * Container isolation (#621): `binary` is `docker`, and each launch runs
  * Chrome in a new container. The container's stdin and stdout carry the
  * DevTools pipe, so the rest of the supervisor is the same.
- * @returns {{ namePrefix: string, profileDir: string, runArgs: string[] } | undefined}
+ * @returns {{ namePrefix: string, label: string, profileDir: string, runArgs: string[] } | undefined}
  */
 function readContainerSpec() {
   const raw = process.env.PICKFORGE_BROWSER_CONTAINER;
@@ -73,6 +73,7 @@ function readContainerSpec() {
   if (raw === undefined || raw === "") return undefined;
   const spec = JSON.parse(raw);
   if (!isNonEmptyString(spec?.namePrefix)) throw new Error("Invalid browser container name prefix");
+  if (!isNonEmptyString(spec.label) || !spec.label.includes("=")) throw new Error("Invalid browser container label");
   if (!isNonEmptyString(spec.profileDir) || !path.isAbsolute(spec.profileDir)) {
     throw new Error("Invalid browser container profile directory");
   }
@@ -989,11 +990,11 @@ function dockerSync(dockerArgs) {
 }
 
 /**
- * @param {string} namePrefix
+ * @param {string} label The session's `key=value` container label.
  * @returns {string[] | undefined} Ids of the session's containers in any state, or undefined when Docker fails.
  */
-function sessionContainers(namePrefix) {
-  const listed = dockerSync(["ps", "--all", "--quiet", "--filter", `name=^/${namePrefix}-`]);
+function sessionContainers(label) {
+  const listed = dockerSync(["ps", "--all", "--quiet", "--filter", `label=${label}`]);
   return listed.status === 0 ? listed.stdout.split(/\s+/).filter((id) => id !== "") : undefined;
 }
 
@@ -1004,13 +1005,13 @@ function sessionContainers(namePrefix) {
  * and each container has its own hostname, so the next container would take
  * the last one's lock as held by another computer. Once no container runs,
  * the lock is stale and is removed.
- * @param {{ namePrefix: string, profileDir: string }} spec
+ * @param {{ label: string, profileDir: string }} spec
  */
 function claimContainerProfile(spec) {
-  let ids = sessionContainers(spec.namePrefix);
+  let ids = sessionContainers(spec.label);
   if (ids !== undefined && ids.length > 0) {
     dockerSync(["rm", "--force", ...ids]);
-    ids = sessionContainers(spec.namePrefix);
+    ids = sessionContainers(spec.label);
   }
   if (ids === undefined || ids.length > 0) {
     throw new Error("A previous browser container of this session may still run; refusing to share its profile");

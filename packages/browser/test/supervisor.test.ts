@@ -813,7 +813,7 @@ describe("browser supervisor in a container", { timeout: 20_000 }, () => {
     fs.symlinkSync("container-1-7", path.join(dir, "profile", "SingletonLock"));
     const paths = cdpPaths(dir);
     const command = buildSupervisedBrowserCommand(process.execPath, writeFakeDocker(dir), handoffArgs(dir), paths);
-    const spec = { namePrefix: "pickforge-s1", profileDir: path.join(dir, "profile"), runArgs: ["fake-image"] };
+    const spec = { namePrefix: "pickforge-s1", label: "dev.pickforge.lab.session=s1", profileDir: path.join(dir, "profile"), runArgs: ["fake-image"] };
     const child = spawn(command.command, command.args, {
       detached: true,
       env: { ...process.env, PICKFORGE_BROWSER_CONTAINER: JSON.stringify(spec) },

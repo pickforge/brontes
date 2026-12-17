@@ -54,6 +54,8 @@ const IMAGE_BUILD_TIMEOUT_MS = 15 * 60_000;
 export interface BrowserContainerSpec {
   /** Each launch is named `<namePrefix>-<n>`, so a killed client's container can be removed. */
   namePrefix: string;
+  /** `key=value` label on every container of the session; the supervisor finds them by it. */
+  label: string;
   /** Host profile directory, mounted at {@link CONTAINER_PROFILE_DIR}. */
   profileDir: string;
   /** `docker run` options after `run --rm [-i] --name <name>`, ending with the image. */
@@ -95,7 +97,11 @@ function commandError(what: string, result: { stderr: string; stdout: string }):
 
 /** Refuse Chrome switches that would turn the container's sandbox off. */
 export function assertContainerSandboxArgs(extraArgs: readonly string[] | undefined): void {
-  const off = extraArgs?.find((arg) => SANDBOX_OFF_SWITCHES.some((name) => arg === name || arg.startsWith(`${name}=`)));
+  // Chromium on Linux takes switches with one or two leading dashes.
+  const off = extraArgs?.find((arg) => {
+    const name = `--${arg.replace(/^--?/, "").split("=")[0]}`;
+    return (SANDBOX_OFF_SWITCHES as readonly string[]).includes(name);
+  });
   if (off !== undefined) throw new Error(`Container sessions keep Chrome's sandbox on; remove ${off}`);
 }
 
@@ -120,29 +126,45 @@ function dockerProcessEnv(pinned: Record<string, string>, source: EnvLike): Reco
 }
 
 /**
- * Pin the daemon the user's environment selects now: `DOCKER_HOST` with its
- * TLS settings, or else the current context by name, with its config dir.
+ * Pin the daemon the user's environment selects now, in Docker's order:
+ * `DOCKER_CONTEXT`, then `DOCKER_HOST` with its TLS settings, then the
+ * current context. A context with a local socket is pinned to that socket,
+ * so a later `docker context update` cannot move it. Other contexts keep
+ * their TLS material in the context store and stay pinned by name.
  */
 export async function resolveDockerTarget(source: EnvLike, signal?: AbortSignal): Promise<DockerTarget> {
   const binary = requireDockerBinary(source);
   const home = source.HOME ?? os.homedir();
-  const pinned: Record<string, string> = { DOCKER_CONFIG: source.DOCKER_CONFIG ?? path.join(home, ".docker") };
-  for (const name of ["DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"]) {
-    const value = source[name];
-    if (value !== undefined && value !== "") pinned[name] = value;
-  }
-  if (pinned.DOCKER_HOST === undefined) {
-    const context = source.DOCKER_CONTEXT;
-    if (context !== undefined && context !== "") {
-      pinned.DOCKER_CONTEXT = context;
-    } else {
-      const shown = await docker({ binary, env: dockerProcessEnv(pinned, source) }, ["context", "show"], { signal });
-      signal?.throwIfAborted();
-      if (!shown.ok || shown.stdout.trim() === "") throw commandError("Failed to read the current Docker context", shown);
-      pinned.DOCKER_CONTEXT = shown.stdout.trim();
+  const config = { DOCKER_CONFIG: source.DOCKER_CONFIG ?? path.join(home, ".docker") };
+  const named = source.DOCKER_CONTEXT;
+  const host = source.DOCKER_HOST;
+  if ((named === undefined || named === "") && host !== undefined && host !== "") {
+    const pinned: Record<string, string> = { ...config, DOCKER_HOST: host };
+    for (const name of ["DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"]) {
+      const value = source[name];
+      if (value !== undefined && value !== "") pinned[name] = value;
     }
+    return { binary, env: dockerProcessEnv(pinned, source) };
   }
+  const probe = { binary, env: dockerProcessEnv(config, source) };
+  const context = named !== undefined && named !== "" ? named : await dockerOutput(probe, ["context", "show"], signal);
+  const endpoint = await dockerOutput(
+    probe,
+    ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}", "--", context],
+    signal,
+  );
+  const pinned = endpoint.startsWith("unix://")
+    ? { ...config, DOCKER_HOST: endpoint }
+    : { ...config, DOCKER_CONTEXT: context };
   return { binary, env: dockerProcessEnv(pinned, source) };
+}
+
+async function dockerOutput(target: DockerTarget, args: string[], signal?: AbortSignal): Promise<string> {
+  const result = await docker(target, args, { signal });
+  signal?.throwIfAborted();
+  const out = result.stdout.trim();
+  if (!result.ok || out === "") throw commandError(`Failed to run docker ${args.slice(0, 2).join(" ")}`, result);
+  return out;
 }
 
 /** The pinned daemon variables to store in a session record and pass to the supervisor. */
@@ -272,7 +294,12 @@ export function buildBrowserContainerSpec(opts: BrowserContainerSpecOptions): Br
     bindMount(opts.profileDir, CONTAINER_PROFILE_DIR),
     opts.image,
   ];
-  return { namePrefix: `pickforge-${opts.sessionId}`, profileDir: opts.profileDir, runArgs };
+  return {
+    namePrefix: `pickforge-${opts.sessionId}`,
+    label: `${CONTAINER_SESSION_LABEL}=${opts.sessionId}`,
+    profileDir: opts.profileDir,
+    runArgs,
+  };
 }
 
 /** The pinned daemon of a session record, or the current environment's for older records. */
