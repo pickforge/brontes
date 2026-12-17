@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildBrowserContainerSpec } from "../src/container.js";
 import { buildChromeArgs } from "../src/args.js";
 
 describe("buildChromeArgs", () => {
@@ -65,5 +66,40 @@ describe("buildChromeArgs", () => {
         buildChromeArgs({ profileDir: "/p", extraArgs: [arg] }),
       ).toThrow(/reserved option/);
     }
+  });
+});
+
+describe("buildBrowserContainerSpec", () => {
+  const base = {
+    sessionId: "brow-1",
+    display: ":203",
+    profileDir: "/home/u/.pickforge/lab/sessions/brow-1/profile",
+    contextDir: "/opt/brontes/browser-container",
+    image: "pickforge/lab-browser:abc",
+    network: "pickforge-lab-browser",
+    uid: 1000,
+    gid: 1000,
+  };
+
+  it("keeps the container hardened and mounts only the session socket and profile", () => {
+    const spec = buildBrowserContainerSpec(base);
+    expect(spec.namePrefix).toBe("pickforge-brow-1");
+    expect(spec.runArgs).toEqual(expect.arrayContaining([
+      "--cap-drop=ALL",
+      "--security-opt=no-new-privileges:true",
+      "seccomp=/opt/brontes/browser-container/seccomp.json",
+      "--read-only",
+      "--ipc=private",
+      "type=bind,source=/tmp/.X11-unix/X203,target=/tmp/.X11-unix/X0",
+      `type=bind,source=${base.profileDir},target=/data/profile`,
+    ]));
+    expect(spec.runArgs.filter((arg) => arg.startsWith("type=bind"))).toHaveLength(2);
+    expect(spec.runArgs.at(-1)).toBe(base.image);
+    expect(spec.runArgs.join(" ")).not.toMatch(/--privileged|--no-sandbox|unconfined|--network=host|--ipc=host/);
+  });
+
+  it("refuses paths and displays that docker would misread", () => {
+    expect(() => buildBrowserContainerSpec({ ...base, profileDir: "/tmp/a,target=/etc" })).toThrow(/cannot mount/);
+    expect(() => buildBrowserContainerSpec({ ...base, display: "host:0" })).toThrow(/local display/);
   });
 });

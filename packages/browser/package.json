@@ -14,7 +14,7 @@
     }
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --clean && node -e \"require('node:fs').copyFileSync('src/supervisor-main.js','dist/supervisor-main.js')\""
+    "build": "tsup src/index.ts --format esm --dts --clean && node -e \"require('node:fs').copyFileSync('src/supervisor-main.js','dist/supervisor-main.js');require('node:fs').cpSync('src/browser-container','dist/browser-container',{recursive:true})\""
   },
   "dependencies": {
     "@pickforge/lab-core": "*",

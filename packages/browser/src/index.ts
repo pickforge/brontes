@@ -17,6 +17,14 @@ export {
 export { buildChromeArgs, type BuildChromeArgsOptions } from "./args.js";
 
 export {
+  CONTAINER_SESSION_LABEL,
+  browserContainerImage,
+  buildBrowserContainerSpec,
+  removeBrowserContainers,
+  type BrowserContainerSpec,
+} from "./container.js";
+
+export {
   buildSupervisedBrowserCommand,
   resolveSupervisorScript,
   type SupervisedBrowserCommand,

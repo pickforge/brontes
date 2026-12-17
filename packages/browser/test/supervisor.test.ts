@@ -781,3 +781,55 @@ describe("browser supervisor plain handoff", { timeout: 20_000 }, () => {
     expect(fs.existsSync(cdpPaths(bridge.dir).endpointFile)).toBe(false);
   });
 });
+
+/**
+ * A `docker` stand-in for container isolation (#621). `run` logs the
+ * container name and starts the pipe browser with the container's stdin and
+ * stdout as fds 3 and 4, as the image entrypoint does. Like Chrome in a new
+ * container, it refuses a profile that still holds a SingletonLock, then
+ * takes the lock under its own hostname.
+ */
+function writeFakeDocker(dir: string): string {
+  const docker = path.join(dir, "docker");
+  fs.writeFileSync(docker, [
+    "#!/bin/sh",
+    'dir=$(dirname "$0")',
+    'case "$1" in ps|rm) exit 0 ;; esac',
+    'shift 2; [ "$1" = --interactive ] && shift',
+    'echo "$2" >> "$dir/containers.log"; shift 3',
+    '[ -L "$dir/profile/SingletonLock" ] && exit 21',
+    'ln -s "container-$$-7" "$dir/profile/SingletonLock"',
+    `exec ${JSON.stringify(process.execPath)} "$dir/pipe-browser.cjs" "$@" 3<&0 4>&1 0</dev/null 1>&2`,
+  ].join("\n"), { mode: 0o755 });
+  return docker;
+}
+
+describe("browser supervisor in a container", { timeout: 20_000 }, () => {
+  it("carries DevTools over the container's stdio and frees the profile lock for each relaunch", async () => {
+    const dir = temporaryDirectory();
+    writePipeBrowser(dir);
+    fs.mkdirSync(path.join(dir, "profile"));
+    // An earlier container that exited left its lock behind.
+    fs.symlinkSync("container-1-7", path.join(dir, "profile", "SingletonLock"));
+    const paths = cdpPaths(dir);
+    const command = buildSupervisedBrowserCommand(process.execPath, writeFakeDocker(dir), handoffArgs(dir), paths);
+    const spec = { namePrefix: "pickforge-s1", profileDir: path.join(dir, "profile"), runArgs: ["fake-image"] };
+    const child = spawn(command.command, command.args, {
+      detached: true,
+      env: { ...process.env, PICKFORGE_BROWSER_CONTAINER: JSON.stringify(spec) },
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    supervisors.push(child);
+    const waited = await waitForCdpEndpoint({ endpointFile: paths.endpointFile, timeoutMs: 10_000, isAlive: () => child.exitCode === null });
+    if (!waited.ok) throw new Error(`bridge did not start: ${JSON.stringify(waited)}`);
+    const bridge: Bridge = { dir, child, endpoint: waited.endpoint, commands: () => [] };
+    holdHumanLease(bridge);
+
+    expect(await readDevToolsBrowserVersion(waited.endpoint.socketPath)).toBe("Chrome/1.2.3");
+    expect(await requestCdpSupervisorMode(waited.endpoint.socketPath, "plain")).toBe("plain");
+    expect(await requestCdpSupervisorMode(waited.endpoint.socketPath, "cdp")).toBe("cdp");
+    expect(await readDevToolsBrowserVersion(waited.endpoint.socketPath)).toBe("Chrome/1.2.3");
+    expect(fs.readFileSync(path.join(dir, "containers.log"), "utf8").trim().split("\n"))
+      .toEqual(["pickforge-s1-1", "pickforge-s1-2", "pickforge-s1-3"]);
+  });
+});

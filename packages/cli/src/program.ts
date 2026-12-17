@@ -148,6 +148,10 @@ function registerSessionCommands(program: Command): void {
             .makeOptionMandatory(),
         )
         .option("--profile <name>", "browser: persistent named login profile")
+        .addOption(
+          new Option("--isolation <mode>", "browser: run Chrome on the host or in a Docker container")
+            .choices(["host", "container"]),
+        )
         .option("--title <text>", "activity title that viewers show for the session")
         .option("--width <pixels>", "desktop display width")
         .option("--height <pixels>", "desktop display height")

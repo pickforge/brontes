@@ -76,6 +76,8 @@ export interface BrowserSessionInfo {
    * absent when the endpoint could not be read.
    */
   browserVersion?: string;
+  /** Set when Chrome runs in a Docker container; the display stays on the host (#621). */
+  isolation?: "container";
 }
 
 export interface SessionRecord {

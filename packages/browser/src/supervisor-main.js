@@ -21,7 +21,7 @@
  * argv: <endpoint file> <socket path> <browser binary> [browser args...]
  * The last browser arg is the start URL, as buildChromeArgs puts it.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -55,10 +55,42 @@ import { WebSocketServer } from "ws";
  * @property {boolean} exited
  * @property {number} code
  * @property {Promise<void>} exit Resolves once the child exited.
+ * @property {string} [containerName] Set when the child is a `docker run` client.
  */
 
 const [endpointFile, socketPath, binary, ...args] = process.argv.slice(2);
 if (!endpointFile || !socketPath || !binary) process.exit(127);
+
+/**
+ * Container isolation (#621): `binary` is `docker`, and each launch runs
+ * Chrome in a new container. The container's stdin and stdout carry the
+ * DevTools pipe, so the rest of the supervisor is the same.
+ * @returns {{ namePrefix: string, profileDir: string, runArgs: string[] } | undefined}
+ */
+function readContainerSpec() {
+  const raw = process.env.PICKFORGE_BROWSER_CONTAINER;
+  delete process.env.PICKFORGE_BROWSER_CONTAINER;
+  if (raw === undefined || raw === "") return undefined;
+  const spec = JSON.parse(raw);
+  if (!isNonEmptyString(spec?.namePrefix)) throw new Error("Invalid browser container name prefix");
+  if (!isNonEmptyString(spec.profileDir) || !path.isAbsolute(spec.profileDir)) {
+    throw new Error("Invalid browser container profile directory");
+  }
+  if (!Array.isArray(spec.runArgs) || !spec.runArgs.every(isString)) throw new Error("Invalid browser container run args");
+  return spec;
+}
+
+/** @param {unknown} value */
+function isString(value) {
+  return typeof value === "string";
+}
+
+/** @param {unknown} value */
+function isNonEmptyString(value) {
+  return typeof value === "string" && value !== "";
+}
+const container = readContainerSpec();
+let containerLaunches = 0;
 
 /** Largest CDP message accepted from Chrome; the same limit as puppeteer. */
 const MAX_MESSAGE_BYTES = 256 * 1024 * 1024;
@@ -195,13 +227,29 @@ function forwardBrowserStderr(stream) {
  * @returns {Browser}
  */
 function spawnBrowser(argv, withPipe) {
-  const child = spawn(binary, argv, {
-    env: process.env,
-    shell: false,
-    stdio: withPipe ? ["inherit", "inherit", "pipe", "pipe", "pipe"] : ["inherit", "inherit", "pipe"],
-  });
+  if (container !== undefined) clearContainerSingletons(container);
+  const containerName = container === undefined ? undefined : `${container.namePrefix}-${++containerLaunches}`;
+  const child = containerName === undefined
+    ? spawn(binary, argv, {
+      env: process.env,
+      shell: false,
+      stdio: withPipe ? ["inherit", "inherit", "pipe", "pipe", "pipe"] : ["inherit", "inherit", "pipe"],
+    })
+    : spawn(binary, [
+      "run",
+      "--rm",
+      ...(withPipe ? ["--interactive"] : []),
+      "--name",
+      containerName,
+      ...(/** @type {{ runArgs: string[] }} */ (container).runArgs),
+      ...argv,
+    ], {
+      env: process.env,
+      shell: false,
+      stdio: withPipe ? ["pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"],
+    });
   /** @type {Browser} */
-  const started = { process: child, pipe: undefined, exited: false, code: 1, exit: Promise.resolve() };
+  const started = { process: child, pipe: undefined, exited: false, code: 1, exit: Promise.resolve(), containerName };
   started.exit = new Promise((resolve) => {
     /** @param {number} code */
     const done = (code) => {
@@ -445,8 +493,8 @@ function frameReader() {
 function openPipe(child) {
   /** @type {Pipe} */
   const opened = {
-    toChrome: /** @type {Writable} */ (child.stdio[3]),
-    fromChrome: /** @type {Readable} */ (child.stdio[4]),
+    toChrome: /** @type {Writable} */ (container === undefined ? child.stdio[3] : child.stdin),
+    fromChrome: /** @type {Readable} */ (container === undefined ? child.stdio[4] : child.stdout),
   };
   // Chrome's own end of the pipe closing is reported on the read side.
   opened.toChrome.on("error", () => {});
@@ -915,6 +963,42 @@ async function stopWithin(target, ask) {
   if (await exitsWithin(target, STOP_TIMEOUT_MS)) return;
   target.process.kill("SIGKILL");
   await target.exit;
+  removeContainer(target);
+}
+
+/**
+ * Chrome's profile lock names the host and the pid. Each container has its
+ * own hostname, so a new container would take the last one's lock as held
+ * by another computer and refuse the profile. Remove the lock only when no
+ * container of this session runs, so two browsers never share the profile.
+ * @param {{ namePrefix: string, profileDir: string }} spec
+ */
+function clearContainerSingletons(spec) {
+  const running = spawnSync(binary, ["ps", "--quiet", "--filter", `name=^/${spec.namePrefix}-`], {
+    env: process.env,
+    encoding: "utf8",
+    timeout: STOP_TIMEOUT_MS,
+  });
+  if (running.status !== 0 || running.stdout.trim() !== "") return;
+  for (const name of ["SingletonLock", "SingletonSocket", "SingletonCookie", "DevToolsActivePort"]) {
+    // rmSync removes a symlink itself and never follows it.
+    fs.rmSync(path.join(spec.profileDir, name), { force: true });
+  }
+}
+
+/**
+ * A killed `docker run` client leaves its container running. Remove it, so
+ * the profile is free for the next launch. Teardown removes any leftover.
+ * @param {Browser} target
+ */
+function removeContainer(target) {
+  if (target.containerName === undefined) return;
+  const removed = spawnSync(binary, ["rm", "--force", target.containerName], {
+    env: process.env,
+    stdio: "ignore",
+    timeout: STOP_TIMEOUT_MS,
+  });
+  if (removed.status !== 0) console.error(`Failed to remove browser container ${target.containerName}`);
 }
 
 /**
