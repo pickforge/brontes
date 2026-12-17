@@ -20,11 +20,34 @@ import { findOnPath } from "@pickforge/lab-desktop-linux";
 export const CONTAINER_SESSION_LABEL = "dev.pickforge.lab.session";
 /** Set at record creation, so cleanup finds containers before the browser info exists. */
 export const BROWSER_ISOLATION_META_KEY = "browserIsolation";
+/** The Docker daemon the session's containers run on, so cleanup reaches the same one. */
+export const BROWSER_DOCKER_META_KEY = "browserDocker";
 export const CONTAINER_PROFILE_DIR = "/data/profile";
 export const CONTAINER_NETWORK = "pickforge-lab-browser";
 const IMAGE_REPOSITORY = "pickforge/lab-browser";
 const CONTEXT_FILES = ["Dockerfile", "pickforge-chrome", "seccomp.json"] as const;
+/** The files the image is built from. The seccomp profile is applied at run time. */
+const IMAGE_FILES = ["Dockerfile", "pickforge-chrome"] as const;
 const DOCKER_TIMEOUT_MS = 30_000;
+const DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/** Chrome switches that turn its sandbox off. The container keeps it on. */
+const SANDBOX_OFF_SWITCHES = [
+  "--no-sandbox",
+  "--disable-setuid-sandbox",
+  "--disable-namespace-sandbox",
+  "--disable-seccomp-filter-sandbox",
+  "--no-zygote-sandbox",
+] as const;
+
+/**
+ * One Docker daemon, pinned at session creation: the CLI binary and the
+ * variables that select the daemon. Later `docker context use` or another
+ * shell's `DOCKER_CONTEXT` cannot point cleanup at a different daemon.
+ */
+export interface DockerTarget {
+  binary: string;
+  env: Record<string, string>;
+}
 const IMAGE_BUILD_TIMEOUT_MS = 15 * 60_000;
 
 /** What the supervisor needs to start one browser container. */
@@ -51,7 +74,7 @@ export function resolveBrowserContainerContext(moduleUrl: string = import.meta.u
 /** The image tag follows the build context, so a changed Dockerfile builds a new image. */
 export function browserContainerImage(contextDir: string): string {
   const hash = crypto.createHash("sha256");
-  for (const name of CONTEXT_FILES) {
+  for (const name of IMAGE_FILES) {
     hash.update(name).update("\0").update(fs.readFileSync(path.join(contextDir, name))).update("\0");
   }
   return `${IMAGE_REPOSITORY}:${hash.digest("hex").slice(0, 16)}`;
@@ -70,39 +93,109 @@ function commandError(what: string, result: { stderr: string; stdout: string }):
   return new Error(detail === "" ? what : `${what}: ${detail}`);
 }
 
+/** Refuse Chrome switches that would turn the container's sandbox off. */
+export function assertContainerSandboxArgs(extraArgs: readonly string[] | undefined): void {
+  const off = extraArgs?.find((arg) => SANDBOX_OFF_SWITCHES.some((name) => arg === name || arg.startsWith(`${name}=`)));
+  if (off !== undefined) throw new Error(`Container sessions keep Chrome's sandbox on; remove ${off}`);
+}
+
+/** Run one Docker CLI command against the pinned daemon only. */
+function docker(
+  target: DockerTarget,
+  args: string[],
+  opts: { timeoutMs?: number; maxOutputBytes?: number; signal?: AbortSignal | undefined } = {},
+) {
+  return runCommand(target.binary, args, {
+    env: target.env,
+    cleanEnv: true,
+    timeoutMs: opts.timeoutMs ?? DOCKER_TIMEOUT_MS,
+    ...(opts.maxOutputBytes === undefined ? {} : { maxOutputBytes: opts.maxOutputBytes }),
+    ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+  });
+}
+
+/** The process env for the Docker CLI: the pinned daemon plus a home and PATH. */
+function dockerProcessEnv(pinned: Record<string, string>, source: EnvLike): Record<string, string> {
+  return { PATH: source.PATH ?? DEFAULT_PATH, HOME: source.HOME ?? os.homedir(), ...pinned };
+}
+
+/**
+ * Pin the daemon the user's environment selects now: `DOCKER_HOST` with its
+ * TLS settings, or else the current context by name, with its config dir.
+ */
+export async function resolveDockerTarget(source: EnvLike, signal?: AbortSignal): Promise<DockerTarget> {
+  const binary = requireDockerBinary(source);
+  const home = source.HOME ?? os.homedir();
+  const pinned: Record<string, string> = { DOCKER_CONFIG: source.DOCKER_CONFIG ?? path.join(home, ".docker") };
+  for (const name of ["DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"]) {
+    const value = source[name];
+    if (value !== undefined && value !== "") pinned[name] = value;
+  }
+  if (pinned.DOCKER_HOST === undefined) {
+    const context = source.DOCKER_CONTEXT;
+    if (context !== undefined && context !== "") {
+      pinned.DOCKER_CONTEXT = context;
+    } else {
+      const shown = await docker({ binary, env: dockerProcessEnv(pinned, source) }, ["context", "show"], { signal });
+      signal?.throwIfAborted();
+      if (!shown.ok || shown.stdout.trim() === "") throw commandError("Failed to read the current Docker context", shown);
+      pinned.DOCKER_CONTEXT = shown.stdout.trim();
+    }
+  }
+  return { binary, env: dockerProcessEnv(pinned, source) };
+}
+
+/** The pinned daemon variables to store in a session record and pass to the supervisor. */
+export function dockerSelection(target: DockerTarget): Record<string, string> {
+  return Object.fromEntries(Object.entries(target.env).filter(([name]) => name.startsWith("DOCKER_")));
+}
+
 /** Build the browser image once per context hash. */
 export async function ensureBrowserContainerImage(
-  docker: string,
+  target: DockerTarget,
   contextDir: string,
-  env: EnvLike,
   signal?: AbortSignal,
 ): Promise<string> {
   const image = browserContainerImage(contextDir);
-  const inspect = await runCommand(docker, ["image", "inspect", "--format", "{{.Id}}", image], {
-    env,
-    timeoutMs: DOCKER_TIMEOUT_MS,
-    ...(signal === undefined ? {} : { signal }),
-  });
+  const inspect = await docker(target, ["image", "inspect", "--format", "{{.Id}}", image], { signal });
+  signal?.throwIfAborted();
   if (inspect.ok) return image;
+  // Build only for a missing image. A hung or unreachable daemon fails here.
+  if (!/no such image/i.test(inspect.stderr)) throw commandError(`Failed to inspect the browser image ${image}`, inspect);
   console.error(`Building the browser container image ${image}; this runs once.`);
-  const build = await runCommand(docker, ["build", "--tag", image, contextDir], {
-    env,
+  const build = await docker(target, ["build", "--tag", image, contextDir], {
     timeoutMs: IMAGE_BUILD_TIMEOUT_MS,
     maxOutputBytes: 1024 * 1024,
-    ...(signal === undefined ? {} : { signal }),
+    signal,
   });
+  signal?.throwIfAborted();
   if (!build.ok) throw commandError(`Failed to build the browser container image ${image}`, build);
   return image;
 }
 
+const NETWORK_SHAPE = "{{.Driver}} {{index .Options \"com.docker.network.bridge.enable_icc\"}}";
+
+/** Accept the network only as a bridge with inter-container traffic off. */
+async function inspectBrowserNetwork(target: DockerTarget, signal?: AbortSignal): Promise<"ok" | "missing"> {
+  const inspect = await docker(target, ["network", "inspect", "--format", NETWORK_SHAPE, CONTAINER_NETWORK], { signal });
+  signal?.throwIfAborted();
+  if (!inspect.ok) {
+    if (/not found|no such network/i.test(inspect.stderr)) return "missing";
+    throw commandError(`Failed to inspect the Docker network ${CONTAINER_NETWORK}`, inspect);
+  }
+  if (inspect.stdout.trim() !== "bridge false") {
+    throw new Error(
+      `The Docker network ${CONTAINER_NETWORK} exists but is not a bridge with inter-container traffic off ` +
+        `(${inspect.stdout.trim()}); remove it and retry`,
+    );
+  }
+  return "ok";
+}
+
 /** An ICC-disabled bridge: browser containers reach the internet, not each other. */
-export async function ensureBrowserContainerNetwork(docker: string, env: EnvLike): Promise<string> {
-  const inspect = await runCommand(docker, ["network", "inspect", "--format", "{{.Name}}", CONTAINER_NETWORK], {
-    env,
-    timeoutMs: DOCKER_TIMEOUT_MS,
-  });
-  if (inspect.ok) return CONTAINER_NETWORK;
-  const create = await runCommand(docker, [
+export async function ensureBrowserContainerNetwork(target: DockerTarget, signal?: AbortSignal): Promise<string> {
+  if (await inspectBrowserNetwork(target, signal) === "ok") return CONTAINER_NETWORK;
+  const create = await docker(target, [
     "network",
     "create",
     "--driver",
@@ -110,14 +203,10 @@ export async function ensureBrowserContainerNetwork(docker: string, env: EnvLike
     "--opt",
     "com.docker.network.bridge.enable_icc=false",
     CONTAINER_NETWORK,
-  ], { env, timeoutMs: DOCKER_TIMEOUT_MS });
-  if (create.ok) return CONTAINER_NETWORK;
-  // Another session may have created it in the meantime.
-  const again = await runCommand(docker, ["network", "inspect", "--format", "{{.Name}}", CONTAINER_NETWORK], {
-    env,
-    timeoutMs: DOCKER_TIMEOUT_MS,
-  });
-  if (again.ok) return CONTAINER_NETWORK;
+  ], { signal });
+  signal?.throwIfAborted();
+  // Another session may have created it in the meantime; check it either way.
+  if (await inspectBrowserNetwork(target, signal) === "ok") return CONTAINER_NETWORK;
   throw commandError(`Failed to create the Docker network ${CONTAINER_NETWORK}`, create);
 }
 
@@ -129,8 +218,8 @@ export function xDisplaySocket(display: string): string {
 }
 
 function bindMount(source: string, target: string): string {
-  // `--mount` splits on commas and `=`; refuse paths it would misread.
-  if (!path.isAbsolute(source) || /[,=\n]/.test(source)) {
+  // `--mount` is CSV split on commas and `=`; refuse paths it would misread.
+  if (!path.isAbsolute(source) || /[,="\n]/.test(source)) {
     throw new Error(`Container isolation cannot mount this path: ${JSON.stringify(source)}`);
   }
   return `type=bind,source=${source},target=${target}`;
@@ -155,6 +244,8 @@ export function buildBrowserContainerSpec(opts: BrowserContainerSpecOptions): Br
   const gid = opts.gid ?? os.userInfo().gid;
   const runArgs = [
     "--init",
+    // The DevTools pipe is the container's stdout; keep page data out of Docker's logs.
+    "--log-driver=none",
     "--label",
     `${CONTAINER_SESSION_LABEL}=${opts.sessionId}`,
     "--user",
@@ -184,28 +275,54 @@ export function buildBrowserContainerSpec(opts: BrowserContainerSpecOptions): Br
   return { namePrefix: `pickforge-${opts.sessionId}`, profileDir: opts.profileDir, runArgs };
 }
 
-/**
- * Remove every container of a session, running or not. Teardown and the
- * reaper call it even when the supervisor died and could not clean up.
- */
-export async function removeBrowserContainers(
+/** The pinned daemon of a session record, or the current environment's for older records. */
+export function sessionDockerTarget(record: SessionRecord): DockerTarget | undefined {
+  const stored = record.meta?.[BROWSER_DOCKER_META_KEY];
+  if (typeof stored === "object" && stored !== null) {
+    const { binary, env } = stored as { binary?: unknown; env?: unknown };
+    if (typeof binary === "string" && typeof env === "object" && env !== null &&
+        Object.values(env).every((value) => typeof value === "string")) {
+      return { binary, env: dockerProcessEnv(env as Record<string, string>, process.env) };
+    }
+  }
+  const binary = findOnPath("docker", process.env);
+  return binary === null ? undefined : { binary, env: { ...process.env } as Record<string, string> };
+}
+
+async function listSessionContainers(
+  target: DockerTarget,
   sessionId: string,
-  env: EnvLike,
-): Promise<Error | undefined> {
-  const docker = findOnPath("docker", env);
-  if (docker === null) return new Error(`Docker is gone; containers of session ${sessionId} may remain`);
-  const list = await runCommand(docker, [
+  signal?: AbortSignal,
+): Promise<string[] | Error> {
+  const list = await docker(target, [
     "ps",
     "--all",
     "--quiet",
     "--filter",
     `label=${CONTAINER_SESSION_LABEL}=${sessionId}`,
-  ], { env, timeoutMs: DOCKER_TIMEOUT_MS });
+  ], { signal });
   if (!list.ok) return commandError(`Failed to list containers of session ${sessionId}`, list);
-  const ids = list.stdout.split(/\s+/).filter((id) => /^[0-9a-f]{12,64}$/.test(id));
-  if (ids.length === 0) return undefined;
-  const removed = await runCommand(docker, ["rm", "--force", ...ids], { env, timeoutMs: DOCKER_TIMEOUT_MS });
-  return removed.ok ? undefined : commandError(`Failed to remove containers of session ${sessionId}`, removed);
+  return list.stdout.split(/\s+/).filter((id) => /^[0-9a-f]{12,64}$/.test(id));
+}
+
+/**
+ * Remove every container of a session, running or not. Teardown and the
+ * reaper call it even when the supervisor died and could not clean up.
+ */
+export async function removeBrowserContainers(
+  record: SessionRecord,
+  signal?: AbortSignal,
+): Promise<Error | undefined> {
+  const target = sessionDockerTarget(record);
+  if (target === undefined) return new Error(`Docker is gone; containers of session ${record.id} may remain`);
+  const ids = await listSessionContainers(target, record.id, signal);
+  if (ids instanceof Error || ids.length === 0) return ids instanceof Error ? ids : undefined;
+  const removed = await docker(target, ["rm", "--force", ...ids], { signal });
+  if (removed.ok) return undefined;
+  // `docker run --rm` may have removed them in the meantime.
+  const left = await listSessionContainers(target, record.id, signal);
+  if (Array.isArray(left) && left.length === 0) return undefined;
+  return commandError(`Failed to remove containers of session ${record.id}`, removed);
 }
 
 export function isContainerIsolated(record: SessionRecord): boolean {

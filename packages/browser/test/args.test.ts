@@ -85,6 +85,7 @@ describe("buildBrowserContainerSpec", () => {
     const spec = buildBrowserContainerSpec(base);
     expect(spec.namePrefix).toBe("pickforge-brow-1");
     expect(spec.runArgs).toEqual(expect.arrayContaining([
+      "--log-driver=none",
       "--cap-drop=ALL",
       "--security-opt=no-new-privileges:true",
       "seccomp=/opt/brontes/browser-container/seccomp.json",

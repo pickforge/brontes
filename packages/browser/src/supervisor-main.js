@@ -227,7 +227,15 @@ function forwardBrowserStderr(stream) {
  * @returns {Browser}
  */
 function spawnBrowser(argv, withPipe) {
-  if (container !== undefined) clearContainerSingletons(container);
+  if (container !== undefined) {
+    try {
+      claimContainerProfile(container);
+    } catch (error) {
+      // End the session like a failed CDP relaunch does; teardown removes the containers.
+      closing = true;
+      throw error;
+    }
+  }
   const containerName = container === undefined ? undefined : `${container.namePrefix}-${++containerLaunches}`;
   const child = containerName === undefined
     ? spawn(binary, argv, {
@@ -967,19 +975,46 @@ async function stopWithin(target, ask) {
 }
 
 /**
- * Chrome's profile lock names the host and the pid. Each container has its
- * own hostname, so a new container would take the last one's lock as held
- * by another computer and refuse the profile. Remove the lock only when no
- * container of this session runs, so two browsers never share the profile.
+ * Docker calls here block the event loop, so they get a short budget. A hung
+ * daemon then fails a relaunch in seconds instead of stalling the lease.
+ */
+const DOCKER_SYNC_TIMEOUT_MS = 5_000;
+
+/**
+ * @param {string[]} dockerArgs
+ * @returns {import("node:child_process").SpawnSyncReturns<string>}
+ */
+function dockerSync(dockerArgs) {
+  return spawnSync(binary, dockerArgs, { env: process.env, encoding: "utf8", timeout: DOCKER_SYNC_TIMEOUT_MS });
+}
+
+/**
+ * @param {string} namePrefix
+ * @returns {string[] | undefined} Ids of the session's containers in any state, or undefined when Docker fails.
+ */
+function sessionContainers(namePrefix) {
+  const listed = dockerSync(["ps", "--all", "--quiet", "--filter", `name=^/${namePrefix}-`]);
+  return listed.status === 0 ? listed.stdout.split(/\s+/).filter((id) => id !== "") : undefined;
+}
+
+/**
+ * Make the profile safe for the next container. A previous container is
+ * removed first, and the launch fails if one may still run, so two browsers
+ * never share the profile. Chrome's profile lock names the host and the pid,
+ * and each container has its own hostname, so the next container would take
+ * the last one's lock as held by another computer. Once no container runs,
+ * the lock is stale and is removed.
  * @param {{ namePrefix: string, profileDir: string }} spec
  */
-function clearContainerSingletons(spec) {
-  const running = spawnSync(binary, ["ps", "--quiet", "--filter", `name=^/${spec.namePrefix}-`], {
-    env: process.env,
-    encoding: "utf8",
-    timeout: STOP_TIMEOUT_MS,
-  });
-  if (running.status !== 0 || running.stdout.trim() !== "") return;
+function claimContainerProfile(spec) {
+  let ids = sessionContainers(spec.namePrefix);
+  if (ids !== undefined && ids.length > 0) {
+    dockerSync(["rm", "--force", ...ids]);
+    ids = sessionContainers(spec.namePrefix);
+  }
+  if (ids === undefined || ids.length > 0) {
+    throw new Error("A previous browser container of this session may still run; refusing to share its profile");
+  }
   for (const name of ["SingletonLock", "SingletonSocket", "SingletonCookie", "DevToolsActivePort"]) {
     // rmSync removes a symlink itself and never follows it.
     fs.rmSync(path.join(spec.profileDir, name), { force: true });
@@ -993,11 +1028,7 @@ function clearContainerSingletons(spec) {
  */
 function removeContainer(target) {
   if (target.containerName === undefined) return;
-  const removed = spawnSync(binary, ["rm", "--force", target.containerName], {
-    env: process.env,
-    stdio: "ignore",
-    timeout: STOP_TIMEOUT_MS,
-  });
+  const removed = dockerSync(["rm", "--force", target.containerName]);
   if (removed.status !== 0) console.error(`Failed to remove browser container ${target.containerName}`);
 }
 

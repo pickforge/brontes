@@ -57,14 +57,18 @@ import {
 } from "./devtools.js";
 import { buildSupervisedBrowserCommand } from "./supervisor.js";
 import {
+  BROWSER_DOCKER_META_KEY,
   BROWSER_ISOLATION_META_KEY,
+  assertContainerSandboxArgs,
+  dockerSelection,
+  resolveDockerTarget,
+  type DockerTarget,
   CONTAINER_PROFILE_DIR,
   buildBrowserContainerSpec,
   ensureBrowserContainerImage,
   ensureBrowserContainerNetwork,
   isContainerIsolated,
   removeBrowserContainers,
-  requireDockerBinary,
   resolveBrowserContainerContext,
 } from "./container.js";
 import {
@@ -393,7 +397,7 @@ interface BrowserCreationContext {
   logDir: string;
   layout: BrowserRuntimeLayout;
   profileDir: string;
-  container?: { contextDir: string; image: string; network: string };
+  container?: { contextDir: string; image: string; network: string; docker: DockerTarget };
 }
 
 interface BrowserCreationState {
@@ -428,17 +432,16 @@ async function launchBrowserDaemon(
     sourceEnv: ctx.spawnEnv,
   });
   if (ctx.container !== undefined) {
+    const { docker, ...container } = ctx.container;
     const spec = buildBrowserContainerSpec({
       sessionId: ctx.record.id,
       display: xvfb.display,
       profileDir: ctx.profileDir,
-      ...ctx.container,
+      ...container,
     });
     childEnv.PICKFORGE_BROWSER_CONTAINER = JSON.stringify(spec);
-    for (const name of ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"]) {
-      const value = ctx.spawnEnv[name];
-      if (value !== undefined && value !== "") childEnv[name] = value;
-    }
+    // The supervisor's own HOME is the session's, so pin the daemon explicitly.
+    Object.assign(childEnv, dockerSelection(docker));
   }
   assertNotAborted(ctx.opts.signal);
   const supervised = buildSupervisedBrowserCommand(
@@ -633,7 +636,7 @@ async function failBrowserCreation(
   }
   let browserGone = await stopFailedBrowser(state);
   if (ctx.container !== undefined) {
-    browserGone = await removeBrowserContainers(ctx.record.id, ctx.spawnEnv) === undefined && browserGone;
+    browserGone = await removeBrowserContainers(ctx.record) === undefined && browserGone;
   }
   state.browserDaemon?.release();
   const xvfbGone = await stopFailedXvfb(state, browserGone);
@@ -754,11 +757,17 @@ async function recoverProfileStartup(name: string | undefined, registryEnv: EnvL
   }
 }
 
-/** The record's meta: the named profile and the isolation, so cleanup knows both from the start. */
-function browserSessionMeta(profile: string | undefined, isolated: boolean): { meta?: Record<string, unknown> } {
+/** The record's meta: the named profile, and the isolation and daemon, so cleanup knows them from the start. */
+function browserSessionMeta(
+  profile: string | undefined,
+  docker: DockerTarget | undefined,
+): { meta?: Record<string, unknown> } {
   const meta: Record<string, unknown> = {};
   if (profile !== undefined) meta.browserProfile = profile;
-  if (isolated) meta[BROWSER_ISOLATION_META_KEY] = "container";
+  if (docker !== undefined) {
+    meta[BROWSER_ISOLATION_META_KEY] = "container";
+    meta[BROWSER_DOCKER_META_KEY] = { binary: docker.binary, env: dockerSelection(docker) };
+  }
   return Object.keys(meta).length === 0 ? {} : { meta };
 }
 
@@ -782,11 +791,14 @@ async function prepareBrowserLaunch(
   if (opts.profile !== undefined) {
     throw new Error("Container sessions use a fresh profile for now; drop --profile or use host isolation (#621)");
   }
-  const docker = requireDockerBinary(spawnEnv);
+  assertContainerSandboxArgs(opts.extraArgs);
+  const docker = await resolveDockerTarget(spawnEnv, opts.signal);
   const contextDir = resolveBrowserContainerContext();
-  const image = await ensureBrowserContainerImage(docker, contextDir, spawnEnv, opts.signal);
-  const network = await ensureBrowserContainerNetwork(docker, spawnEnv);
-  return { binaryPath: docker, container: { contextDir, image, network } };
+  const [image, network] = await Promise.all([
+    ensureBrowserContainerImage(docker, contextDir, opts.signal),
+    ensureBrowserContainerNetwork(docker, opts.signal),
+  ]);
+  return { binaryPath: docker.binary, container: { contextDir, image, network, docker } };
 }
 
 /**
@@ -804,7 +816,6 @@ export async function createBrowserSession(
   assertNotAborted(opts.signal);
   if (opts.profile !== undefined) validateBrowserProfileName(opts.profile);
   const { binaryPath, container } = await prepareBrowserLaunch(opts, spawnEnv);
-  const isolated = container !== undefined;
 
   await recoverProfileStartup(opts.profile, registryEnv);
   await reapDeadRunningSessions(registryEnv, {
@@ -819,7 +830,7 @@ export async function createBrowserSession(
       type: "browser",
       projectDir: opts.projectDir,
       ...(opts.title === undefined ? {} : { title: opts.title }),
-      ...browserSessionMeta(opts.profile, isolated),
+      ...browserSessionMeta(opts.profile, container?.docker),
     },
     registryEnv,
   );
@@ -1000,7 +1011,7 @@ export async function teardownBrowserSession(
       const failures: Error[] = [];
       const browser = record.browser;
       await closeNamedProfileBrowser(record, registryEnv, options.signal);
-      const { gone, error: groupError } = await stopBrowserGroup(
+      const { gone: groupGone, error: groupError } = await stopBrowserGroup(
         browser === undefined
           ? undefined
           : {
@@ -1010,7 +1021,7 @@ export async function teardownBrowserSession(
       );
       if (groupError !== undefined) {
         failures.push(groupError);
-      } else if (!gone) {
+      } else if (!groupGone) {
         failures.push(
           new Error(
             `Chrome process group (pid ${browser?.browserPid ?? "unknown"}) could not be verified as gone`,
@@ -1018,10 +1029,12 @@ export async function teardownBrowserSession(
         );
       }
 
-      if (isContainerIsolated(record)) {
-        const containerError = await removeBrowserContainers(id, registryEnv);
-        if (containerError !== undefined) failures.push(containerError);
-      }
+      // A container that may still run keeps the display and the profile alive.
+      const containerError = isContainerIsolated(record)
+        ? await removeBrowserContainers(record, options.signal)
+        : undefined;
+      if (containerError !== undefined) failures.push(containerError);
+      const gone = groupGone && containerError === undefined;
       failures.push(...await stopSessionViewer(id, record.desktop, registryEnv));
       await stopBrowserVnc(record, gone, registryEnv, failures);
       await stopBrowserDisplay(record, gone, failures);
