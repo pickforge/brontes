@@ -27,6 +27,7 @@ import {
   TAKEOVER_BUSY_ERROR_CODE,
   jsonRpcRequestId,
   relayErrorResponse,
+  type RelayErrorCode,
 } from "./devtools-errors.js";
 import {
   createDevtoolsEvidenceRecorder,
@@ -712,6 +713,7 @@ function detachRelaySignalHandlers(termination: RelayTermination): void {
 type RelayRace =
   | { kind: "exit"; value: RelayExit }
   | { kind: "input-closed"; permits: DevtoolsPermitGate }
+  | { kind: "takeover-interrupted"; permits: DevtoolsPermitGate }
   | { kind: "child-error"; error: unknown }
   | { kind: "error"; error: unknown };
 
@@ -733,7 +735,10 @@ async function raceRelayOutcome(
     failedPump.catch((error: unknown) => ({ kind: "error" as const, error })),
     ...(permits === undefined
       ? []
-      : [permits.inputClosed.then(() => ({ kind: "input-closed" as const, permits }))]),
+      : [
+          permits.inputClosed.then(() => ({ kind: "input-closed" as const, permits })),
+          permits.takeoverInterrupted.then(() => ({ kind: "takeover-interrupted" as const, permits })),
+        ]),
   ]);
 }
 
@@ -842,12 +847,13 @@ async function endRelayForClosedInput(
   timeoutMs: number,
   permits: DevtoolsPermitGate,
   output: Writable,
+  errorCode: RelayErrorCode = SESSION_ENDED_ERROR_CODE,
 ): Promise<RelayExit> {
   pumps.inputAbort.abort();
   const stopped = await stopChild(child, exited, timeoutMs);
   await permits.close();
   await settleRelayPumps(pumps);
-  for (const message of permits.takeUnanswered()) {
+  for (const message of permits.takeUnanswered(errorCode)) {
     await writeWithBackpressure(output, serializeJsonRpcMessage(message)).catch(() => {});
   }
   return stopped;
@@ -889,8 +895,12 @@ export async function runDevtoolsMcpRelay(
   attachRelaySignalHandlers(child, timeoutMs, termination);
   try {
     const outcome = await raceRelayOutcome(exit, pumps, opts.permits);
-    if (outcome.kind === "input-closed") {
+    if (outcome.kind === "input-closed" || outcome.kind === "takeover-interrupted") {
       termination.requested = true;
+      const code =
+        outcome.kind === "takeover-interrupted"
+          ? TAKEOVER_BUSY_ERROR_CODE
+          : SESSION_ENDED_ERROR_CODE;
       return await endRelayForClosedInput(
         child,
         pumps,
@@ -898,6 +908,7 @@ export async function runDevtoolsMcpRelay(
         timeoutMs,
         outcome.permits,
         output,
+        code,
       );
     }
     if (outcome.kind === "child-error") {

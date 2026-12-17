@@ -31,16 +31,13 @@ interface ForwardedCall {
 /**
  * Agent permits for DevTools relay calls (pickforge/pickforge#454). Each
  * forwarded `tools/call` holds a permit until the child answers it, so
- * session teardown waits for relay calls before it stops Chrome.
+ * session teardown and human takeover wait for relay calls before proceeding.
  *
- * DevTools calls can outlast the 5 s drains of takeover and the reaper, so
- * the gate watches the session while a call is unanswered. When teardown
- * closes input, `inputClosed` resolves and the relay stops its child. When a
- * human lease appears, the gate releases its permits at once so takeover can
- * drain. That call can still finish during human control, as before.
- *
- * A call the client cancels gets no response, but the child may still run it,
- * so it keeps its permit until the relay ends, input closes or a lease appears.
+ * When teardown closes input, `inputClosed` resolves and the relay stops its
+ * child. When a human lease appears while a call is unanswered,
+ * `takeoverInterrupted` resolves so the relay stops the child BEFORE releasing
+ * permits, establishing a hard takeover barrier (no in-flight CDP call can
+ * mutate the browser during human control).
  */
 export interface DevtoolsPermitGate {
   /** Run last, after every other intercept: a pass forwards the call. */
@@ -49,8 +46,10 @@ export interface DevtoolsPermitGate {
   release(message: JsonRpcMessage): Promise<void>;
   /** Resolves when session input closes while a forwarded call is unanswered. */
   readonly inputClosed: Promise<void>;
-  /** Session-ended errors for every unanswered call. Call after the child's output settled. */
-  takeUnanswered(): JsonRpcMessage[];
+  /** Resolves when a human takeover lease starts while a forwarded call is unanswered. */
+  readonly takeoverInterrupted: Promise<void>;
+  /** Error responses for every unanswered call. Call after the child's output settled. */
+  takeUnanswered(code?: RelayErrorCode): JsonRpcMessage[];
   /** Release every held permit and stop watching. Idempotent; resolves once every release finished. */
   close(): Promise<void>;
 }
@@ -64,8 +63,11 @@ class PermitGate implements DevtoolsPermitGate {
   private readonly calls = new Map<RequestId, ForwardedCall[]>();
   private readonly closedInput = createDeferred<void>();
   readonly inputClosed = this.closedInput.promise;
+  private readonly interruptedTakeover = createDeferred<void>();
+  readonly takeoverInterrupted = this.interruptedTakeover.promise;
   private ended = false;
   private inputWasClosed = false;
+  private takeoverWasTriggered = false;
   private closed = false;
   private watching = false;
   /** Every release of held permits started so far. */
@@ -98,10 +100,10 @@ class PermitGate implements DevtoolsPermitGate {
     if (permit !== undefined) await releaseAgentPermit(permit).catch(() => {});
   }
 
-  takeUnanswered(): JsonRpcMessage[] {
+  takeUnanswered(code: RelayErrorCode = SESSION_ENDED_ERROR_CODE): JsonRpcMessage[] {
     const unanswered: JsonRpcMessage[] = [];
     for (const [id, queue] of this.calls) {
-      unanswered.push(...queue.map(() => relayErrorResponse(id, SESSION_ENDED_ERROR_CODE)));
+      unanswered.push(...queue.map(() => relayErrorResponse(id, code)));
     }
     this.calls.clear();
     return unanswered;
@@ -164,7 +166,7 @@ class PermitGate implements DevtoolsPermitGate {
   private async watch(): Promise<void> {
     // Watch while any call is unanswered, even after takeover released its
     // permit, so teardown still stops the child of a call that outlived it.
-    while (!this.closed && !this.inputWasClosed && this.calls.size > 0) {
+    while (!this.closed && !this.inputWasClosed && !this.takeoverWasTriggered && this.calls.size > 0) {
       await delay(this.watchMs, undefined, { ref: false });
       await this.checkSession().catch(() => {});
     }
@@ -187,7 +189,12 @@ class PermitGate implements DevtoolsPermitGate {
     const held = this.heldCalls();
     if (held.length === 0) return;
     if ((await checkHumanLeaseBusy(this.sessionId, this.env)) !== undefined) {
-      await this.releaseCalls(held);
+      // Only trigger the takeover barrier if at least one of the calls admitted
+      // before this lease check is still unanswered (not replaced by a post-lease call).
+      if (held.some((call) => call.permit !== undefined)) {
+        this.takeoverWasTriggered = true;
+        this.interruptedTakeover.resolve();
+      }
     }
   }
 

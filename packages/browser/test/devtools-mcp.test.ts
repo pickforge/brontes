@@ -729,7 +729,7 @@ describe("DevTools relay agent permits", () => {
     await run;
   });
 
-  it("lets takeover drain while a call is in flight and still forwards its response", async () => {
+  it("stops an in-flight CDP relay call before releasing permits on human takeover", async () => {
     const env = registryEnv();
     const session = await liveSession(env);
     const child = heldCallChild(env);
@@ -741,19 +741,14 @@ describe("DevTools relay agent permits", () => {
     expect(permitCount(session.record.id, env)).toBe(1);
 
     const lease = await acquireHumanLease(session.record.id, env);
+    await run;
     expect(permitCount(session.record.id, env)).toBe(0);
-    fs.writeFileSync(child.release, "");
-    await expect.poll(() => responses(output).length).toBe(1);
-    expect(responses(output)[0]).toEqual({ jsonrpc: "2.0", id: 1, result: { content: [] } });
-
-    input.write(call(2));
-    await expect.poll(() => responses(output).length).toBe(2);
-    expect(responses(output)[1]).toMatchObject({ id: 2, error: { code: TAKEOVER_BUSY_ERROR_CODE } });
+    expect(responses(output)).toMatchObject([
+      { id: 1, error: { code: TAKEOVER_BUSY_ERROR_CODE } },
+    ]);
     expect(seenIds(child)).toEqual([1]);
 
     await releaseHumanLease(session.record.id, lease.leaseId, env);
-    input.end();
-    await run;
     expect(permitCount(session.record.id, env)).toBe(0);
   });
 
