@@ -25,6 +25,7 @@ import {
   SESSION_CHECK_FAILED_ERROR_CODE,
   SESSION_ENDED_ERROR_CODE,
   TAKEOVER_BUSY_ERROR_CODE,
+  TAKEOVER_INTERRUPTED_ERROR_CODE,
   jsonRpcRequestId,
   relayErrorResponse,
   type RelayErrorCode,
@@ -60,6 +61,7 @@ export {
   SESSION_CHECK_FAILED_ERROR_CODE,
   SESSION_ENDED_ERROR_CODE,
   TAKEOVER_BUSY_ERROR_CODE,
+  TAKEOVER_INTERRUPTED_ERROR_CODE,
 } from "./devtools-errors.js";
 
 /**
@@ -899,7 +901,7 @@ export async function runDevtoolsMcpRelay(
       termination.requested = true;
       const code =
         outcome.kind === "takeover-interrupted"
-          ? TAKEOVER_BUSY_ERROR_CODE
+          ? TAKEOVER_INTERRUPTED_ERROR_CODE
           : SESSION_ENDED_ERROR_CODE;
       return await endRelayForClosedInput(
         child,

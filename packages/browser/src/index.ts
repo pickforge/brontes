@@ -78,6 +78,7 @@ export {
   SESSION_CHECK_FAILED_ERROR_CODE,
   SESSION_ENDED_ERROR_CODE,
   TAKEOVER_BUSY_ERROR_CODE,
+  TAKEOVER_INTERRUPTED_ERROR_CODE,
   createSessionEndedIntercept,
   createTakeoverBusyIntercept,
   resolveDevtoolsMcpExecutable,

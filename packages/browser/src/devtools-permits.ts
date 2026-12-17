@@ -35,9 +35,10 @@ interface ForwardedCall {
  *
  * When teardown closes input, `inputClosed` resolves and the relay stops its
  * child. When a human lease appears while a call is unanswered,
- * `takeoverInterrupted` resolves so the relay stops the child BEFORE releasing
- * permits, establishing a hard takeover barrier (no in-flight CDP call can
- * mutate the browser during human control).
+ * `takeoverInterrupted` resolves so the relay stops its child process and
+ * closes the CDP pipe BEFORE releasing permits (preventing any further queued
+ * CDP commands from being sent during human control; browser-side navigations
+ * or page scripts already accepted by Chrome may still settle asynchronously).
  */
 export interface DevtoolsPermitGate {
   /** Run last, after every other intercept: a pass forwards the call. */

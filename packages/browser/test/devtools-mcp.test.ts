@@ -24,6 +24,7 @@ import {
   SESSION_CHECK_FAILED_ERROR_CODE,
   SESSION_ENDED_ERROR_CODE,
   TAKEOVER_BUSY_ERROR_CODE,
+  TAKEOVER_INTERRUPTED_ERROR_CODE,
   createDevtoolsPermitGate,
   DEVTOOLS_PERMIT_WATCH_MS,
   createSessionEndedIntercept,
@@ -744,7 +745,7 @@ describe("DevTools relay agent permits", () => {
     await run;
     expect(permitCount(session.record.id, env)).toBe(0);
     expect(responses(output)).toMatchObject([
-      { id: 1, error: { code: TAKEOVER_BUSY_ERROR_CODE } },
+      { id: 1, error: { code: TAKEOVER_INTERRUPTED_ERROR_CODE } },
     ]);
     expect(seenIds(child)).toEqual([1]);
 
