@@ -45,6 +45,8 @@ interface LearnApiPayload {
   videoPath?: string;
   outDir?: string;
   ownerNote?: string;
+  expectedVersion?: number;
+  expectedDraftHash?: string;
   stepUpdates?: LearnEditPatch["stepUpdates"];
   removeStepIds?: string[];
   parameterUpdates?: LearnEditPatch["parameterUpdates"];
@@ -106,12 +108,13 @@ function withSkillMarkdown(
     : { ...snap, skillMarkdown: renderPortableSkillMarkdown(record, draft) };
 }
 
+/** Strictly scope viewer queries to demonstrations owned by this session (A6/O12). */
 async function latestSessionDemo(
   sessionId: string,
   env: EnvLike | undefined,
 ): Promise<LearnSessionRecord | undefined> {
-  const all = await listLearnSessions(env);
-  return all.find((s) => s.sourceSessionId === sessionId || s.sourceKind === "local-video");
+  const owned = (await listLearnSessions(env)).filter((s) => s.sourceSessionId === sessionId);
+  return owned.find((s) => s.status !== "cancelled") ?? owned[0];
 }
 
 export class ViewerLearnController {
@@ -122,10 +125,19 @@ export class ViewerLearnController {
     private readonly env: EnvLike | undefined,
   ) {}
 
+  /** Release CDP cleanly without destroying prior reviewed draft versions (A16/O11). */
   async close(): Promise<void> {
     const active = [...this.observers.values()];
     this.observers.clear();
-    await Promise.all(active.map((obs) => obs.cancel().catch(() => {})));
+    await Promise.all(active.map((obs) => obs.detachAndPause().catch(() => {})));
+  }
+
+  private async requireOwnedDemo(demoId: string): Promise<LearnSessionRecord> {
+    const record = await requireLearnSession(demoId, this.env);
+    if (record.sourceSessionId !== this.sessionId) {
+      throw new Error(`Demonstração ${demoId} não pertence à sessão ${this.sessionId}.`);
+    }
+    return record;
   }
 
   private async listSelectableTargets(
@@ -133,8 +145,7 @@ export class ViewerLearnController {
   ): Promise<{ tabs: LearnBrowserTabInfo[]; windows: LearnDesktopWindowInfo[] }> {
     if (sessionType === "browser") {
       if (this.observers.size > 0) {
-        const tabs = [...this.observers.values()].map((o) => o.selectedTab);
-        return { tabs, windows: [] };
+        return { tabs: [...this.observers.values()].map((o) => o.selectedTab), windows: [] };
       }
       const tabs = await listLearnBrowserTabs(this.sessionId, this.env).catch(() => []);
       return { tabs, windows: [] };
@@ -145,43 +156,52 @@ export class ViewerLearnController {
 
   private async startLiveDemo(payload: LearnApiPayload): Promise<LearnSessionRecord> {
     const sessionRecord = await getSession(this.sessionId, this.env);
+    if (payload.demoId) {
+      await this.requireOwnedDemo(payload.demoId);
+    }
     if (sessionRecord?.type === "browser") {
       await this.close();
-      try {
-        const observer = await BrowserLearnObserver.start({
-          sessionId: this.sessionId,
-          targetId: payload.targetId,
-          title: payload.title ?? sessionRecord.title,
-          env: this.env,
-        });
-        this.observers.set(observer.demoId, observer);
-        return requireLearnSession(observer.demoId, this.env);
-      } catch {
-        // Fallback when CDP is unavailable (e.g. unit-tested mock session): still create explicit session record.
-      }
+      // Never swallow CDP startup errors for real browser sessions (A19/O10); pass redemoId (A18/O9).
+      const observer = await BrowserLearnObserver.start({
+        sessionId: this.sessionId,
+        targetId: payload.targetId,
+        redemoId: payload.demoId,
+        projectDir: sessionRecord.projectDir,
+        title: payload.title ?? sessionRecord.title,
+        env: this.env,
+      });
+      this.observers.set(observer.demoId, observer);
+      return requireLearnSession(observer.demoId, this.env);
     }
 
-    const sourceKind = sessionRecord?.type === "browser" ? ("browser-tab" as const) : ("desktop-window" as const);
-    const title = payload.title ?? sessionRecord?.title;
+    const windows = await listLearnDesktopWindows(this.sessionId, this.env);
+    const chosenWindow = payload.targetId ? windows.find((w) => w.id === payload.targetId) : windows[0];
+    if (chosenWindow === undefined) {
+      throw new Error("Nenhuma janela selecionável encontrada na sessão desktop Lab.");
+    }
     const selectedTarget = {
-      kind: sourceKind,
-      ...(payload.targetId ? { targetId: payload.targetId } : {}),
-      ...(title ? { title } : {}),
-      ...(payload.url ? { url: payload.url } : {}),
+      kind: "desktop-window" as const,
+      targetId: chosenWindow.id,
+      title: payload.title ?? chosenWindow.title,
     };
     const record = payload.demoId
       ? await startRedemonstration(payload.demoId, { selectedTarget }, this.env)
-      : await createLearnSession({ sourceKind, sourceSessionId: this.sessionId, selectedTarget }, this.env);
-    if (sourceKind === "desktop-window") {
-      await captureDesktopLearnMoment({
-        demoId: record.id,
-        sessionId: this.sessionId,
-        windowId: payload.targetId,
-        env: this.env,
-      }).catch(() => {});
-      return requireLearnSession(record.id, this.env);
-    }
-    return record;
+      : await createLearnSession(
+          {
+            sourceKind: "desktop-window",
+            sourceSessionId: this.sessionId,
+            projectDir: sessionRecord?.projectDir,
+            selectedTarget,
+          },
+          this.env,
+        );
+    const captured = await captureDesktopLearnMoment({
+      demoId: record.id,
+      sessionId: this.sessionId,
+      windowId: chosenWindow.id,
+      env: this.env,
+    });
+    return captured.session;
   }
 
   private async runControl(demoId: string, payload: LearnApiPayload): Promise<LearnSessionRecord> {
@@ -229,7 +249,19 @@ export class ViewerLearnController {
       return { ok: true, demo: withSkillMarkdown(record, this.env) };
     }
     if (payload.action === "approve") {
-      const record = await approveLearnDraft(demoId, { ownerNote: payload.ownerNote }, this.env);
+      // Enforce version + content hash match from the reviewed preview (A8).
+      if (payload.expectedVersion === undefined || !payload.expectedDraftHash) {
+        throw new Error("Aprovação na prévia exige expectedVersion e expectedDraftHash.");
+      }
+      const record = await approveLearnDraft(
+        demoId,
+        {
+          ownerNote: payload.ownerNote,
+          expectedVersion: payload.expectedVersion,
+          expectedDraftHash: payload.expectedDraftHash,
+        },
+        this.env,
+      );
       return { ok: true, demo: withSkillMarkdown(record, this.env) };
     }
     if (payload.action === "export") {
@@ -249,9 +281,12 @@ export class ViewerLearnController {
     }
     if (payload.action === "import-video") {
       if (!payload.videoPath?.trim()) throw new Error("Informe o caminho local do vídeo.");
+      const sessionRecord = await getSession(this.sessionId, this.env);
       const imported = await importLocalVideoForLearn({
         videoPath: payload.videoPath.trim(),
         title: payload.title,
+        sourceSessionId: this.sessionId,
+        projectDir: sessionRecord?.projectDir,
         env: this.env,
       });
       return {
@@ -263,6 +298,7 @@ export class ViewerLearnController {
     }
     const demoId = payload.demoId ?? (await latestSessionDemo(this.sessionId, this.env))?.id;
     if (demoId === undefined) throw new Error("Nenhuma demonstração ativa para esta sessão.");
+    await this.requireOwnedDemo(demoId);
     return this.runDraftAction(demoId, payload);
   }
 

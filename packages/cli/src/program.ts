@@ -981,7 +981,7 @@ function registerLearnCaptureCommands(learn: Command): void {
     learn
       .command("start")
       .description("Explicitly start a demonstration on a selected tab or window")
-      .option("--source <kind>", "browser-tab or desktop-window", "browser-tab")
+      .option("--source <kind>", "desktop-window (for browser-tab use `watch --web` Aprender button)", "desktop-window")
       .option("--session <id>", "Brontes Lab session id")
       .option("--target <id>", "selected tab or window id")
       .option("--title <text>", "demonstration title")
@@ -1042,6 +1042,7 @@ function registerLearnDraftCommands(learn: Command): void {
       .option("--step-desc <stepId=text>", "update step description", collectConfigPath, [])
       .option("--step-remove <stepId>", "remove step by id", collectConfigPath, [])
       .option("--param-constant <name=bool>", "mark parameter constant or variable", collectConfigPath, [])
+      .option("--param-fixed <name=value>", "set reviewed fixed value for a constant parameter", collectConfigPath, [])
       .option("--resolve-doubt <doubtId=text>", "resolve a draft doubt", collectConfigPath, [])
       .option("--add-success <text>", "add a success criterion", collectConfigPath, [])
       .option("--summary <text>", "edit summary")
@@ -1060,6 +1061,8 @@ function registerLearnDraftCommands(learn: Command): void {
       .command("approve <demoId>")
       .description("Record explicit owner approval on the current audited draft")
       .option("--note <text>", "owner approval note")
+      .option("--expected-version <n>", "require matching reviewed draft version")
+      .option("--expected-hash <sha256>", "require matching reviewed draft content hash")
       .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnApprove))),
   );
 

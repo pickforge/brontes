@@ -21,13 +21,41 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
+function escapeTableCell(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+
+function unescapeTableCell(value: string): string {
+  return value.replace(/\\\|/g, "|").replace(/\\\\/g, "\\");
+}
+
+function splitMarkdownTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cols: string[] = [];
+  let cur = "";
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!;
+    if (ch === "\\" && i + 1 < trimmed.length) {
+      cur += ch + trimmed[i + 1]!;
+      i += 1;
+    } else if (ch === "|") {
+      cols.push(unescapeTableCell(cur.trim()));
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cols.push(unescapeTableCell(cur.trim()));
+  return cols;
+}
+
 function renderTargetSummary(step: LearnDraftVersion["steps"][number]): string {
   const parts: string[] = [];
-  if (step.target.role) parts.push(`role=${step.target.role}`);
-  if (step.target.label) parts.push(`label="${step.target.label}"`);
-  else if (step.target.name) parts.push(`name="${step.target.name}"`);
-  if (step.target.placeholder) parts.push(`placeholder="${step.target.placeholder}"`);
-  if (step.target.landmark) parts.push(`seção="${step.target.landmark}"`);
+  if (step.target.role) parts.push(`role=${JSON.stringify(step.target.role)}`);
+  if (step.target.label) parts.push(`label=${JSON.stringify(step.target.label)}`);
+  else if (step.target.name) parts.push(`name=${JSON.stringify(step.target.name)}`);
+  if (step.target.placeholder) parts.push(`placeholder=${JSON.stringify(step.target.placeholder)}`);
+  if (step.target.landmark) parts.push(`seção=${JSON.stringify(step.target.landmark)}`);
   return parts.length > 0 ? parts.join(", ") : "contexto semântico da tela";
 }
 
@@ -38,17 +66,26 @@ function renderParametersMarkdown(draft: LearnDraftVersion): string[] {
     "| Parâmetro | Rótulo semântico | Tipo | Obrigatório | Exemplo sintético |",
     "| --- | --- | --- | --- | --- |",
     ...variableParams.map(
-      (p) => `| \`${p.name}\` | ${p.label} | ${p.kind} | ${p.required ? "sim" : "não"} | ${p.example ?? "—"} |`,
+      (p) =>
+        `| \`${p.name}\` | ${escapeTableCell(p.label)} | ${p.kind} | ${p.required ? "sim" : "não"} | ${escapeTableCell(p.example ?? "—")} |`,
     ),
   ];
 }
 
 function renderStepsMarkdown(draft: LearnDraftVersion): string[] {
   const lines: string[] = [];
+  const paramByName = new Map(draft.parameters.map((p) => [p.name, p]));
   for (const step of draft.steps) {
-    const paramTag = step.parameterRef ? ` [param:${step.parameterRef}]` : "";
+    const param = step.parameterRef ? paramByName.get(step.parameterRef) : undefined;
+    const fixedVal = param?.constant ? (param.fixedValue ?? step.fixedValue) : step.fixedValue;
+    const valueTag =
+      param?.constant && fixedVal !== undefined
+        ? ` [fixed:${JSON.stringify(fixedVal)}]`
+        : step.parameterRef && !param?.constant
+          ? ` [param:${step.parameterRef}]`
+          : "";
     const sensitiveTag = step.sensitive ? " [checkpoint-sensivel]" : "";
-    lines.push(`${step.order}. **[${step.action}]** ${step.description}${paramTag}${sensitiveTag}`);
+    lines.push(`${step.order}. **[${step.action}]** ${step.description}${valueTag}${sensitiveTag}`);
     lines.push(`   - Alvo semântico: ${renderTargetSummary(step)}`);
     lines.push(
       `   - Origem: ${step.provenance.momentId} em ${formatElapsedTimestamp(step.provenance.elapsedMs)} (${step.provenance.sourceKind})`,
@@ -130,6 +167,7 @@ export interface ParsedPortableStep {
   action: LearnStepAction;
   description: string;
   parameterRef?: string;
+  fixedValue?: string;
   sensitive: boolean;
   targetRole?: string;
   targetLabel?: string;
@@ -155,17 +193,29 @@ export interface ParsedPortableSkill {
 }
 
 const TARGET_PATTERNS: ReadonlyArray<[keyof ParsedPortableStep, RegExp]> = [
-  ["targetRole", /role=([^,\n]+)/],
-  ["targetLabel", /label="([^"]+)"/],
-  ["targetName", /name="([^"]+)"/],
-  ["targetPlaceholder", /placeholder="([^"]+)"/],
-  ["targetLandmark", /seção="([^"]+)"/],
+  ["targetRole", /role=("(?:[^"\\]|\\.)*"|[^,\n]+)/],
+  ["targetLabel", /label=("(?:[^"\\]|\\.)*")/],
+  ["targetName", /name=("(?:[^"\\]|\\.)*")/],
+  ["targetPlaceholder", /placeholder=("(?:[^"\\]|\\.)*")/],
+  ["targetLandmark", /seção=("(?:[^"\\]|\\.)*")/],
 ];
+
+function decodeQuotedAttr(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      return String(JSON.parse(trimmed));
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
 
 function parseTargetLine(line: string, step: ParsedPortableStep): void {
   for (const [key, pattern] of TARGET_PATTERNS) {
-    const val = pattern.exec(line)?.[1]?.trim();
-    if (val) step[key] = val as never;
+    const val = pattern.exec(line)?.[1];
+    if (val) step[key] = decodeQuotedAttr(val) as never;
   }
 }
 
@@ -205,11 +255,18 @@ function parseStepSectionLine(line: string, steps: ParsedPortableStep[]): void {
   if (stepMatch !== null) {
     const rawDesc = stepMatch[3]!;
     const paramRef = /\[param:([a-z0-9_]+)\]/.exec(rawDesc)?.[1];
+    const fixedRaw = /\[fixed:("(?:[^"\\]|\\.)*")\]/.exec(rawDesc)?.[1];
+    const fixedValue = fixedRaw ? decodeQuotedAttr(fixedRaw) : undefined;
     steps.push({
       order: Number(stepMatch[1]),
       action: stepMatch[2] as LearnStepAction,
-      description: rawDesc.replace(/\s*\[param:[a-z0-9_]+\]/g, "").replace(/\s*\[checkpoint-sensivel\]/g, "").trim(),
+      description: rawDesc
+        .replace(/\s*\[param:[a-z0-9_]+\]/g, "")
+        .replace(/\s*\[fixed:"(?:[^"\\]|\\.)*"\]/g, "")
+        .replace(/\s*\[checkpoint-sensivel\]/g, "")
+        .trim(),
       ...(paramRef ? { parameterRef: paramRef } : {}),
+      ...(fixedValue !== undefined ? { fixedValue } : {}),
       sensitive: rawDesc.includes("[checkpoint-sensivel]"),
     });
     return;
@@ -228,13 +285,13 @@ function parseBodySectionLine(
   exceptions: string[],
 ): void {
   if (section.includes("parâmetros") && line.startsWith("| `")) {
-    const cols = line.split("|").map((c) => c.trim());
-    if (cols.length >= 6) {
+    const cols = splitMarkdownTableRow(line);
+    if (cols.length >= 5) {
       parameters.push({
-        name: cols[1]!.replace(/`/g, ""),
-        label: cols[2]!,
-        kind: (cols[3] as LearnParameter["kind"]) || "text",
-        required: cols[4]!.toLowerCase() === "sim",
+        name: cols[0]!.replace(/`/g, ""),
+        label: cols[1]!,
+        kind: (cols[2] as LearnParameter["kind"]) || "text",
+        required: cols[3]!.toLowerCase() === "sim",
       });
     }
     return;

@@ -746,6 +746,7 @@ function superviseViewerBridge(
   webSocketServer: WebSocketServer,
   options: ViewerBridgeOptions,
   activity: BridgeActivity,
+  onShutdown: () => Promise<void>,
 ): { close: (code?: number) => Promise<void>; isClosing: () => boolean } {
   let registered = false;
   let closing: Promise<void> | undefined;
@@ -760,8 +761,9 @@ function superviseViewerBridge(
       closing = closeBridgeServers(server, webSocketServer, code).then(
         async () => {
           // No new requests or upgrades can start after both servers have closed.
-          // Pending connects include the VNC lock's release and sentinel cleanup.
+          // Pending connects include the VNC lock's release, sentinel cleanup, and learn observer teardown.
           await Promise.allSettled(activity.pending);
+          await onShutdown().catch(() => {});
         },
       );
     }
@@ -884,6 +886,7 @@ export async function startViewerBridge(
     webSocketServer,
     options,
     activity,
+    () => learn.close(),
   );
   installUpgrades(server, webSocketServer, port, options, activity, isClosing);
   try {
@@ -910,9 +913,5 @@ export async function startViewerBridge(
     await close();
     throw error;
   }
-  const closeWithLearn = async (): Promise<void> => {
-    await learn.close();
-    await close();
-  };
-  return { port, close: closeWithLearn };
+  return { port, close };
 }

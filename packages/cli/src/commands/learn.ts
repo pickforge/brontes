@@ -103,15 +103,22 @@ export async function runLearnStart(
   },
 ): Promise<number> {
   return runReported(opts, async () => {
-    const sourceKind: LearnSourceKind = opts.source ?? "browser-tab";
+    const sourceKind: LearnSourceKind = opts.source ?? "desktop-window";
     if (sourceKind === "local-video") {
       throw new Error("Use `learn import-video <arquivo>` para vídeo local.");
     }
+    if (sourceKind === "browser-tab") {
+      throw new Error(
+        "Demonstração ao vivo de aba do navegador exige observador ativo no Brontes Viewer: execute `brontes-lab watch --session <id> --web` e clique em Aprender.",
+      );
+    }
+    if (!opts.session || !opts.target) {
+      throw new Error("Informe --session <id> e --target <windowId> para iniciar demonstração de janela desktop.");
+    }
     const selectedTarget = {
       kind: sourceKind,
-      ...(opts.target ? { targetId: opts.target } : {}),
+      targetId: opts.target,
       ...(opts.title ? { title: opts.title } : {}),
-      ...(opts.url ? { url: opts.url } : {}),
     };
     const record = opts.redemo
       ? await startRedemonstration(opts.redemo, { selectedTarget, goalHint: opts.goal })
@@ -242,6 +249,7 @@ export async function runLearnEdit(
     stepDesc?: string[];
     stepRemove?: string[];
     paramConstant?: string[];
+    paramFixed?: string[];
     resolveDoubt?: string[];
     addSuccess?: string[];
     summary?: string;
@@ -250,7 +258,14 @@ export async function runLearnEdit(
   return runReported(opts, async () => {
     const stepMap = parseKeyValuePairs(opts.stepDesc);
     const paramMap = parseKeyValuePairs(opts.paramConstant);
+    const fixedMap = parseKeyValuePairs(opts.paramFixed);
     const doubtMap = parseKeyValuePairs(opts.resolveDoubt);
+    const paramNames = new Set([...Object.keys(paramMap), ...Object.keys(fixedMap)]);
+    const parameterUpdates = [...paramNames].map((name) => ({
+      name,
+      ...(name in paramMap ? { constant: paramMap[name]!.toLowerCase() === "true" } : {}),
+      ...(name in fixedMap ? { fixedValue: fixedMap[name]! } : {}),
+    }));
     const patch: LearnEditPatch = {
       title: opts.title,
       intent: opts.intent,
@@ -259,10 +274,7 @@ export async function runLearnEdit(
       removeStepIds: opts.stepRemove,
       addSuccessCriteria: opts.addSuccess,
       stepUpdates: Object.entries(stepMap).map(([id, description]) => ({ id, description })),
-      parameterUpdates: Object.entries(paramMap).map(([name, val]) => ({
-        name,
-        constant: val.toLowerCase() === "true",
-      })),
+      parameterUpdates,
       doubtResolutions: Object.entries(doubtMap).map(([id, resolution]) => ({ id, resolution })),
     };
     const record = await editLearnDraft(demoId, patch);
@@ -287,10 +299,15 @@ export async function runLearnUndo(demoId: string, opts: BaseCliOptions): Promis
 
 export async function runLearnApprove(
   demoId: string,
-  opts: BaseCliOptions & { note?: string },
+  opts: BaseCliOptions & { note?: string; expectedVersion?: string; expectedHash?: string },
 ): Promise<number> {
   return runReported(opts, async () => {
-    const record = await approveLearnDraft(demoId, { ownerNote: opts.note });
+    const expectedVersion = opts.expectedVersion === undefined ? undefined : Number(opts.expectedVersion);
+    const record = await approveLearnDraft(demoId, {
+      ownerNote: opts.note,
+      expectedVersion,
+      expectedDraftHash: opts.expectedHash,
+    });
     const snap = toLearnContractSnapshot(record);
     return {
       data: snap as unknown as Record<string, unknown>,

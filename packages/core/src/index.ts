@@ -483,6 +483,7 @@ export {
   approveLearnDraft,
   assertValidLearnDemoId,
   cancelLearnSession,
+  computeLearnDraftHash,
   createLearnSession,
   editLearnDraft,
   exportLearnSkill,
@@ -498,6 +499,7 @@ export {
   startRedemonstration,
   toLearnContractSnapshot,
   undoLearnDraft,
+  type ApproveLearnDraftOptions,
   type CreateLearnSessionInput,
   type ExportLearnSkillResult,
 } from "./learn-store.js";

@@ -129,9 +129,12 @@ function collapseMoments(moments: readonly LearnMoment[]): LearnMoment[] {
 
 function buildVerifyDescription(moment: LearnMoment, label: string): string {
   if (moment.ocrExcerpt) {
-    return `Confirmar o contexto visual observado (${formatElapsedTimestamp(moment.elapsedMs)}): ${moment.ocrExcerpt.slice(0, 120)}.`;
+    return `Confirmar o contexto visual observado (${formatElapsedTimestamp(moment.elapsedMs)}): ${sanitizeOutcomeCriterion(moment.ocrExcerpt)}`;
   }
-  return `Confirmar o resultado esperado na tela: ${moment.outcomeHint ?? label}.`;
+  if (moment.outcomeHint) {
+    return `Confirmar o resultado esperado na tela: ${sanitizeOutcomeCriterion(moment.outcomeHint)}`;
+  }
+  return `Confirmar o resultado esperado na tela em "${label}".`;
 }
 
 function buildStepDescription(
@@ -182,6 +185,17 @@ function buildBaseExceptions(): LearnExceptionRule[] {
   ];
 }
 
+function syntheticPlaceholderForKind(kind: LearnParameter["kind"]): string {
+  const placeholders: Record<LearnParameter["kind"], string> = {
+    text: "<texto>",
+    choice: "<opção>",
+    boolean: "<sim|não>",
+    number: "<número>",
+    date: "<data>",
+  };
+  return placeholders[kind];
+}
+
 function extractVideoOcrParameters(
   moment: LearnMoment,
   stepId: string,
@@ -193,7 +207,6 @@ function extractVideoOcrParameters(
   const fieldMatches = moment.ocrExcerpt.matchAll(/([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 ]{2,28})\s*:\s*([^|\n;]{1,50})/g);
   for (const match of fieldMatches) {
     const rawLabel = match[1]!.trim();
-    const rawSample = match[2]!.trim();
     if (/^(?:status|protocolo|ticket|id|etapa|passo|resultado)$/i.test(rawLabel)) continue;
     const paramName = uniqueParamName(slugifyParamName(rawLabel, parameters.length + 1), usedNames);
     parameters.push({
@@ -201,7 +214,7 @@ function extractVideoOcrParameters(
       label: rawLabel,
       kind: "text",
       required: true,
-      example: rawSample,
+      example: syntheticPlaceholderForKind("text"),
       sourceStepId: stepId,
       constant: false,
     });
@@ -254,13 +267,15 @@ function registerParamForAction(
 ): string | undefined {
   if (action !== "fill" && action !== "select" && action !== "toggle") return undefined;
   const label = targetDisplayLabel(moment);
+  const kind = inferParamKind(moment);
   const paramName = uniqueParamName(slugifyParamName(label, parameters.length + 1), usedParamNames);
   parameters.push({
     name: paramName,
     label,
-    kind: inferParamKind(moment),
+    kind,
     required: true,
-    ...(moment.valueSample ? { example: moment.valueSample } : {}),
+    // Never export raw demonstrated input values into portable SKILL.md (A4/O3).
+    example: syntheticPlaceholderForKind(kind),
     ...(moment.target?.options ? { allowedValues: moment.target.options } : {}),
     sourceStepId: stepId,
     constant: false,
@@ -269,7 +284,7 @@ function registerParamForAction(
     doubts.push({
       id: `doubt-${stepId}-const`,
       stepId,
-      question: `O valor "${moment.valueSample ?? "selecionado"}" em "${label}" muda a cada execução (parâmetro) ou deve ficar fixo?`,
+      question: `O campo "${label}" deve continuar como parâmetro variável ou receber um valor fixo revisado pelo dono?`,
       suggestedDefault: "Manter como parâmetro variável",
       blocking: false,
       resolved: false,
@@ -327,6 +342,16 @@ function buildStepFromMoment(
   };
 }
 
+function sanitizeOutcomeCriterion(raw: string): string {
+  const clean = sanitizeUntrustedText(raw, 180).text;
+  // Generalize observed confirmation text without leaking concrete names/IDs.
+  if (/(?:registrad|confirmad|sucesso|protocolo|salvo|criad|conclu[ií]d)/i.test(clean)) {
+    const keyword = /(?:registrad\w*|confirmad\w*|sucesso|protocolo|salvo|criad\w*|conclu[ií]d\w*)/i.exec(clean)?.[0] ?? "confirmado";
+    return `Exibir confirmação visível indicando "${keyword.toLowerCase()}" sem mensagens de erro.`;
+  }
+  return "Confirmar mensagem ou estado final de conclusão na interface sem erros de validação.";
+}
+
 /**
  * Synthesize a structured, model-independent semantic draft from sanitized moments.
  */
@@ -340,8 +365,9 @@ export function synthesizeDraftFromMoments(input: SynthesizeDraftInput): LearnDr
 
   for (const moment of compacted) {
     steps.push(buildStepFromMoment(moment, steps.length + 1, usedParamNames, parameters, doubts));
-    if (moment.outcomeHint && !successCriteria.includes(moment.outcomeHint)) {
-      successCriteria.push(moment.outcomeHint);
+    if (moment.outcomeHint) {
+      const criterion = sanitizeOutcomeCriterion(moment.outcomeHint);
+      if (!successCriteria.includes(criterion)) successCriteria.push(criterion);
     }
   }
   if (successCriteria.length === 0) {

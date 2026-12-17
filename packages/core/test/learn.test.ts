@@ -107,14 +107,17 @@ describe("Brontes Learn by Demonstration core", () => {
     const reviewed = await finishLearnSession(session.id, { title: "Registrar Chamado" }, env);
     expect(reviewed.status).toBe("review");
     expect(reviewed.currentVersion).toBe(1);
+    expect(reviewed.selectedTarget.url).toBe("http://127.0.0.1:4100/portal");
     const v1 = reviewed.versions[0]!;
     expect(v1.parameters.map((p) => p.name)).toEqual(["nome_do_solicitante"]);
+    expect(v1.parameters[0]!.example).toBe("<texto>");
     expect(v1.steps.some((s) => s.action === "checkpoint" && s.sensitive)).toBe(true);
     expect(JSON.stringify(reviewed)).not.toContain("SuperSecretPass");
+    expect(JSON.stringify(reviewed)).not.toContain("ghp_1234567890abcdef1234567890");
     expect(JSON.stringify(reviewed)).not.toContain("sk-testsecretvalue12345");
     expect(JSON.stringify(reviewed)).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");
 
-    // Edit creates v2, undo restores v1, re-edit creates v3, redemo creates v4.
+    // Edit creates v2, undo restores v1, re-edit creates v3 (with pipe/quote label + constant fixedValue check).
     const edited = await editLearnDraft(
       session.id,
       { title: "Abrir Chamado Técnico", removeStepIds: [v1.steps.find((s) => s.sensitive)!.id] },
@@ -125,41 +128,59 @@ describe("Brontes Learn by Demonstration core", () => {
     expect(undone.currentVersion).toBe(1);
     const editedAgain = await editLearnDraft(
       session.id,
-      { title: "Abrir Chamado Técnico", removeStepIds: [v1.steps.find((s) => s.sensitive)!.id] },
+      {
+        title: "Abrir Chamado Técnico",
+        removeStepIds: [v1.steps.find((s) => s.sensitive)!.id],
+        parameterUpdates: [{ name: "nome_do_solicitante", label: 'Nome | "Cliente"' }],
+      },
       env,
     );
     expect(editedAgain.currentVersion).toBe(3);
 
-    // Export refuses before owner approval.
+    // Export refuses before owner approval; stale approval hash/version is rejected.
     const exportBase = path.join(root, "exported");
     await expect(exportLearnSkill(session.id, exportBase, env)).rejects.toThrow(/approval/i);
+    await expect(approveLearnDraft(session.id, { expectedVersion: 1 }, env)).rejects.toThrow(/Stale draft version/i);
 
-    // Approve and verify global profile export is refused.
-    const approved = await approveLearnDraft(session.id, { ownerNote: "Aprovado no Lab" }, env);
+    // Approve with matching version & hash; verify global profile + symlink export are refused.
+    const snapBefore = toLearnContractSnapshot(editedAgain, env);
+    const approved = await approveLearnDraft(
+      session.id,
+      { ownerNote: "Aprovado no Lab", expectedVersion: 3, expectedDraftHash: snapBefore.draftHash },
+      env,
+    );
     expect(approved.status).toBe("approved");
     await expect(exportLearnSkill(session.id, path.join(env.HOME!, ".agents", "skills"), env)).rejects.toThrow(/global user profile/i);
+    const symlinkEscape = path.join(root, "link-to-claude");
+    fs.mkdirSync(path.join(env.HOME!, ".claude"), { recursive: true });
+    fs.symlinkSync(path.join(env.HOME!, ".claude"), symlinkEscape);
+    await expect(exportLearnSkill(session.id, symlinkEscape, env)).rejects.toThrow(/global user profile/i);
 
-    // Portable export passes agentskills.io audit and parses without video reprocessing.
+    // Portable export passes agentskills.io audit and parses pipe/quote labels cleanly without video reprocessing.
     const exported = await exportLearnSkill(session.id, exportBase, env);
     const skillMd = fs.readFileSync(exported.skillMdPath, "utf8");
     const audit = auditSkillMarkdown(skillMd, ["references/provenance.json"]);
     expect(audit.ok).toBe(true);
     expect(skillMd).toContain('requires_video_reprocessing: "false"');
     expect(skillMd).not.toContain("allowed-tools:");
+    expect(skillMd).not.toContain("Ana Silva");
     const parsed = parsePortableSkillMarkdown(skillMd);
     expect(parsed.name).toBe("abrir-chamado-tecnico");
-    expect(parsed.parameters.map((p) => p.name)).toEqual(["nome_do_solicitante"]);
+    expect(parsed.parameters).toEqual([
+      { name: "nome_do_solicitante", label: 'Nome | "Cliente"', kind: "text", required: true },
+    ]);
     expect(parsed.steps.length).toBeGreaterThanOrEqual(2);
 
-    // Re-demonstration preserves version history and resets approval; cancel purges moments.
+    // Re-demonstration preserves version history; cancelling a re-demo returns to review without wiping versions (O11).
     const redemo = await startRedemonstration(session.id, {}, env);
     expect(redemo.status).toBe("recording");
     expect(redemo.approval).toBeUndefined();
-    const cancelled = await cancelLearnSession(session.id, env);
-    expect(cancelled.status).toBe("cancelled");
-    expect(cancelled.moments).toHaveLength(0);
+    const cancelledRedemo = await cancelLearnSession(session.id, env);
+    expect(cancelledRedemo.status).toBe("review");
+    expect(cancelledRedemo.versions).toHaveLength(3);
+    expect(cancelledRedemo.moments).toHaveLength(0);
 
-    const snap = toLearnContractSnapshot(cancelled, env);
+    const snap = toLearnContractSnapshot(cancelledRedemo, env);
     expect(snap.schemaVersion).toBe("brontes.learn.v1");
     expect(snap.standalone).toBe(true);
     expect(snap.consumerRefs).toEqual(["#139", "#190"]);

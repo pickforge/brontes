@@ -62,10 +62,36 @@ const SENSITIVE_FIELD_PATTERNS: ReadonlyArray<{
   },
   {
     category: "pii",
-    pattern: /\b(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|(?:\d[ -]*?){13,16})\b/,
-    reason: "Dado pessoal ou número de cartão detectado e bloqueado",
+    pattern: /\b(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})\b/,
+    reason: "CPF ou CNPJ detectado e bloqueado",
   },
 ];
+
+function isLuhnValid(digits: string): boolean {
+  let sum = 0;
+  let alt = false;
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    let n = digits.charCodeAt(i) - 48;
+    if (alt) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+    alt = !alt;
+  }
+  return sum % 10 === 0;
+}
+
+function containsCardNumber(text: string): boolean {
+  const candidates = text.match(/(?<!\+)\b(?:\d[ -]?){13,19}\b/g);
+  if (!candidates) return false;
+  for (const raw of candidates) {
+    if (/^\d{13}$/.test(raw.trim())) continue;
+    const digits = raw.replace(/\D/g, "");
+    if (digits.length >= 13 && digits.length <= 19 && isLuhnValid(digits)) return true;
+  }
+  return false;
+}
 
 const SENSITIVE_URL_RE = /\/(?:login|signin|sign-in|entrar|auth|oauth|sso|password|2fa|mfa|otp|checkout|payment|billing|permissions?)(?:\/|$)/i;
 const SENSITIVE_AUTOCOMPLETE_RE = /^(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-name)$/i;
@@ -158,6 +184,9 @@ export function detectSensitiveContext(input: {
     if (rule.pattern.test(combined)) {
       record(rule.category, rule.reason);
     }
+  }
+  if (combined !== "" && containsCardNumber(combined)) {
+    record("payment", "Número de cartão válido (Luhn) detectado e bloqueado");
   }
   return { sensitive: reasons.length > 0, ...(category === undefined ? {} : { category }), reasons };
 }
@@ -389,7 +418,8 @@ export function auditSkillMarkdown(
     });
   }
   for (const pattern of PROMPT_INJECTION_PATTERNS) {
-    if (pattern.test(markdown)) {
+    const fresh = new RegExp(pattern.source, pattern.flags.replace("g", ""));
+    if (fresh.test(markdown)) {
       issues.push({
         code: "UNTRUSTED_INJECTION_DETECTED",
         severity: "error",

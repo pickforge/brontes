@@ -83,6 +83,7 @@ export interface LearnParameter {
   kind: "text" | "choice" | "boolean" | "number" | "date";
   required: boolean;
   example?: string;
+  fixedValue?: string;
   allowedValues?: string[];
   sourceStepId: string;
   constant: boolean;
@@ -207,6 +208,7 @@ export interface LearnSessionRecord {
   status: LearnSessionStatus;
   sourceKind: LearnSourceKind;
   sourceSessionId?: string;
+  projectDir?: string;
   goalHint?: string;
   selectedTarget: LearnSelectedTarget;
   privacy: LearnPrivacyInvariants;
@@ -243,11 +245,14 @@ export interface LearnEditPatch {
     constant?: boolean;
     required?: boolean;
     label?: string;
+    example?: string;
+    fixedValue?: string;
   }>;
   doubtResolutions?: Array<{
     id: string;
     resolution: string;
   }>;
+  successCriteria?: string[];
   addSuccessCriteria?: string[];
   addExceptions?: Array<{
     condition: string;
@@ -265,12 +270,14 @@ export interface LearnContractSnapshot {
   status: LearnSessionStatus;
   sourceKind: LearnSourceKind;
   sourceSessionId?: string;
+  projectDir?: string;
   selectedTarget: LearnSelectedTarget;
   indicator: LearnIndicatorState;
   privacy: LearnPrivacyInvariants;
   momentCount: number;
   currentVersion: number;
   versionCount: number;
+  draftHash?: string;
   approved: boolean;
   approval?: LearnApprovalRecord;
   draft?: LearnDraftVersion;

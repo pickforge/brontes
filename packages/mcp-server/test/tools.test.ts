@@ -69,7 +69,6 @@ const EXPECTED_TOOLS = [
   "learn_status",
   "learn_edit",
   "learn_undo",
-  "learn_approve",
   "learn_export",
   "request_user_input",
 ];

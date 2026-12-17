@@ -77,6 +77,8 @@ const state = {
   title: "",
   titleTimer: undefined,
   learnDemo: null,
+  learnDirty: false,
+  learnDrawerDismissed: false,
 };
 
 function element(id) {
@@ -507,6 +509,7 @@ function renderLearnSteps(demo) {
     input.type = "text";
     input.value = step.description;
     input.dataset.stepId = step.id;
+    input.addEventListener("input", () => { state.learnDirty = true; });
     li.append(meta, input);
     list.appendChild(li);
   }
@@ -520,6 +523,13 @@ function renderLearnParamsAndDoubts(demo) {
     row.className = "learn-param-row";
     const label = document.createElement("span");
     label.textContent = `${param.name} (${param.label}) · ${param.constant ? "Fixo" : "Variável"}`;
+    const fixedInput = document.createElement("input");
+    fixedInput.type = "text";
+    fixedInput.placeholder = "Valor fixo revisado";
+    fixedInput.value = param.fixedValue ?? "";
+    fixedInput.hidden = !param.constant;
+    fixedInput.dataset.fixedParam = param.name;
+    fixedInput.addEventListener("input", () => { state.learnDirty = true; });
     const toggle = document.createElement("button");
     toggle.type = "button";
     toggle.className = "tool-btn";
@@ -527,9 +537,9 @@ function renderLearnParamsAndDoubts(demo) {
     toggle.addEventListener("click", () => void callLearnApi({
       action: "edit",
       demoId: demo.demoId,
-      parameterUpdates: [{ name: param.name, constant: !param.constant }],
+      parameterUpdates: [{ name: param.name, constant: !param.constant, ...(fixedInput.value ? { fixedValue: fixedInput.value } : {}) }],
     }));
-    row.append(label, toggle);
+    row.append(label, fixedInput, toggle);
     paramsBox.appendChild(row);
   }
   const doubtsBox = element("learn-doubts");
@@ -569,6 +579,7 @@ function renderLearnDrawer(demo) {
 
 function renderSelectableTargets(payload) {
   const select = element("learn-target");
+  const prevValue = select.value;
   const items = payload.tabs?.length ? payload.tabs : (payload.windows ?? []);
   select.replaceChildren();
   for (const item of items) {
@@ -576,6 +587,9 @@ function renderSelectableTargets(payload) {
     opt.value = item.targetId ?? item.id ?? "";
     opt.textContent = item.title || item.url || opt.value;
     select.appendChild(opt);
+  }
+  if (prevValue && items.some((i) => (i.targetId ?? i.id ?? "") === prevValue)) {
+    select.value = prevValue;
   }
   select.hidden = items.length === 0;
 }
@@ -596,8 +610,8 @@ function renderLearnUi() {
   element("learn-pause").textContent = paused ? "Retomar" : "Pausar";
   element("learn-finish").hidden = !active;
   element("learn-cancel").hidden = !active;
-  element("learn-drawer").hidden = !reviewable;
-  if (reviewable && demo?.draft) renderLearnDrawer(demo);
+  element("learn-drawer").hidden = !reviewable || state.learnDrawerDismissed;
+  if (reviewable && demo?.draft && !state.learnDirty) renderLearnDrawer(demo);
 }
 
 function setLearnNotice(text) {
@@ -625,6 +639,8 @@ async function callLearnApi(payload) {
   }
   setLearnNotice(body?.exported ? `Exportado: ${body.exported.skillMdPath}` : "");
   if (body?.demo) {
+    state.learnDirty = false;
+    state.learnDrawerDismissed = false;
     state.learnDemo = body.demo;
     renderLearnUi();
   }
@@ -652,7 +668,16 @@ function collectStepUpdates() {
   }));
 }
 
+function collectParamUpdates() {
+  return Array.from(element("learn-params").querySelectorAll("input[data-fixed-param]")).map((el) => ({
+    name: el.dataset.fixedParam,
+    fixedValue: el.value,
+  }));
+}
+
 function bindLearnControls() {
+  element("learn-title-input").addEventListener("input", () => { state.learnDirty = true; });
+  element("learn-intent-input").addEventListener("input", () => { state.learnDirty = true; });
   element("learn-btn").addEventListener("click", () => {
     const targetId = element("learn-target").value || undefined;
     void callLearnApi({ action: "start", ...(targetId ? { targetId } : {}) });
@@ -670,16 +695,25 @@ function bindLearnControls() {
     title: element("learn-title-input").value,
     intent: element("learn-intent-input").value,
     stepUpdates: collectStepUpdates(),
+    parameterUpdates: collectParamUpdates(),
   }));
   element("learn-undo").addEventListener("click", () => void callLearnApi({ action: "undo", demoId: state.learnDemo?.demoId }));
   element("learn-redemo").addEventListener("click", () => void callLearnApi({ action: "start", demoId: state.learnDemo?.demoId }));
-  element("learn-approve").addEventListener("click", () => void callLearnApi({ action: "approve", demoId: state.learnDemo?.demoId }));
+  element("learn-approve").addEventListener("click", () => void callLearnApi({
+    action: "approve",
+    demoId: state.learnDemo?.demoId,
+    expectedVersion: state.learnDemo?.currentVersion,
+    expectedDraftHash: state.learnDemo?.draftHash,
+  }));
   element("learn-export").addEventListener("click", () => void callLearnApi({
     action: "export",
     demoId: state.learnDemo?.demoId,
     outDir: element("learn-export-dir").value,
   }));
-  element("learn-close").addEventListener("click", () => { element("learn-drawer").hidden = true; });
+  element("learn-close").addEventListener("click", () => {
+    state.learnDrawerDismissed = true;
+    element("learn-drawer").hidden = true;
+  });
   element("learn-import-toggle").addEventListener("click", () => { element("learn-import-panel").hidden = false; });
   element("learn-import-close").addEventListener("click", () => { element("learn-import-panel").hidden = true; });
   element("learn-import-submit").addEventListener("click", async () => {

@@ -5,6 +5,7 @@ import { runCommand } from "./proc.js";
 import { detectSensitiveContext, sanitizeUntrustedText } from "./learn-security.js";
 import {
   appendLearnMoment,
+  cancelLearnSession,
   createLearnSession,
   finishLearnSession,
   learnDemoDir,
@@ -22,6 +23,8 @@ export interface ImportLocalVideoOptions {
   title?: string;
   goalHint?: string;
   maxFrames?: number;
+  sourceSessionId?: string;
+  projectDir?: string;
   env?: EnvLike;
 }
 
@@ -88,7 +91,11 @@ async function probeVideoLocal(videoPath: string, env: EnvLike): Promise<VideoPr
   };
 }
 
-async function extractBoundedKeyframes(
+/**
+ * Sample frames evenly across the FULL video duration using exact per-frame
+ * input seek (-ss), preserving accurate timestamps even on long videos (A25).
+ */
+async function extractSampledFramesAcrossDuration(
   videoPath: string,
   framesDir: string,
   durationSec: number,
@@ -100,78 +107,113 @@ async function extractBoundedKeyframes(
     throw new Error("ffmpeg não encontrado no PATH; instale ffmpeg para importar vídeo local.");
   }
   await fs.promises.mkdir(framesDir, { recursive: true, mode: 0o700 });
-  // Sample essential frames starting at t=0, strictly ignoring audio (-an).
-  const targetFps = durationSec <= maxFrames ? 1 : Math.max(0.2, maxFrames / durationSec);
-  const pattern = path.join(framesDir, "frame-%03d.png");
-  const res = await runCommand(
-    ffmpeg,
-    [
-      "-hide_banner",
-      "-nostdin",
-      "-loglevel",
-      "error",
-      "-i",
-      videoPath,
-      "-an",
-      "-vf",
-      `fps=${targetFps.toFixed(3)}:start_time=0:round=down,scale='min(1280,iw)':-2`,
-      "-frames:v",
-      String(maxFrames),
-      pattern,
-    ],
-    { env, timeoutMs: 30_000 },
-  );
-  if (res.code !== 0) {
-    throw new Error(`Falha ao extrair quadros essenciais localmente: ${res.stderr.trim()}`);
+  const count = Math.min(maxFrames, Math.max(2, Math.ceil(durationSec)));
+  const maxSeek = Math.max(0, durationSec - 0.05);
+  const extracted: Array<{ file: string; elapsedMs: number }> = [];
+
+  for (let idx = 0; idx < count; idx += 1) {
+    const seekSec = count === 1 ? 0 : Math.min(maxSeek, (idx * maxSeek) / (count - 1));
+    const outFile = path.join(framesDir, `frame-${String(idx + 1).padStart(3, "0")}.png`);
+    const res = await runCommand(
+      ffmpeg,
+      [
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-ss",
+        seekSec.toFixed(3),
+        "-i",
+        videoPath,
+        "-an",
+        "-vf",
+        "scale='min(1280,iw)':-2",
+        "-frames:v",
+        "1",
+        outFile,
+      ],
+      { env, timeoutMs: 15_000 },
+    );
+    if (res.code === 0 && fs.existsSync(outFile)) {
+      extracted.push({ file: outFile, elapsedMs: Math.round(seekSec * 1000) });
+    }
   }
-  const files = (await fs.promises.readdir(framesDir))
-    .filter((f) => /^frame-\d+\.png$/.test(f))
-    .sort();
-  const stepMs = files.length > 1 ? Math.round((durationSec * 1000) / files.length) : 0;
-  return files.map((name, idx) => ({
-    file: path.join(framesDir, name),
-    elapsedMs: Math.round(idx * stepMs),
-  }));
+  if (extracted.length === 0) {
+    throw new Error("Nenhum quadro essencial pôde ser extraído do vídeo local.");
+  }
+  return extracted;
 }
 
-async function runLocalOcr(
+async function runStrictLocalOcr(
   imagePath: string,
-  tesseractBin: string | null,
+  tesseractBin: string,
   env: EnvLike,
 ): Promise<string> {
-  if (tesseractBin === null) return "";
   const res = await runCommand(
     tesseractBin,
     [imagePath, "stdout", "--psm", "6"],
     { env, timeoutMs: 10_000 },
   );
-  if (res.code !== 0) return "";
+  if (res.code !== 0) {
+    throw new Error(`OCR local falhou ao inspecionar quadro: ${res.stderr.trim() || `exit ${res.code}`}`);
+  }
   return res.stdout.trim();
 }
 
 function classifyOcrMoment(
   ocrText: string,
   elapsedMs: number,
-  frameRel: string,
 ): RawLearnMomentInput {
   const clean = sanitizeUntrustedText(ocrText, 420).text;
-  const confirmed = /(?:registrado|conclu[ií]do|sucesso|confirmado|protocolo|salvo)/i.test(clean);
+  const confirmed = /(?:registrad|conclu[ií]d|sucesso|confirmad|protocolo|salvo)/i.test(clean);
   const submitCue = /(?:registrar|enviar|confirmar|salvar|criar)\s+[a-zà-ÿ]+/i.exec(clean)?.[0];
   return {
     elapsedMs,
     sourceKind: "local-video",
     kind: confirmed ? "verify" : "video-keyframe",
-    framePath: frameRel,
-    ocrExcerpt: clean || "Quadro essencial sem texto OCR reconhecido",
+    ocrExcerpt: clean || "Quadro sem texto OCR visível (confirmar na revisão)",
     ...(confirmed ? { outcomeHint: clean.slice(0, 160) } : {}),
     ...(submitCue ? { target: { role: "button", name: submitCue, label: submitCue } } : {}),
   };
 }
 
+async function processExtractedFrames(
+  sessionId: string,
+  frames: ReadonlyArray<{ file: string; elapsedMs: number }>,
+  tesseractBin: string,
+  env: EnvLike,
+): Promise<{ blockedFrames: number }> {
+  let blockedFrames = 0;
+  let lastOcrSignature = "";
+  for (const frame of frames) {
+    let rawOcr: string;
+    try {
+      rawOcr = await runStrictLocalOcr(frame.file, tesseractBin, env);
+    } finally {
+      await fs.promises.rm(frame.file, { force: true });
+    }
+    const sensitive = detectSensitiveContext({ text: rawOcr });
+    if (sensitive.sensitive) {
+      blockedFrames += 1;
+      await appendLearnMoment(
+        sessionId,
+        { elapsedMs: frame.elapsedMs, sourceKind: "local-video", kind: "sensitive-blocked", blockedReason: sensitive.reasons.join("; ") },
+        env,
+      );
+      continue;
+    }
+    const sig = rawOcr.replace(/\s+/g, " ").trim().toLowerCase();
+    if (sig !== "" && sig === lastOcrSignature) continue;
+    lastOcrSignature = sig;
+    await appendLearnMoment(sessionId, classifyOcrMoment(rawOcr, frame.elapsedMs), env);
+  }
+  return { blockedFrames };
+}
+
 /**
- * Import a local video file, extract essential keyframes with timestamps and
- * local OCR semantics, block sensitive frames immediately, and build an
- * editable draft without ever transmitting the video over any network.
+ * Import a local video file, extract timestamped keyframes across full duration,
+ * screen every frame with fail-closed local OCR (deleting every temporary PNG
+ * after inspection so no raw private frames persist), and build an editable draft.
  */
 export async function importLocalVideoForLearn(
   opts: ImportLocalVideoOptions,
@@ -189,12 +231,18 @@ export async function importLocalVideoForLearn(
   if (stat.size === 0 || stat.size > MAX_VIDEO_BYTES) {
     throw new Error(`Tamanho de vídeo fora do limite permitido (1 byte .. ${MAX_VIDEO_BYTES} bytes)`);
   }
+  const tesseractBin = findOnPath("tesseract", env);
+  if (tesseractBin === null) {
+    throw new Error("tesseract não encontrado no PATH; importação de vídeo recusada (fail-closed sem triagem OCR de telas sensíveis).");
+  }
 
   const maxFrames = boundedMaxFrames(opts.maxFrames);
   const probe = await probeVideoLocal(resolved, env);
   const session = await createLearnSession(
     {
       sourceKind: "local-video",
+      sourceSessionId: opts.sourceSessionId,
+      projectDir: opts.projectDir,
       selectedTarget: {
         kind: "local-video",
         title: opts.title ?? path.basename(resolved, ext),
@@ -205,60 +253,24 @@ export async function importLocalVideoForLearn(
     env,
   );
 
-  const demoDir = learnDemoDir(session.id, env);
-  const framesDir = path.join(demoDir, "frames");
-  const frames = await extractBoundedKeyframes(resolved, framesDir, probe.durationSec, maxFrames, env);
-  const tesseractBin = findOnPath("tesseract", env);
-
-  let blockedFrames = 0;
-  let lastOcrSignature = "";
-  for (const frame of frames) {
-    const rawOcr = await runLocalOcr(frame.file, tesseractBin, env);
-    const sensitive = detectSensitiveContext({ text: rawOcr });
-    if (sensitive.sensitive) {
-      // Minimize locally: delete sensitive keyframe immediately so it never persists.
-      await fs.promises.rm(frame.file, { force: true });
-      blockedFrames += 1;
-      await appendLearnMoment(
-        session.id,
-        {
-          elapsedMs: frame.elapsedMs,
-          sourceKind: "local-video",
-          kind: "sensitive-blocked",
-          blockedReason: sensitive.reasons.join("; "),
-        },
-        env,
-      );
-      continue;
-    }
-    const sig = rawOcr.replace(/\s+/g, " ").trim().toLowerCase();
-    if (sig !== "" && sig === lastOcrSignature) {
-      // Collapse duplicate consecutive frames with identical semantic text.
-      await fs.promises.rm(frame.file, { force: true });
-      continue;
-    }
-    lastOcrSignature = sig;
-    await appendLearnMoment(
+  const framesDir = path.join(learnDemoDir(session.id, env), "frames");
+  try {
+    const frames = await extractSampledFramesAcrossDuration(resolved, framesDir, probe.durationSec, maxFrames, env);
+    const { blockedFrames } = await processExtractedFrames(session.id, frames, tesseractBin, env);
+    const finished = await finishLearnSession(
       session.id,
-      classifyOcrMoment(rawOcr, frame.elapsedMs, path.relative(demoDir, frame.file)),
+      {
+        title: opts.title ?? path.basename(resolved, ext),
+        goalHint: opts.goalHint,
+        summary: `Importação local de vídeo (${frames.length} quadros analisados, ${blockedFrames} bloqueados por sensibilidade)`,
+      },
       env,
     );
+    return { session: finished, probe, extractedFrames: frames.length, blockedFrames, ocrAvailable: true };
+  } catch (error) {
+    await cancelLearnSession(session.id, env).catch(() => {});
+    throw error;
+  } finally {
+    await fs.promises.rm(framesDir, { recursive: true, force: true });
   }
-
-  const finished = await finishLearnSession(
-    session.id,
-    {
-      title: opts.title ?? path.basename(resolved, ext),
-      goalHint: opts.goalHint,
-      summary: `Importação local de vídeo (${frames.length} quadros analisados, ${blockedFrames} bloqueados por sensibilidade)`,
-    },
-    env,
-  );
-  return {
-    session: finished,
-    probe,
-    extractedFrames: frames.length,
-    blockedFrames,
-    ocrAvailable: tesseractBin !== null,
-  };
 }
