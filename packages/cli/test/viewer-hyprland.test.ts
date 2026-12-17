@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BrowserViewerLaunchRecord as ViewerLaunchRecord } from "@pickforge/lab-desktop-linux";
 import {
   applyHyprlandWindowMode,
+  buildNoBarRuleKeywords,
   buildOpacityRuleKeywords,
   buildPlacementDispatches,
   buildPlacementLua,
@@ -134,7 +135,8 @@ describe("class pattern and Lua literals", () => {
         'no_initial_focus=true, monitor="DP-1", size={384,240}, move={"(monitor_w-384-30)","(monitor_h-240-56)"}})',
     );
     expect(buildOpacityRuleLua("pickforge-viewer-x", "^x$")).toBe(
-      'hl.window_rule({name="pickforge-viewer-x-opacity", match={class="^x$"}, opacity="1 override 1 override"})',
+      'hl.window_rule({name="pickforge-viewer-x-opacity", match={class="^x$"}, opacity="1 override 1 override", ' +
+        '["hyprbars:no_bar"]=(hl.plugin and hl.plugin.hyprbars and true) or nil})',
     );
     expect(buildRuleDisableLua("pickforge-viewer-x")).toBe(
       'hl.window_rule({name="pickforge-viewer-x", enabled=false})',
@@ -173,6 +175,12 @@ describe("hyprlang requests", () => {
       ["windowrule[pickforge-viewer-x-opacity]:match:class", "^x$"],
       ["windowrule[pickforge-viewer-x-opacity]:opacity", "1 override 1 override"],
       ["windowrule[pickforge-viewer-x-opacity]:enable", "true"],
+    ]);
+    expect(buildNoBarRuleKeywords("pickforge-viewer-x", "^x$")).toEqual([
+      ["windowrule[pickforge-viewer-x-nobar]:enable", "false"],
+      ["windowrule[pickforge-viewer-x-nobar]:match:class", "^x$"],
+      ["windowrule[pickforge-viewer-x-nobar]:hyprbars:no_bar", "on"],
+      ["windowrule[pickforge-viewer-x-nobar]:enable", "true"],
     ]);
     expect(buildRuleDisableKeyword("pickforge-viewer-x")).toEqual([key("enable"), "false"]);
   });
@@ -241,6 +249,7 @@ describe("rule lifecycle helpers", () => {
     });
     expect(await installViewerRule(ctx(), "pickforge-viewer-x", "^x$", { width: 384, height: 240 })).toBe(true);
     expect(await disableViewerRule(ctx(), "pickforge-viewer-x")).toBe(true);
+    expect(await disableViewerOpacityRule(ctx(), "pickforge-viewer-x")).toBe(true);
     expect(evals()).toEqual([
       buildRuleInstallLua("pickforge-viewer-x", "^x$", { width: 384, height: 240 }, {
         name: "HDMI-A-1",
@@ -249,6 +258,7 @@ describe("rule lifecycle helpers", () => {
       }),
       buildOpacityRuleLua("pickforge-viewer-x", "^x$"),
       buildRuleDisableLua("pickforge-viewer-x"),
+      buildRuleDisableLua("pickforge-viewer-x-opacity"),
     ]);
   });
 
@@ -267,9 +277,18 @@ describe("rule lifecycle helpers", () => {
     expect(requests()).toEqual([
       ...buildRuleInstallKeywords("pickforge-viewer-x", "^x$", size, { name: "HDMI-A-1", right: 6, bottom: 32 }),
       ...buildOpacityRuleKeywords("pickforge-viewer-x", "^x$"),
+      ...buildNoBarRuleKeywords("pickforge-viewer-x", "^x$"),
       buildRuleDisableKeyword("pickforge-viewer-x"),
       buildRuleDisableKeyword("pickforge-viewer-x-opacity"),
+      buildRuleDisableKeyword("pickforge-viewer-x-nobar"),
     ].map((keyword) => ["keyword", ...keyword]));
+  });
+
+  it("keeps placement working when Hyprland refuses hyprbars:no_bar because hyprbars is not loaded", async () => {
+    fakes.setState({ monitors: [], requestFailOn: "hyprbars:no_bar" });
+    expect(await installViewerRule(ctx("hyprlang"), "pickforge-viewer-x", "^x$", { width: 384, height: 240 })).toBe(true);
+    const sent = requests();
+    expect(sent.at(-1)).toEqual(["keyword", ...buildRuleDisableKeyword("pickforge-viewer-x-nobar")]);
   });
 
   it("disables a hyprlang rule that Hyprland refused part of", async () => {

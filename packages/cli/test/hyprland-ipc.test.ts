@@ -108,11 +108,12 @@ describe("Hyprland direct Unix IPC socket", () => {
       { width: 384, height: 240 },
     );
     expect(installed).toBe(true);
-    // 1 j/monitors + 1 batched launch rule + 1 batched opacity rule (instead of 13 subprocesses).
-    expect(received).toHaveLength(3);
+    // 1 j/monitors + 1 batched launch rule + 1 batched opacity rule + 1 batched nobar rule.
+    expect(received).toHaveLength(4);
     expect(received[0]).toBe("j/monitors");
     expect(received[1]).toMatch(/^\[\[BATCH\]\]keyword /);
     expect(received[2]).toMatch(/^\[\[BATCH\]\]keyword /);
+    expect(received[3]).toMatch(/^\[\[BATCH\]\]keyword /);
 
     const launch = makeLaunch(ctx);
 

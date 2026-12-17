@@ -232,6 +232,10 @@ function registerWatchAndBrowserCommands(program: Command): void {
         .option(
           "--control",
           "pause agent input and grant a temporary writable viewer (supervised human takeover)",
+        )
+        .option(
+          "--web",
+          "open the Brontes web viewer with the Aprender demonstration controls",
         ),
     ),
   ).action(lazy(() => import("./commands/watch.js").then((m) => m.runWatch)));
@@ -951,6 +955,149 @@ async function updateNotice(action?: Command): Promise<void> {
   });
 }
 
+function registerLearnCaptureCommands(learn: Command): void {
+  withJson(
+    learn
+      .command("tabs")
+      .description("List selectable tabs in a Brontes Lab browser session")
+      .requiredOption("--session <id>", "browser lab session id")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnTabs))),
+  );
+
+  withJson(
+    learn
+      .command("windows")
+      .description("List selectable windows in a Brontes Lab desktop session")
+      .requiredOption("--session <id>", "desktop lab session id")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnWindows))),
+  );
+
+  withJson(
+    learn
+      .command("capture-window <demoId>")
+      .description("Capture one explicit semantic moment of a selected Lab desktop window")
+      .requiredOption("--session <id>", "desktop lab session id")
+      .option("--window <id>", "selected window id")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnCaptureWindow))),
+  );
+
+  withJson(
+    learn
+      .command("start")
+      .description("Explicitly start a demonstration on a selected tab or window")
+      .option("--source <kind>", "desktop-window (for browser-tab use `watch --web` Aprender button)", "desktop-window")
+      .option("--session <id>", "Brontes Lab session id")
+      .option("--target <id>", "selected tab or window id")
+      .option("--title <text>", "demonstration title")
+      .option("--url <url>", "selected tab URL")
+      .option("--goal <text>", "goal hint")
+      .option("--redemo <id>", "existing demo id to re-demonstrate into a new version")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnStart))),
+  );
+
+  for (const action of ["pause", "resume", "finish", "cancel"] as const) {
+    const cmd = learn
+      .command(`${action} <demoId>`)
+      .description(`${action} an active demonstration`);
+    if (action === "finish") {
+      cmd.option("--title <text>", "draft title").option("--goal <text>", "goal hint");
+    }
+    withJson(
+      cmd.action(async (demoId: string, opts) => {
+        const { runLearnControl } = await import("./commands/learn.js");
+        process.exitCode = await runLearnControl(demoId, action, opts);
+      }),
+    );
+  }
+
+  withJson(
+    learn
+      .command("import-video <videoPath>")
+      .description("Import a local video file and extract semantic moments locally without upload")
+      .option("--title <text>", "draft title")
+      .option("--goal <text>", "goal hint")
+      .option("--max-frames <n>", "maximum essential keyframes to extract (1-24)")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnImportVideo))),
+  );
+}
+
+function registerLearnDraftCommands(learn: Command): void {
+  withJson(
+    learn
+      .command("status [demoId]")
+      .description("Show demonstration contract snapshot (brontes.learn.v1) or list all")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnStatus))),
+  );
+
+  withJson(
+    learn
+      .command("preview <demoId>")
+      .description("Show editable draft preview and portable SKILL.md")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnPreview))),
+  );
+
+  withJson(
+    learn
+      .command("edit <demoId>")
+      .description("Edit a learned draft, creating a new version and resetting approval")
+      .option("--title <text>", "updated title")
+      .option("--intent <text>", "updated intent")
+      .option("--trigger <text>", "updated trigger")
+      .option("--step-desc <stepId=text>", "update step description", collectConfigPath, [])
+      .option("--step-remove <stepId>", "remove step by id", collectConfigPath, [])
+      .option("--param-constant <name=bool>", "mark parameter constant or variable", collectConfigPath, [])
+      .option("--param-fixed <name=value>", "set reviewed fixed value for a constant parameter", collectConfigPath, [])
+      .option("--resolve-doubt <doubtId=text>", "resolve a draft doubt", collectConfigPath, [])
+      .option("--add-success <text>", "add a success criterion", collectConfigPath, [])
+      .option("--summary <text>", "edit summary")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnEdit))),
+  );
+
+  withJson(
+    learn
+      .command("undo <demoId>")
+      .description("Undo the last draft edit and return to the previous version")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnUndo))),
+  );
+
+  withJson(
+    learn
+      .command("approve <demoId>")
+      .description("Record explicit owner approval on the current audited draft")
+      .option("--note <text>", "owner approval note")
+      .option("--expected-version <n>", "require matching reviewed draft version")
+      .option("--expected-hash <sha256>", "require matching reviewed draft content hash")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnApprove))),
+  );
+
+  withJson(
+    learn
+      .command("export <demoId>")
+      .description("Export an owner-approved portable SKILL.md directory (refuses global profiles)")
+      .requiredOption("--out <dir>", "output parent directory")
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnExport))),
+  );
+
+  withJson(
+    learn
+      .command("apply <skillPath>")
+      .description("Apply a portable SKILL.md directly in a Brontes Lab browser without reprocessing video")
+      .requiredOption("--session <id>", "browser lab session id")
+      .option("--target <id>", "selected tab id")
+      .option("--url <url>", "URL to open before applying")
+      .option("--input <key=value>", "parameter value", collectConfigPath, [])
+      .action(lazy(() => import("./commands/learn.js").then((m) => m.runLearnApply))),
+  );
+}
+
+function registerLearnCommands(program: Command): void {
+  const learn = program
+    .command("learn")
+    .description("Brontes Aprender por demonstração: gravar aba/janela ou importar vídeo local e gerar SKILL.md portátil");
+  registerLearnCaptureCommands(learn);
+  registerLearnDraftCommands(learn);
+}
+
 export function buildProgram(): Command {
   const program = new Command()
     .name("pickforge-lab")
@@ -989,6 +1136,7 @@ its own. Use brontes update to install the release.
   registerDesktopCommands(program);
   registerAndroidCommands(program);
   registerArtifactCommands(program);
+  registerLearnCommands(program);
   registerAgentCommands(program);
   registerMcpCommands(program);
   registerUpdateCommand(program);

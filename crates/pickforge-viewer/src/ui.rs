@@ -682,6 +682,8 @@ pub enum Button {
     Paste,
     /// Take control in the attention banner.
     BannerTake,
+    /// Take control as an icon on the thumbnail.
+    ThumbnailTake,
     /// Hide the thumbnail to a compact restore pill and pause capture (#534).
     Hide,
     /// Restore a hidden thumbnail and resume capture (#534).
@@ -690,6 +692,8 @@ pub enum Button {
     HideRequest,
     /// Reopen the collapsed takeover request card above controls (#139).
     ShowRequest,
+    /// Open Brontes Learn by Demonstration controls for this session.
+    Learn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -735,18 +739,80 @@ impl Metrics {
 
 fn label(button: Button, fullscreen: bool) -> &'static str {
     match button {
-        Button::Expand => "Expand",
         Button::Fullscreen if fullscreen => "Exit fullscreen",
         Button::Fullscreen => "Fullscreen",
         Button::Collapse => "Collapse",
-        Button::Close => "",
+        Button::Close | Button::Expand | Button::ThumbnailTake | Button::Hide | Button::Show => "",
         Button::TakeControl | Button::BannerTake => "Take control",
         Button::ReturnControl => "Return control",
         Button::Paste => "Paste",
-        Button::Hide => "Hide",
-        Button::Show => "Show",
         Button::HideRequest => "Hide request",
         Button::ShowRequest => "Show request",
+        Button::Learn => "Aprender",
+    }
+}
+
+/// Lucide stroke paths on its 24-unit grid for buttons drawn as icons.
+fn icon_paths(button: Button) -> Option<Vec<Vec<(f32, f32)>>> {
+    match button {
+        // Lucide maximize-2.
+        Button::Expand => Some(vec![
+            vec![(15.0, 3.0), (21.0, 3.0), (21.0, 9.0)],
+            vec![(9.0, 21.0), (3.0, 21.0), (3.0, 15.0)],
+            vec![(21.0, 3.0), (14.0, 10.0)],
+            vec![(3.0, 21.0), (10.0, 14.0)],
+        ]),
+        Button::Show => Some(eye(false)),
+        Button::Hide => Some(eye(true)),
+        _ => None,
+    }
+}
+
+/// Lucide eye, or eye-off with its slash and the gap beside it.
+fn eye(off: bool) -> Vec<Vec<(f32, f32)>> {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let arc = |cy: f32, r: f32, from: f32, to: f32| -> Vec<(f32, f32)> {
+        (0..=24)
+            .map(|i| from + (to - from) * i as f32 / 24.0)
+            .map(|a| (12.0 + r * a.cos(), cy + r * a.sin()))
+            .collect()
+    };
+    // Each lid is an arc of radius 10.75 from (2, 12) to (22, 12).
+    let (r, half) = (10.75_f32, (10.0_f32 / 10.75).asin());
+    let rise = (r * r - 100.0).sqrt();
+    let paths = [
+        arc(12.0 + rise, r, -FRAC_PI_2 - half, -FRAC_PI_2 + half),
+        arc(12.0 - rise, r, FRAC_PI_2 - half, FRAC_PI_2 + half),
+        arc(12.0, 3.0, 0.0, TAU),
+    ];
+    if !off {
+        return paths.into();
+    }
+    let keep = |&(x, y): &(f32, f32)| y >= x || x - y >= 5.6;
+    let mut out: Vec<Vec<(f32, f32)>> = paths
+        .iter()
+        .flat_map(|path| path.split(|p| !keep(p)))
+        .filter(|run| run.len() > 1)
+        .map(<[_]>::to_vec)
+        .collect();
+    out.push(vec![(2.0, 2.0), (22.0, 22.0)]);
+    out
+}
+
+/// Strokes `paths` from the 24-unit grid as a `size` square around `center`.
+fn draw_icon(
+    canvas: &mut Canvas,
+    paths: &[Vec<(f32, f32)>],
+    center: (f32, f32),
+    (size, stroke): (f32, f32),
+    color: u32,
+) {
+    let s = size / 24.0;
+    let at = |(x, y): (f32, f32)| (center.0 + (x - 12.0) * s, center.1 + (y - 12.0) * s);
+    for path in paths {
+        for pair in path.windows(2) {
+            canvas.line(at(pair[0]), at(pair[1]), stroke, color);
+        }
     }
 }
 
@@ -777,7 +843,12 @@ impl Nameplate {
         } else {
             "watching"
         };
-        let id = heading.and_then(|h| h.id.as_deref());
+        // The title strip already shows the id over a thumbnail.
+        let strip = matches!(
+            kind,
+            BarKind::Thumbnail { .. } | BarKind::Attention { thumbnail: true }
+        );
+        let id = heading.and_then(|h| h.id.as_deref()).filter(|_| !strip);
         let title = heading.map_or("Brontes", |h| h.main.as_str());
         let human_id = id.map_or("YOU".to_owned(), |id| format!("YOU · {id}"));
         let title = if human { &human_id } else { title };
@@ -877,21 +948,23 @@ impl Bar {
         let bottom = (area.bottom() - margin - m.round(24.0) as i32).max(height as i32 / 2);
         let mut buttons = Vec::new();
         let (lower, upper): (&[Button], &[Button]) = match kind {
-            BarKind::Thumbnail { take: true } => (&[Expand, TakeControl], &[]),
+            BarKind::Thumbnail { take: true } => (&[Expand, ThumbnailTake], &[]),
             BarKind::Thumbnail { take: false } | BarKind::Attention { thumbnail: true } => {
                 (&[Expand], &[])
             }
-            BarKind::Watch { take: true } => (&[TakeControl], &[Close, Collapse, Fullscreen]),
-            BarKind::Watch { take: false } | BarKind::Attention { thumbnail: false } => {
-                (&[], &[Close, Collapse, Fullscreen])
+            BarKind::Watch { take: true } => {
+                (&[TakeControl, Learn], &[Close, Collapse, Fullscreen])
             }
-            BarKind::Control => (&[ReturnControl, Paste, Fullscreen], &[]),
+            BarKind::Watch { take: false } | BarKind::Attention { thumbnail: false } => {
+                (&[Learn], &[Close, Collapse, Fullscreen])
+            }
+            BarKind::Control => (&[ReturnControl, Paste, Learn, Fullscreen], &[]),
         };
         let mut row = |items: &[Button], y: i32| {
             let mut right = area.right() - margin;
             for &button in items {
                 let w = match button {
-                    Close => height,
+                    Close | Expand | ThumbnailTake => height,
                     _ => label_width(text, m, button, fullscreen),
                 };
                 let x = right - w as i32;
@@ -983,10 +1056,19 @@ fn draw_button(
     }
     let cx = r.x as f32 + r.w as f32 / 2.0;
     let cy = r.y as f32 + radius;
+    let icon_fg = if hover == Some(button) {
+        palette::EMBER
+    } else {
+        fg
+    };
     if button == Button::Close {
         let arm = m.px(4.5);
         canvas.line((cx - arm, cy - arm), (cx + arm, cy + arm), m.px(1.5), fg);
         canvas.line((cx - arm, cy + arm), (cx + arm, cy - arm), m.px(1.5), fg);
+    } else if button == Button::ThumbnailTake {
+        cursor::icon(canvas, (cx, cy), (m.px(16.0), m.px(1.5)), icon_fg);
+    } else if let Some(paths) = icon_paths(button) {
+        draw_icon(canvas, &paths, (cx, cy), (m.px(16.0), m.px(1.5)), icon_fg);
     } else {
         let px = if button == Button::BannerTake {
             m.px(17.0).min(r.w as f32 / 7.0)
@@ -1581,7 +1663,6 @@ fn draw_strip_button(
     canvas: &mut Canvas,
     (button, r): (Button, Rect),
     metrics: Metrics,
-    text: &mut Text,
     (hover, pressed): (Option<Button>, Option<Button>),
     (hidden, hover_t): (bool, f32),
 ) {
@@ -1593,7 +1674,9 @@ fn draw_strip_button(
     } else if is_hover || hidden {
         canvas.rounded(r, radius, palette::WHITE, palette::HOVER);
     }
-    let color = if is_hover || is_pressed || hidden {
+    let color = if is_hover || is_pressed {
+        palette::EMBER
+    } else if hidden {
         palette::TEXT
     } else if hover_t > 0.0 {
         blend(
@@ -1604,12 +1687,12 @@ fn draw_strip_button(
     } else {
         palette::MUTED
     };
-    let px = metrics.small_font_px();
-    let text_label = label(button, false);
-    let w = text.width(text_label, px);
     let cx = r.x as f32 + r.w as f32 / 2.0;
     let cy = r.y as f32 + r.h as f32 / 2.0;
-    text.draw(canvas, text_label, (cx - w / 2.0).round(), cy, px, color);
+    if let Some(paths) = icon_paths(button) {
+        let size = (metrics.px(14.0), metrics.px(1.5));
+        draw_icon(canvas, &paths, (cx, cy), size, color);
+    }
 }
 
 /// Subtle 1 logical pixel border around the thumbnail card, lifting smoothly on
@@ -1671,8 +1754,8 @@ impl TitleStrip {
         let action = if hidden { Button::Show } else { Button::Hide };
         let margin = m.round(8.0);
         let pad = m.round(12.0);
-        let button_w = label_width(text, m, action, false).min(area.w.saturating_sub(2 * margin));
         let button_h = m.round(24.0);
+        let button_w = button_h.min(area.w.saturating_sub(2 * margin));
         let button = Rect::new(
             area.right() - (margin + button_w) as i32,
             area.y + ((h - button_h) / 2) as i32,
@@ -1791,7 +1874,6 @@ impl TitleStrip {
             canvas,
             self.button,
             m,
-            text,
             (hover, pressed),
             (self.hidden, hover_t),
         );
@@ -1858,16 +1940,22 @@ mod tests {
         for scale in [1.0, 1.25, 2.0] {
             let m = Metrics { scale };
             for (kind, expected) in [
-                (BarKind::Control, vec![ReturnControl, Paste, Fullscreen]),
+                (
+                    BarKind::Control,
+                    vec![ReturnControl, Paste, Learn, Fullscreen],
+                ),
                 (
                     BarKind::Watch { take: true },
-                    vec![TakeControl, Close, Collapse, Fullscreen],
+                    vec![TakeControl, Learn, Close, Collapse, Fullscreen],
                 ),
                 (
                     BarKind::Watch { take: false },
-                    vec![Close, Collapse, Fullscreen],
+                    vec![Learn, Close, Collapse, Fullscreen],
                 ),
-                (BarKind::Thumbnail { take: true }, vec![Expand, TakeControl]),
+                (
+                    BarKind::Thumbnail { take: true },
+                    vec![Expand, ThumbnailTake],
+                ),
             ] {
                 let area = Rect::new(0, 0, m.round(640.0), m.round(480.0));
                 let bar = Bar::layout(area, m, false, kind, heading.as_ref(), &mut text);
@@ -1876,9 +1964,12 @@ mod tests {
                     expected
                 );
                 let plate = bar.plate.unwrap();
-                assert!(
-                    plate.title.contains("desk-1a2b3c") || plate.detail == "desk-1a2b3c · watching"
-                );
+                let detail = if matches!(kind, BarKind::Thumbnail { .. }) {
+                    "watching"
+                } else {
+                    "desk-1a2b3c · watching"
+                };
+                assert!(plate.title.contains("desk-1a2b3c") || plate.detail == detail);
                 for (i, (_, r)) in bar.buttons.iter().enumerate() {
                     assert_eq!(r.intersect(&area), *r);
                     if kind == BarKind::Control {
@@ -2092,7 +2183,7 @@ mod tests {
                 area,
                 m,
                 false,
-                BarKind::Thumbnail { take: true },
+                BarKind::Watch { take: true },
                 heading.as_ref(),
                 &mut text,
             );

@@ -1171,6 +1171,19 @@ impl App {
         matches!(&event.logical_key, Key::Character(ch) if ch.eq_ignore_ascii_case("h"))
     }
 
+    /// Ctrl+Shift+V or Shift+Insert pastes like the Paste button.
+    fn is_paste_shortcut(&self, event: &KeyEvent) -> bool {
+        let mods = self.modifiers.state();
+        if !mods.shift_key() || mods.alt_key() || mods.super_key() {
+            return false;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Insert) => !mods.control_key(),
+            Key::Character(ch) => mods.control_key() && ch.eq_ignore_ascii_case("v"),
+            _ => false,
+        }
+    }
+
     fn activate(&mut self, button: Button) {
         match button {
             Button::Expand => self.expand(),
@@ -1179,7 +1192,7 @@ impl App {
             Button::Close => self.close(),
             Button::Hide => self.set_user_hidden(true),
             Button::Show => self.set_user_hidden(false),
-            Button::TakeControl | Button::BannerTake => {
+            Button::TakeControl | Button::BannerTake | Button::ThumbnailTake => {
                 if self.mode == Mode::Thumbnail {
                     self.expand();
                 }
@@ -1199,6 +1212,9 @@ impl App {
                 self.controller.toggle_request();
                 self.pressed = None;
                 self.relayout();
+            }
+            Button::Learn => {
+                emit(&Event::LearnRequested);
             }
         }
     }
@@ -1579,7 +1595,19 @@ impl App {
             match self.keys.remove(&physical) {
                 Some(Sent::Key(keysym)) => self.forward(|i| i.key(keysym, false)),
                 Some(Sent::Char(c)) => self.forward(|i| i.key_char(c, false)),
-                Some(Sent::Text) | None => {}
+                Some(Sent::Text | Sent::Kept) | None => {}
+            }
+            return;
+        }
+        // The paste shortcut never reaches the session, even when its
+        // modifiers change before release, and a repeat starts no second read.
+        if matches!(self.keys.get(&physical), Some(Sent::Kept)) {
+            return;
+        }
+        if self.is_paste_shortcut(&event) {
+            if !event.repeat {
+                self.keys.insert(physical, Sent::Kept);
+                self.start_paste();
             }
             return;
         }
@@ -2258,6 +2286,8 @@ enum Sent {
     Char(char),
     /// Text is typed on press; its release sends nothing.
     Text,
+    /// The paste shortcut: its repeats and release send nothing.
+    Kept,
 }
 
 fn input_button(button: MouseButton) -> Option<input::Button> {

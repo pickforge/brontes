@@ -121,3 +121,14 @@ export {
 } from "./profiles.js";
 
 export { enterPlainBrowser, restoreCdpBrowser } from "./handoff.js";
+
+export {
+  BrowserLearnObserver,
+  applyPortableSkillInBrowser,
+  listLearnBrowserTabs,
+  type ApplyPortableSkillOptions,
+  type ApplyPortableSkillResult,
+  type ApplySkillStepReport,
+  type LearnBrowserTabInfo,
+  type StartBrowserLearnOptions,
+} from "./learn-browser.js";

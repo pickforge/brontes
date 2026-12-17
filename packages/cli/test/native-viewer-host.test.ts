@@ -9,7 +9,7 @@ import { createSession, updateSession, processIdentityMatches, readProcessIdenti
 import {
   startXvfb, stopXvfb, findOnPath, findNativeViewerHost, requestNativeViewerHost,
   withSessionVncLock, followNativeViewerRequest, pulseNativeViewer, withViewerDir, writeViewerPrivateFile, sessionViewerDir,
-  lstatViewerSocket, viewerSocketIdentity,
+  lstatViewerSocket, viewerSocketIdentity, verifyOwnedDisplayTarget,
   type NativeViewerHostIdentity, type XvfbHandle,
 } from "@pickforge/lab-desktop-linux";
 import { runNativeViewerHost, type NativeHostOptions } from "../src/viewer/native-host.js";
@@ -40,6 +40,12 @@ beforeEach(async () => {
   sessionId = (await createSession({ type: "desktop", projectDir: root, status: "running", desktop: {
     display: display.display, xvfbPid: display.pid, xvfbStartTimeTicks: display.startTimeTicks, width: 640, height: 480, homePolicy: "private",
   } })).id;
+  // A fresh Xvfb on a busy runner can miss the host's single 3 s ownership check (#597).
+  for (let count = 0; count < 50; count++) {
+    if (await verifyOwnedDisplayTarget(sessionId, display.display, process.env)) return;
+    await sleep(100);
+  }
+  throw new Error("Test Xvfb never passed the owned display check");
 });
 afterEach(async () => {
   // Only the owned fake child is stopped. This in-process host is the test worker.

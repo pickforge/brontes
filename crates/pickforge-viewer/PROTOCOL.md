@@ -85,6 +85,7 @@ fails.
 | `hidden` | `hidden` (boolean) | Thumbnail mode: `true` when the user hides the PiP card (pausing capture and showing the compact restore pill), `false` when restored. Never grants control or forwards input. |
 | `stackHiddenRequested` | `hidden` (boolean) | Thumbnail mode: user requested hiding or showing all PiP cards in this monitor's stack (`Shift+H`). Never grants control or forwards input. |
 | `controlAck` | `leaseId`, `state` (`"granted"` or `"revoked"`) | Viewer applied a `control` command. For `"revoked"`, sent after releasing held input, echoing `leaseId` (empty for `"unavailable"`). |
+| `learnRequested` | none | User pressed Aprender in the viewer bar to open Brontes Learn by Demonstration for this session. Never grants control or forwards input. |
 
 ## Commands (host to viewer)
 
@@ -136,13 +137,15 @@ fails.
   `closed`. Esc collapses in watch mode.
 - **Controlling:** top bar shows Return control and Paste on the left, Fullscreen on the
   right, and an ember underline. Narrow bars drop Fullscreen first, then Paste. All keys
-  (including Esc) forward to the session, so Esc neither collapses nor leaves fullscreen.
+  but the paste shortcuts (including Esc) forward to the session, so Esc neither collapses
+  nor leaves fullscreen.
   Closing via the compositor returns control first. Pointer coordinates map through
   current scale and letterbox; clicks on the bar or letterbox stay in the viewer. A button
   pressed inside the image releases in the session wherever the pointer is released. Text
   uses host composed key text and IME commits so dead keys and input methods work across
   layouts.
-- **Paste:** triggered only by clicking Paste (no shortcut). Reads UTF-8 text from the host
+- **Paste:** triggered by clicking Paste, Ctrl+Shift+V, or Shift+Insert. The shortcut never
+  reaches the session, and key repeat starts no second paste. Reads UTF-8 text from the host
   clipboard once with a 1 s timeout. Skips empty clipboards, non-UTF-8 formats, and text
   over 4096 characters. Drops one trailing line break (`\n`, `\r\n`, or `\r`), types tabs
   and internal line breaks as Tab and Return, and rejects other control characters.

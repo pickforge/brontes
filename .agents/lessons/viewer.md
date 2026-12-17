@@ -16,3 +16,5 @@ paths:
   _Session review · 2026-10-31_ _Enforced:_ review
 - Check the session label with an attention banner on a collapsed viewer. Include a name that needs a fallback font. Users must still identify the active session.
   _Session review · 2026-10-28_ _Enforced:_ review
+- Keep a key the viewer consumes during control, such as the paste shortcut, consumed until its release. Track it by physical key, because a modifier change during repeat must not forward it to the session.
+  _Session review · 2026-12-17_ _Enforced:_ review

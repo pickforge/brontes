@@ -11,7 +11,7 @@ pub const MAX_LINE: usize = 64 * 1024;
 /// Host/viewer protocol version checked by `detectNativeViewer` alongside `--version`.
 /// Bump whenever CLI flags, events, or commands change so a source CLI build never
 /// accepts an older release binary that reports the same package version (#491).
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -80,6 +80,8 @@ pub enum Event {
     StackHiddenRequested {
         hidden: bool,
     },
+    /// User pressed Aprender in the viewer bar to open Brontes Learn by Demonstration.
+    LearnRequested,
 }
 
 /// Why the viewer gave control back.
@@ -620,6 +622,7 @@ mod tests {
     fn encodes_control_events() {
         let cases = [
             (Event::TakeRequested, r#"{"event":"takeRequested"}"#),
+            (Event::LearnRequested, r#"{"event":"learnRequested"}"#),
             (
                 Event::ReturnRequested {
                     reason: ReturnReason::Button,
