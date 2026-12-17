@@ -1200,6 +1200,9 @@ impl App {
                 self.pressed = None;
                 self.relayout();
             }
+            Button::Learn => {
+                emit(&Event::LearnRequested);
+            }
         }
     }
 

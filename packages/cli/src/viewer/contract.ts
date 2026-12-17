@@ -58,7 +58,7 @@ export const VIEWER_SESSION_API_PATH = "/api/session";
 /**
  * `GET` / `POST` with `Authorization: Bearer <token>`: Brontes Learn by
  * Demonstration control and editable preview contract (`brontes.learn.v1`),
- * owned by Brontes and independent of Panteão or any model.
+ * owned by Brontes and independent of any external client or model.
  */
 export const VIEWER_LEARN_API_PATH = "/api/learn";
 
@@ -103,8 +103,10 @@ export function buildViewerUrl(
   token: string,
   label?: string,
   title?: string,
+  learn = false,
 ): string {
   let fragment = label === undefined ? "" : `&label=${encodeURIComponent(label)}`;
   if (title !== undefined && title !== "") fragment += `&title=${encodeURIComponent(title)}`;
+  if (learn) fragment += "&learn=1";
   return `http://${VIEWER_HOST}:${port}${viewerPagePath(launchId)}#token=${token}${fragment}`;
 }

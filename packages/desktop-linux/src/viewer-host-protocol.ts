@@ -29,6 +29,8 @@ export type NativeViewerEvent =
   | { event: "stackHiddenRequested"; hidden: boolean }
   | { event: "returnRequested"; reason: "button" | "closed" }
   | { event: "controlAck"; leaseId: string; state: "granted" | "revoked" }
+  /** User pressed Aprender in the viewer bar. Never grants control or forwards input. */
+  | { event: "learnRequested" }
   | { event: "error"; code: string; message: string };
 
 /** Attention requests never authorize control.

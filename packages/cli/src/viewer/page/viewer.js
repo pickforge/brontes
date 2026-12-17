@@ -117,15 +117,16 @@ function takeFragment() {
     history.replaceState(null, "", location.pathname + location.search);
   }
   const token = params.get("token");
+  const learn = params.get("learn") === "1";
   if (token) {
     const label = params.get("label") ?? "";
     const title = params.get("title") ?? "";
     writeStored("token", token);
     writeStored("label", label);
     writeStored("title", title);
-    return { token, label, title };
+    return { token, label, title, learn };
   }
-  return { token: readStored("token"), label: readStored("label"), title: readStored("title") };
+  return { token: readStored("token"), label: readStored("label"), title: readStored("title"), learn };
 }
 
 function plainText(raw, maxChars) {
@@ -761,7 +762,7 @@ function bindLearnControls() {
 function start() {
   const match = /^\/viewer\/([^/]+)$/.exec(location.pathname);
   state.launchId = match !== null && LAUNCH_ID_PATTERN.test(match[1]) ? match[1] : "";
-  const fragment = state.launchId === "" ? { token: "", label: "", title: "" } : takeFragment();
+  const fragment = state.launchId === "" ? { token: "", label: "", title: "", learn: false } : takeFragment();
   state.token = fragment.token;
   state.label = fragment.label;
   state.title = fragment.title;
@@ -784,7 +785,7 @@ function start() {
     setStatus("expired");
     return;
   }
-  const restored = readStored("mode") === "expanded" ? "expanded" : "thumbnail";
+  const restored = fragment.learn || readStored("mode") === "expanded" ? "expanded" : "thumbnail";
   setMode(restored, restored === "expanded");
   if (restored === "thumbnail" && readStored("hidden") === "1") {
     setHidden(true);

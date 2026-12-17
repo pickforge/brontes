@@ -85,6 +85,7 @@ fails.
 | `hidden` | `hidden` (boolean) | Thumbnail mode: `true` when the user hides the PiP card (pausing capture and showing the compact restore pill), `false` when restored. Never grants control or forwards input. |
 | `stackHiddenRequested` | `hidden` (boolean) | Thumbnail mode: user requested hiding or showing all PiP cards in this monitor's stack (`Shift+H`). Never grants control or forwards input. |
 | `controlAck` | `leaseId`, `state` (`"granted"` or `"revoked"`) | Viewer applied a `control` command. For `"revoked"`, sent after releasing held input, echoing `leaseId` (empty for `"unavailable"`). |
+| `learnRequested` | none | User pressed Aprender in the viewer bar to open Brontes Learn by Demonstration for this session. Never grants control or forwards input. |
 
 ## Commands (host to viewer)
 

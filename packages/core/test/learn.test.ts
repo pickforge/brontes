@@ -196,7 +196,7 @@ describe("Brontes Learn by Demonstration core", () => {
     const snap = toLearnContractSnapshot(cancelledRedemo, env);
     expect(snap.schemaVersion).toBe("brontes.learn.v1");
     expect(snap.standalone).toBe(true);
-    expect(snap.consumerRefs).toEqual(["#139", "#190"]);
+    expect(snap.consumerSurfaces).toEqual(["screen-card", "skill-library"]);
   });
 
   it("imports a local synthetic video without network upload and builds an audited draft", async () => {

@@ -1,7 +1,7 @@
 /**
  * Versioned data contract for Brontes Learn by Demonstration (`brontes.learn.v1`).
- * Owned by Brontes, independent of Panteão and any LLM model.
- * Panteão Tela (#139) and Biblioteca de Skills (#190) are optional consumers.
+ * Owned by Brontes, independent of any external UI client or LLM model.
+ * External screen cards and skill libraries consume this contract optionally.
  */
 
 export const LEARN_CONTRACT_VERSION = "brontes.learn.v1" as const;
@@ -220,9 +220,9 @@ export interface LearnSessionRecord {
   currentVersion: number;
   versions: LearnDraftVersion[];
   approval?: LearnApprovalRecord;
-  panteaoContract: {
-    screenCardRef: "#139";
-    skillLibraryRef: "#190";
+  consumerContract: {
+    screenCard: "brontes.learn.v1/screen-card";
+    skillLibrary: "brontes.learn.v1/skill-library";
     standalone: true;
   };
 }
@@ -265,7 +265,7 @@ export interface LearnEditPatch {
 export interface LearnContractSnapshot {
   schemaVersion: typeof LEARN_CONTRACT_VERSION;
   standalone: true;
-  consumerRefs: ["#139", "#190"];
+  consumerSurfaces: ["screen-card", "skill-library"];
   demoId: string;
   status: LearnSessionStatus;
   sourceKind: LearnSourceKind;

@@ -690,6 +690,8 @@ pub enum Button {
     HideRequest,
     /// Reopen the collapsed takeover request card above controls (#139).
     ShowRequest,
+    /// Open Brontes Learn by Demonstration controls for this session.
+    Learn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -747,6 +749,7 @@ fn label(button: Button, fullscreen: bool) -> &'static str {
         Button::Show => "Show",
         Button::HideRequest => "Hide request",
         Button::ShowRequest => "Show request",
+        Button::Learn => "Aprender",
     }
 }
 
@@ -881,11 +884,11 @@ impl Bar {
             BarKind::Thumbnail { take: false } | BarKind::Attention { thumbnail: true } => {
                 (&[Expand], &[])
             }
-            BarKind::Watch { take: true } => (&[TakeControl], &[Close, Collapse, Fullscreen]),
+            BarKind::Watch { take: true } => (&[TakeControl, Learn], &[Close, Collapse, Fullscreen]),
             BarKind::Watch { take: false } | BarKind::Attention { thumbnail: false } => {
-                (&[], &[Close, Collapse, Fullscreen])
+                (&[Learn], &[Close, Collapse, Fullscreen])
             }
-            BarKind::Control => (&[ReturnControl, Paste, Fullscreen], &[]),
+            BarKind::Control => (&[ReturnControl, Learn, Paste, Fullscreen], &[]),
         };
         let mut row = |items: &[Button], y: i32| {
             let mut right = area.right() - margin;
@@ -1858,14 +1861,14 @@ mod tests {
         for scale in [1.0, 1.25, 2.0] {
             let m = Metrics { scale };
             for (kind, expected) in [
-                (BarKind::Control, vec![ReturnControl, Paste, Fullscreen]),
+                (BarKind::Control, vec![ReturnControl, Learn, Paste, Fullscreen]),
                 (
                     BarKind::Watch { take: true },
-                    vec![TakeControl, Close, Collapse, Fullscreen],
+                    vec![TakeControl, Learn, Close, Collapse, Fullscreen],
                 ),
                 (
                     BarKind::Watch { take: false },
-                    vec![Close, Collapse, Fullscreen],
+                    vec![Learn, Close, Collapse, Fullscreen],
                 ),
                 (BarKind::Thumbnail { take: true }, vec![Expand, TakeControl]),
             ] {

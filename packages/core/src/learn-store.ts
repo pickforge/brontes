@@ -275,9 +275,9 @@ export async function createLearnSession(
       moments: [],
       currentVersion: 0,
       versions: [],
-      panteaoContract: {
-        screenCardRef: "#139",
-        skillLibraryRef: "#190",
+      consumerContract: {
+        screenCard: "brontes.learn.v1/screen-card",
+        skillLibrary: "brontes.learn.v1/skill-library",
         standalone: true,
       },
     };
@@ -808,7 +808,7 @@ export function toLearnContractSnapshot(
   return {
     schemaVersion: LEARN_CONTRACT_VERSION,
     standalone: true,
-    consumerRefs: ["#139", "#190"],
+    consumerSurfaces: ["screen-card", "skill-library"],
     demoId: session.id,
     status: session.status,
     sourceKind: session.sourceKind,
