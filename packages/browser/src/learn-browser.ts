@@ -921,14 +921,20 @@ function validateSkillBeforeApply(
   url: string | undefined,
 ): { parsed: ReturnType<typeof parsePortableSkillMarkdown> } | { refusal: ApplyPortableSkillResult } {
   const audit = auditSkillMarkdown(skillMarkdown);
-  const parsed = parsePortableSkillMarkdown(skillMarkdown);
+  let parsed: ReturnType<typeof parsePortableSkillMarkdown> | undefined;
+  try {
+    parsed = parsePortableSkillMarkdown(skillMarkdown);
+  } catch {
+    parsed = undefined;
+  }
   const safeUrl = url ? sanitizeUrlForEvidence(url) : "";
-  if (!audit.ok) {
+  if (!audit.ok || parsed === undefined) {
+    const codes = audit.issues.map((i) => i.code).join(", ") || "frontmatter";
     return {
       refusal: refusedResult(
-        parsed.name,
+        parsed?.name ?? "",
         "E_UNAPPROVED_SKILL",
-        `SKILL.md falhou na auditoria portátil: ${audit.issues.map((i) => i.code).join(", ")}`,
+        `SKILL.md falhou na auditoria portátil: ${codes}`,
         safeUrl,
         [],
       ),

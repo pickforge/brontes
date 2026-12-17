@@ -2,7 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { recordEvidenceOutcome, writeEvidenceReport, appendAction, createRun, isProcessGroupAlive } from "@pickforge/lab-core";
+import {
+  recordEvidenceOutcome, writeEvidenceReport, appendAction, createRun, isProcessGroupAlive,
+  appendLearnMoment, approveLearnDraft, createLearnSession, finishLearnSession, requireLearnSession, toLearnContractSnapshot,
+} from "@pickforge/lab-core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { imageContent } from "../src/context.js";
 import { createMcpServer } from "../src/index.js";
@@ -510,4 +513,82 @@ it("exposes report availability and journal acceptance through existing surfaces
   await bare.finish();
   const bareReport = parseToolJson(await lab.client.callTool({ name: "artifact_report", arguments: { runId: bare.runId } }));
   expect(bareReport).toMatchObject({ device: null, reportPath: null, outcome: null });
+});
+
+describe("learn tools", () => {
+  const learnEnv = (): Record<string, string> => ({ ...process.env, PICKFORGE_HOME: dirs.home }) as Record<string, string>;
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await lab.client.callTool({ name, arguments: args });
+    return { isError: result.isError === true, json: parseToolJson(result) };
+  };
+  async function seed(projectDir: string): Promise<string> {
+    const rec = await createLearnSession(
+      { sourceKind: "browser-tab", sourceSessionId: "brow-1", projectDir, selectedTarget: { kind: "browser-tab", targetId: "t1", title: "Portal" } },
+      learnEnv(),
+    );
+    await appendLearnMoment(rec.id, { kind: "click", target: { role: "button", label: "Enviar" } }, learnEnv());
+    await finishLearnSession(rec.id, { title: "Enviar" }, learnEnv());
+    return rec.id;
+  }
+
+  it("scopes status, edit, undo and control to the project and keeps approval out of MCP", async () => {
+    const id = await seed(dirs.projectDir);
+    const otherDir = path.join(dirs.root, "other");
+    fs.mkdirSync(otherDir);
+    const foreign = await seed(otherDir);
+
+    const list = await call("learn_status", {});
+    expect(list.json.sessions.map((s: { demoId: string }) => s.demoId)).toEqual([id]);
+    expect((await call("learn_status", { demoId: id })).json.status).toBe("review");
+    const refused = await call("learn_status", { demoId: foreign });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.json)).toMatch(/does not belong/);
+    expect((await call("learn_edit", { demoId: foreign, title: "x" })).isError).toBe(true);
+    expect((await call("learn_undo", { demoId: foreign })).isError).toBe(true);
+    expect((await call("learn_control", { demoId: foreign, action: "cancel" })).isError).toBe(true);
+    expect((await call("learn_start", { sourceKind: "desktop-window", session: "d", targetId: "w", redemoId: foreign })).isError).toBe(true);
+
+    expect((await call("learn_edit", { demoId: id, title: "Novo Titulo" })).json.currentVersion).toBe(2);
+    expect((await call("learn_undo", { demoId: id })).isError).toBe(false);
+    const names = (await lab.client.listTools()).tools.map((t) => t.name);
+    expect(names.some((n) => /approve/.test(n))).toBe(false);
+  });
+
+  it("starts and controls a demo, and confines export to the project", async () => {
+    const started = await call("learn_start", { sourceKind: "desktop-window", session: "desk-1", targetId: "0x1", title: "Janela" });
+    const demoId = started.json.demoId as string;
+    expect(started.json.status).toBe("recording");
+    expect((await call("learn_control", { demoId, action: "pause" })).json.status).toBe("paused");
+    expect((await call("learn_control", { demoId, action: "resume" })).json.status).toBe("recording");
+    expect((await call("learn_control", { demoId, action: "finish", title: "Fim" })).json.status).toBe("review");
+    const redemo = await call("learn_start", { sourceKind: "desktop-window", session: "desk-1", targetId: "0x1", redemoId: demoId });
+    expect(redemo.json.status).toBe("recording");
+    expect((await call("learn_control", { demoId, action: "cancel" })).isError).toBe(false);
+
+    const outside = await call("learn_export", { demoId, outDir: path.join(dirs.root, "outside") });
+    expect(outside.isError).toBe(true);
+    const unapproved = await call("learn_export", { demoId });
+    expect(unapproved.isError).toBe(true);
+    expect(JSON.stringify(unapproved.json)).toMatch(/approval/i);
+  });
+
+  it("exports an approved demo into the default project directory", async () => {
+    const id = await seed(dirs.projectDir);
+    const snap = toLearnContractSnapshot(await requireLearnSession(id, learnEnv()), learnEnv());
+    await approveLearnDraft(id, { expectedVersion: snap.currentVersion, expectedDraftHash: snap.draftHash }, learnEnv());
+    const exported = await call("learn_export", { demoId: id });
+    expect(exported.isError).toBe(false);
+    expect(fs.realpathSync(exported.json.skillMdPath)).toContain(fs.realpathSync(path.join(dirs.projectDir, ".brontes-skills")));
+    const custom = await call("learn_export", { demoId: id, outDir: "skills-out" });
+    expect(custom.isError).toBe(false);
+  });
+
+  it("rejects video imports outside the project", async () => {
+    const outside = path.join(dirs.root, "demo.mp4");
+    fs.writeFileSync(outside, "x");
+    expect((await call("learn_import_video", { videoPath: outside })).isError).toBe(true);
+    const bad = path.join(dirs.projectDir, "notes.txt");
+    fs.writeFileSync(bad, "x");
+    expect((await call("learn_import_video", { videoPath: "notes.txt", title: "t", goalHint: "g", maxFrames: 2 })).isError).toBe(true);
+  });
 });
