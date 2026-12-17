@@ -340,6 +340,15 @@ export async function removeBrowserContainers(
   record: SessionRecord,
   signal?: AbortSignal,
 ): Promise<Error | undefined> {
+  try {
+    return await removeSessionContainers(record, signal);
+  } catch (error) {
+    // A pinned binary that is gone throws ENOENT; teardown must still finish.
+    return error instanceof Error ? error : new Error(String(error));
+  }
+}
+
+async function removeSessionContainers(record: SessionRecord, signal?: AbortSignal): Promise<Error | undefined> {
   const target = sessionDockerTarget(record);
   if (target === undefined) return new Error(`Docker is gone; containers of session ${record.id} may remain`);
   const ids = await listSessionContainers(target, record.id, signal);

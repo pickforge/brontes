@@ -979,7 +979,7 @@ async function stopWithin(target, ask) {
  * Docker calls here block the event loop, so they get a short budget. A hung
  * daemon then fails a relaunch in seconds instead of stalling the lease.
  */
-const DOCKER_SYNC_TIMEOUT_MS = 5_000;
+const DOCKER_SYNC_TIMEOUT_MS = 3_000;
 
 /**
  * @param {string[]} dockerArgs
@@ -1010,8 +1010,8 @@ function sessionContainers(label) {
 function claimContainerProfile(spec) {
   let ids = sessionContainers(spec.label);
   if (ids !== undefined && ids.length > 0) {
-    dockerSync(["rm", "--force", ...ids]);
-    ids = sessionContainers(spec.label);
+    // Recount only after a removal that Docker confirmed; a failed one refuses below.
+    ids = dockerSync(["rm", "--force", ...ids]).status === 0 ? sessionContainers(spec.label) : undefined;
   }
   if (ids === undefined || ids.length > 0) {
     throw new Error("A previous browser container of this session may still run; refusing to share its profile");

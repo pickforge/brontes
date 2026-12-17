@@ -794,10 +794,16 @@ async function prepareBrowserLaunch(
   assertContainerSandboxArgs(opts.extraArgs);
   const docker = await resolveDockerTarget(spawnEnv, opts.signal);
   const contextDir = resolveBrowserContainerContext();
+  // A failure in one check stops the other, so a build never outlives the create.
+  const both = new AbortController();
+  const signal = opts.signal === undefined ? both.signal : AbortSignal.any([opts.signal, both.signal]);
   const [image, network] = await Promise.all([
-    ensureBrowserContainerImage(docker, contextDir, opts.signal),
-    ensureBrowserContainerNetwork(docker, opts.signal),
-  ]);
+    ensureBrowserContainerImage(docker, contextDir, signal),
+    ensureBrowserContainerNetwork(docker, signal),
+  ].map((check) => check.catch((error: unknown) => {
+    both.abort();
+    throw error;
+  }))) as [string, string];
   return { binaryPath: docker.binary, container: { contextDir, image, network, docker } };
 }
 
