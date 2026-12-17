@@ -53,10 +53,9 @@ function resolveEnv(opts: {
   env?: Record<string, string | undefined>;
   cleanEnv?: boolean;
 }): NodeJS.ProcessEnv {
-  if (opts.cleanEnv) {
-    return (opts.env ?? {}) as NodeJS.ProcessEnv;
-  }
-  return { ...process.env, ...opts.env } as NodeJS.ProcessEnv;
+  const env = opts.cleanEnv ? { ...opts.env } : { ...process.env, ...opts.env };
+  delete env.BRONTES_JEV_API_KEY;
+  return env;
 }
 
 export function runCommand(

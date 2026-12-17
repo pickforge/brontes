@@ -47,6 +47,8 @@ export async function connectLab(opts: {
   projectDir: string;
   env: Record<string, string | undefined>;
   viewerLauncher?: ViewerLauncher;
+  jevApiKey?: string;
+  jevVision?: boolean;
 }): Promise<ConnectedLab> {
   // Default new runs to the pre-#34 project-local layout so existing
   // fixtures (`writeSyntheticRun`, hardcoded `.picklab/runs` assertions)

@@ -20,12 +20,23 @@ export function createMcpServer(
   opts: CreateMcpServerOptions = {},
 ): McpServer {
   const ctx = resolveContext(opts);
+  const key = opts.jevApiKey?.trim();
+  if (key && !/^[!-~]+$/.test(key)) throw new Error("Invalid Jev key format");
+  let instructions = key
+    ? DEVICE_PASS_SUMMARY + "\nFor ambiguous priorities, desktop_suggest_priority can ask TypeSafe with " +
+      "approved non-sensitive text. Check advice against the latest user request before steering. " +
+      "Stop locally immediately, even with advice pending."
+    : DEVICE_PASS_SUMMARY;
+  if (key && opts.jevVision) {
+    instructions += "\nUse desktop_visual_action for an approved reversible target in an inspected crop. " +
+      "Reuse verified steps with desktop_sequence. Never share sensitive content or challenges.";
+  }
   const server = new McpServer(
     { name: "pickforge-lab", version },
-    { instructions: DEVICE_PASS_SUMMARY, inputRequired: { roundTimeoutMs: 60_000 } },
+    { instructions, inputRequired: { roundTimeoutMs: 60_000 } },
   );
   registerSessionTools(server, ctx);
-  registerDesktopTools(server, ctx);
+  registerDesktopTools(server, ctx, key ? { key, vision: opts.jevVision === true } : undefined);
   registerAndroidTools(server, ctx);
   registerArtifactTools(server, ctx);
   registerTakeoverTools(server, ctx);

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   listRuns,
   listSessions,
@@ -36,7 +36,7 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
   beforeAll(async () => {
     dirs = makeLabDirs();
     registryEnv = { ...process.env, PICKFORGE_HOME: dirs.home };
-    lab = await connectLab({ projectDir: dirs.projectDir, env: registryEnv });
+    lab = await connectLab({ projectDir: dirs.projectDir, env: registryEnv, jevApiKey: "fixture", jevVision: true });
   });
 
   afterAll(async () => {
@@ -238,6 +238,51 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
     TEST_TIMEOUT_MS,
   );
 
+  it("binds visual matching to approved pixels and checks the choice against the padded image", async () => {
+    const created = parseToolJson(await lab.client.callTool({
+      name: "session_create", arguments: { type: "desktop", width: 800, height: 600 },
+    }));
+    const session = created.sessions[0].id;
+    const region = { x: 16, y: 20, width: 240, height: 140 };
+    const reply = (choice: string, noul: number) => Response.json({ answers: {
+      slot: { choice, confidence: 1 }, visible: { noul },
+      location: { confidence: 0.95, box: { left: 0, right: 0.5, top: 0, bottom: 0.5 } },
+    } });
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(reply("slot0", 0.1))
+      .mockResolvedValueOnce(reply("slot1", 1)).mockResolvedValueOnce(reply("slot0", 1));
+    try {
+      const { digest } = parseToolJson(await lab.client.callTool({
+        name: "desktop_region", arguments: { session, region, inline: false },
+      }));
+      const match = async (before: string, share: boolean) => parseToolJson(await lab.client.callTool({
+        name: "desktop_visual_action", arguments: {
+          session, region, before, share, target: "Report",
+          controls: [
+            { id: "local-action", bounds: { ...region, width: 140 } },
+            { id: "other", bounds: { ...region, x: 156, width: 100 } },
+          ],
+        },
+      }));
+      expect((await match(digest, false)).ok).toBe(false);
+      expect((await match("0".repeat(64), true)).ok).toBe(false);
+      expect(fetch).not.toHaveBeenCalled();
+      expect((await match(digest, true)).ok).toBe(false);
+      expect((await match(digest, true)).ok).toBe(false);
+      expect(await match(digest, true)).toMatchObject({
+        ok: true, selected: "local-action", completed: [],
+        suggestedStep: { id: "local-action", region, before: digest, action: { kind: "click", x: 86, y: 90 } },
+      });
+      const body = String(fetch.mock.calls[0]![1]?.body);
+      for (const local of [session, digest, "fixture", "local-action"]) expect(body).not.toContain(local);
+      const [asset] = Object.values(JSON.parse(body).assets) as { data_base64: string }[];
+      const png = Buffer.from(asset!.data_base64, "base64");
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([280, 280]);
+    } finally {
+      fetch.mockRestore();
+      await lab.client.callTool({ name: "session_destroy", arguments: { sessionId: session } });
+    }
+  }, TEST_TIMEOUT_MS);
+
   it("rejects stale pixels and steers only the active desktop run", async () => {
     const created = parseToolJson(await lab.client.callTool({
       name: "session_create", arguments: { type: "desktop", width: 800, height: 600 },
@@ -266,7 +311,39 @@ describe.skipIf(!hasDesktopStack)("desktop flow (real Xvfb)", () => {
         parseToolJson(await call("desktop_steer", { run: token, revision: version, change }));
       expect((await call("desktop_click", { x: 9, y: 9 })).isError).toBe(true);
       expect((await steer({ kind: "stop" }, undefined, "old")).ok).toBe(false);
-      expect((await steer({ kind: "later", step: { ...item, id: "three" } })).pending).toEqual(["two", "three"]);
+      let respond!: (response: Response) => void;
+      const held = new Promise<Response>(resolve => { respond = resolve; });
+      const fetch = vi.spyOn(globalThis, "fetch").mockReturnValue(held);
+      try {
+        const blind = await lab.client.callTool({
+          name: "desktop_suggest_priority",
+          arguments: { instruction: "prioritize report", tasks: [{ id: "two", label: "report" }] },
+        });
+        expect(parseToolJson(blind).errors[0]).toContain("Include active");
+        expect(fetch).not.toHaveBeenCalled();
+        const advice = lab.client.callTool({
+          name: "desktop_suggest_priority", arguments: {
+            active: { session, run, revision }, instruction: "prioritize report",
+            tasks: [{ id: "two", label: "report" }],
+          },
+        });
+        await expect.poll(() => fetch.mock.calls.length).toBe(1);
+        const invalid = await lab.client.callTool({
+          name: "desktop_suggest_priority", arguments: {
+            active: { session, run, revision }, instruction: "prioritize report",
+            tasks: [{ id: "two", label: "report" }, { id: "two", label: "chart" }],
+          },
+        });
+        expect(parseToolJson(invalid).errors[0]).toContain("distinct");
+        expect(fetch.mock.calls[0]![1]?.signal?.aborted).toBe(false);
+        expect((await steer({ kind: "later", step: { ...item, id: "three" } })).pending).toEqual(["two", "three"]);
+        respond(Response.json({ answers: {
+          intent: { choice: "first", confidence: 1 }, target: { choice: "task0", confidence: 1 },
+        } }));
+        expect(parseToolJson(await advice).errors[0]).toContain("Stale queue");
+      } finally {
+        fetch.mockRestore();
+      }
       expect((await steer({ kind: "only", id: "two" })).ok).toBe(false);
       expect((await steer({ kind: "first", id: "three" }, revision + 1)).pending).toEqual(["three", "two"]);
       await steer({ kind: "only", id: "two" }, revision + 2);

@@ -4,6 +4,11 @@
 
 ## Changes
 
+- MCP clients can request optional Jev advice about desktop task priorities.
+  Queue edits and stops stay local. Enable it with `BRONTES_JEV_API_KEY`.
+  Set `BRONTES_JEV_VISION=1` separately to match approved buttons and replay
+  verified clicks locally. Each image upload requires explicit opt-in. (#608)
+
 - The native viewer smooths pointer movement in PiP and expanded views. Desktop drags
   now follow a continuous path and release the button on interruption when the display verifies.
 - MCP supports live desktop regions, checked sequences of reversible actions and

@@ -39,6 +39,8 @@ export interface ViewerLauncher {
 }
 
 export interface CreateMcpServerOptions {
+  jevApiKey?: string;
+  jevVision?: boolean;
   projectDir?: string;
   env?: EnvLike;
   viewerLauncher?: ViewerLauncher;
@@ -53,7 +55,11 @@ export interface ServerContext {
 export function resolveContext(
   opts: CreateMcpServerOptions = {},
 ): ServerContext {
-  const env = opts.env ?? process.env;
+  let env = opts.env ?? process.env;
+  if (env.BRONTES_JEV_API_KEY !== undefined) {
+    env = { ...env };
+    delete env.BRONTES_JEV_API_KEY;
+  }
   const projectDir = path.resolve(
     opts.projectDir ?? readPickforgeEnv(env, "PROJECT_DIR") ?? process.cwd(),
   );

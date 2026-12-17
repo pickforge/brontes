@@ -31,6 +31,7 @@ describe("pickforge-lab desktop", () => {
         ELECTRON_OZONE_PLATFORM_HINT: "wayland",
         GLFW_PLATFORM: "wayland",
         SECRET_TOKEN: "do-not-print",
+        BRONTES_JEV_API_KEY: "do-not-print-jev",
         AT_SPI_BUS_ADDRESS: "unix:path=/run/user/1000/at-spi/bus_0",
         GTK_A11Y: "atspi",
         NO_AT_BRIDGE: "0",
@@ -46,6 +47,7 @@ describe("pickforge-lab desktop", () => {
     expect(json.code).toBe(0);
     const report = parseJson(json);
     expect(report.unset).toEqual([
+      "BRONTES_JEV_API_KEY",
       "BUN_OPTIONS",
       "DBUS_SESSION_BUS_PID",
       "DBUS_SESSION_BUS_WINDOWID",
@@ -105,7 +107,7 @@ describe("pickforge-lab desktop", () => {
       "/bin/sh",
       [
         "-c",
-        'eval "$1"; printf "%s\\n" "$DISPLAY" "${WAYLAND_DISPLAY-unset}" "$ELECTRON_OZONE_PLATFORM_HINT" "$GDK_BACKEND" "$GLFW_PLATFORM" "$QT_QPA_PLATFORM"',
+        'eval "$1"; printf "%s\\n" "$DISPLAY" "${WAYLAND_DISPLAY-unset}" "$ELECTRON_OZONE_PLATFORM_HINT" "$GDK_BACKEND" "$GLFW_PLATFORM" "$QT_QPA_PLATFORM" "${BRONTES_JEV_API_KEY-unset}"',
         "sh",
         text.stdout,
       ],
@@ -113,7 +115,7 @@ describe("pickforge-lab desktop", () => {
     );
     expect(evaluated.status).toBe(0);
     expect(evaluated.stdout).toBe(
-      ":98\npickforge-no-wayland\nx11\nx11\nx11\nxcb\n",
+      ":98\npickforge-no-wayland\nx11\nx11\nx11\nxcb\nunset\n",
     );
   }, cliSpawnTimeout(2));
 

@@ -112,6 +112,7 @@ export function createIsolatedDesktopEnvironment(
   }
   for (const name of DBUS_VARIABLES_TO_UNSET) delete env[name];
   for (const name of RUNTIME_INJECTION_VARIABLES_TO_UNSET) delete env[name];
+  delete env.BRONTES_JEV_API_KEY;
   delete env[CONTAINMENT_TOKEN_ENV];
   return {
     ...env,
@@ -167,6 +168,7 @@ export function desktopEnvironmentRecipe(
   );
   const unset = [
     ...new Set([
+      "BRONTES_JEV_API_KEY",
       ...WAYLAND_VARIABLES_TO_UNSET,
       ...DBUS_VARIABLES_TO_UNSET,
       ...RUNTIME_INJECTION_VARIABLES_TO_UNSET,

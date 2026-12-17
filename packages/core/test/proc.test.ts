@@ -60,10 +60,11 @@ describe("runCommand", () => {
       node,
       [
         "-e",
-        "console.log(process.cwd(), process.env.PICKFORGE_TEST, typeof process.env.PATH)",
+        "console.log(process.cwd(), process.env.PICKFORGE_TEST, typeof process.env.PATH, process.env.BRONTES_JEV_API_KEY)",
       ],
-      { cwd: dir, env: { PICKFORGE_TEST: "yes" } },
+      { cwd: dir, env: { PICKFORGE_TEST: "yes", BRONTES_JEV_API_KEY: "synthetic-marker" } },
     );
+    expect(result.stdout).not.toContain("synthetic-marker");
     expect(result.stdout).toContain("yes");
     expect(result.stdout).toContain("string");
     expect(result.stdout).toContain(await fs.promises.realpath(dir));
