@@ -57,6 +57,21 @@ import {
 } from "./devtools.js";
 import { buildSupervisedBrowserCommand } from "./supervisor.js";
 import {
+  BROWSER_DOCKER_META_KEY,
+  BROWSER_ISOLATION_META_KEY,
+  assertContainerSandboxArgs,
+  dockerSelection,
+  resolveDockerTarget,
+  type DockerTarget,
+  CONTAINER_PROFILE_DIR,
+  buildBrowserContainerSpec,
+  ensureBrowserContainerImage,
+  ensureBrowserContainerNetwork,
+  isContainerIsolated,
+  removeBrowserContainers,
+  resolveBrowserContainerContext,
+} from "./container.js";
+import {
   abandonedBrowserProfileStartup,
   claimBrowserProfile,
   releaseBrowserProfile,
@@ -95,6 +110,11 @@ export interface CreateBrowserSessionOptions {
   height?: number;
   binaryPath?: string;
   noSandbox?: boolean;
+  /**
+   * `container` runs Chrome in a Docker container (#621). The display, the
+   * viewer, the human lease and DevTools stay on the host.
+   */
+  isolation?: "host" | "container";
   extraArgs?: string[];
   startUrl?: string;
   cdpTimeoutMs?: number;
@@ -377,6 +397,7 @@ interface BrowserCreationContext {
   logDir: string;
   layout: BrowserRuntimeLayout;
   profileDir: string;
+  container?: { contextDir: string; image: string; network: string; docker: DockerTarget };
 }
 
 interface BrowserCreationState {
@@ -392,12 +413,12 @@ async function launchBrowserDaemon(
   xvfb: XvfbHandle,
 ): Promise<OwnedDaemonHandle> {
   const args = buildChromeArgs({
-    profileDir: ctx.profileDir,
+    profileDir: ctx.container === undefined ? ctx.profileDir : CONTAINER_PROFILE_DIR,
     width: xvfb.width,
     height: xvfb.height,
-    noSandbox:
-      ctx.opts.noSandbox ??
-      readPickforgeEnv(ctx.spawnEnv, "CHROME_NO_SANDBOX") === "1",
+    // The container runs Chrome with its own sandbox through its seccomp profile.
+    noSandbox: ctx.container === undefined &&
+      (ctx.opts.noSandbox ?? readPickforgeEnv(ctx.spawnEnv, "CHROME_NO_SANDBOX") === "1"),
     ...(ctx.opts.extraArgs === undefined
       ? {}
       : { extraArgs: ctx.opts.extraArgs }),
@@ -410,6 +431,18 @@ async function launchBrowserDaemon(
     layout: ctx.layout,
     sourceEnv: ctx.spawnEnv,
   });
+  if (ctx.container !== undefined) {
+    const { docker, ...container } = ctx.container;
+    const spec = buildBrowserContainerSpec({
+      sessionId: ctx.record.id,
+      display: xvfb.display,
+      profileDir: ctx.profileDir,
+      ...container,
+    });
+    childEnv.PICKFORGE_BROWSER_CONTAINER = JSON.stringify(spec);
+    // The supervisor's own HOME is the session's, so pin the daemon explicitly.
+    Object.assign(childEnv, dockerSelection(docker));
+  }
   assertNotAborted(ctx.opts.signal);
   const supervised = buildSupervisedBrowserCommand(
     process.execPath,
@@ -479,6 +512,7 @@ async function finishBrowserStartup(
     profileMode: ctx.opts.profile === undefined ? "ephemeral" : "named",
     ...(ctx.opts.profile === undefined ? {} : { profileName: ctx.opts.profile }),
     profileDir: ctx.profileDir,
+    ...(ctx.container === undefined ? {} : { isolation: "container" as const }),
   };
   await updateSession(
     ctx.record.id,
@@ -579,6 +613,7 @@ function failedBrowserInfo(
     profileMode: ctx.opts.profile === undefined ? "ephemeral" : "named",
     ...(ctx.opts.profile === undefined ? {} : { profileName: ctx.opts.profile }),
     profileDir: ctx.profileDir,
+    ...(ctx.container === undefined ? {} : { isolation: "container" as const }),
   };
 }
 
@@ -599,7 +634,10 @@ async function failBrowserCreation(
     }, ctx.registryEnv).catch(() => {});
     throw new AggregateError([error, cleanup], `${asError(error).message}; ${asError(cleanup).message}`, { cause: error });
   }
-  const browserGone = await stopFailedBrowser(state);
+  let browserGone = await stopFailedBrowser(state);
+  if (ctx.container !== undefined) {
+    browserGone = await removeBrowserContainers(ctx.record) === undefined && browserGone;
+  }
   state.browserDaemon?.release();
   const xvfbGone = await stopFailedXvfb(state, browserGone);
   const runtimeFailures =
@@ -719,6 +757,56 @@ async function recoverProfileStartup(name: string | undefined, registryEnv: EnvL
   }
 }
 
+/** The record's meta: the named profile, and the isolation and daemon, so cleanup knows them from the start. */
+function browserSessionMeta(
+  profile: string | undefined,
+  docker: DockerTarget | undefined,
+): { meta?: Record<string, unknown> } {
+  const meta: Record<string, unknown> = {};
+  if (profile !== undefined) meta.browserProfile = profile;
+  if (docker !== undefined) {
+    meta[BROWSER_ISOLATION_META_KEY] = "container";
+    meta[BROWSER_DOCKER_META_KEY] = { binary: docker.binary, env: dockerSelection(docker) };
+  }
+  return Object.keys(meta).length === 0 ? {} : { meta };
+}
+
+/**
+ * Find the browser binary, or for container isolation Docker, the image and
+ * the network. The image is built before the record exists, because the
+ * first build takes minutes.
+ */
+async function prepareBrowserLaunch(
+  opts: CreateBrowserSessionOptions,
+  spawnEnv: EnvLike,
+): Promise<{ binaryPath: string; container?: BrowserCreationContext["container"] }> {
+  if (opts.isolation !== "container") {
+    return {
+      binaryPath: requireChromeBinary({
+        env: spawnEnv,
+        ...(opts.binaryPath !== undefined ? { binaryPath: opts.binaryPath } : {}),
+      }),
+    };
+  }
+  if (opts.profile !== undefined) {
+    throw new Error("Container sessions use a fresh profile for now; drop --profile or use host isolation (#621)");
+  }
+  assertContainerSandboxArgs(opts.extraArgs);
+  const docker = await resolveDockerTarget(spawnEnv, opts.signal);
+  const contextDir = resolveBrowserContainerContext();
+  // A failure in one check stops the other, so a build never outlives the create.
+  const both = new AbortController();
+  const signal = opts.signal === undefined ? both.signal : AbortSignal.any([opts.signal, both.signal]);
+  const [image, network] = await Promise.all([
+    ensureBrowserContainerImage(docker, contextDir, signal),
+    ensureBrowserContainerNetwork(docker, signal),
+  ].map((check) => check.catch((error: unknown) => {
+    both.abort();
+    throw error;
+  }))) as [string, string];
+  return { binaryPath: docker.binary, container: { contextDir, image, network, docker } };
+}
+
 /**
  * Create an isolated headed-Chrome session: a private Xvfb display plus headed
  * Chrome on a private profile, with CDP on a private Unix socket. A partial
@@ -733,10 +821,7 @@ export async function createBrowserSession(
   const spawnEnv = opts.env ?? process.env;
   assertNotAborted(opts.signal);
   if (opts.profile !== undefined) validateBrowserProfileName(opts.profile);
-  const binaryPath = requireChromeBinary({
-    env: spawnEnv,
-    ...(opts.binaryPath !== undefined ? { binaryPath: opts.binaryPath } : {}),
-  });
+  const { binaryPath, container } = await prepareBrowserLaunch(opts, spawnEnv);
 
   await recoverProfileStartup(opts.profile, registryEnv);
   await reapDeadRunningSessions(registryEnv, {
@@ -751,7 +836,7 @@ export async function createBrowserSession(
       type: "browser",
       projectDir: opts.projectDir,
       ...(opts.title === undefined ? {} : { title: opts.title }),
-      ...(opts.profile === undefined ? {} : { meta: { browserProfile: opts.profile } }),
+      ...browserSessionMeta(opts.profile, container?.docker),
     },
     registryEnv,
   );
@@ -767,6 +852,7 @@ export async function createBrowserSession(
     logDir,
     layout,
     profileDir: layout.profileDir,
+    ...(container === undefined ? {} : { container }),
   };
   const state: BrowserCreationState = {};
   try {
@@ -931,7 +1017,7 @@ export async function teardownBrowserSession(
       const failures: Error[] = [];
       const browser = record.browser;
       await closeNamedProfileBrowser(record, registryEnv, options.signal);
-      const { gone, error: groupError } = await stopBrowserGroup(
+      const { gone: groupGone, error: groupError } = await stopBrowserGroup(
         browser === undefined
           ? undefined
           : {
@@ -941,7 +1027,7 @@ export async function teardownBrowserSession(
       );
       if (groupError !== undefined) {
         failures.push(groupError);
-      } else if (!gone) {
+      } else if (!groupGone) {
         failures.push(
           new Error(
             `Chrome process group (pid ${browser?.browserPid ?? "unknown"}) could not be verified as gone`,
@@ -949,6 +1035,12 @@ export async function teardownBrowserSession(
         );
       }
 
+      // A container that may still run keeps the display and the profile alive.
+      const containerError = isContainerIsolated(record)
+        ? await removeBrowserContainers(record, options.signal)
+        : undefined;
+      if (containerError !== undefined) failures.push(containerError);
+      const gone = groupGone && containerError === undefined;
       failures.push(...await stopSessionViewer(id, record.desktop, registryEnv));
       await stopBrowserVnc(record, gone, registryEnv, failures);
       await stopBrowserDisplay(record, gone, failures);

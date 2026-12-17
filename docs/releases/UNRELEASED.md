@@ -4,6 +4,10 @@
 
 ## Changes
 
+- `session create --type browser --isolation container` runs Chrome in a hardened Docker
+  container with its own sandbox. The display, the native viewer, Take control and
+  DevTools stay on the host. The first run builds the browser image. Named profiles are
+  not supported in this mode yet. (#621)
 - The native viewer smooths pointer movement in PiP and expanded views. Desktop drags
   now follow a continuous path and release the button on interruption when the display verifies.
 - MCP supports live desktop regions, checked sequences of reversible actions and

@@ -45,6 +45,18 @@ function copySupervisorScript(): void {
 }
 
 /**
+ * Ship the browser container build context (#621) next to the bundled entry.
+ * `resolveBrowserContainerContext()` finds it as `dist/browser-container`.
+ */
+function copyBrowserContainerContext(): void {
+  fs.cpSync(
+    path.join(packageDir, "..", "browser", "src", "browser-container"),
+    path.join(packageDir, "dist", "browser-container"),
+    { recursive: true },
+  );
+}
+
+/**
  * Ship the pipe-gated writable VNC launcher next to the bundled entry (#369).
  * `resolveVncGateScript()` finds it as `dist/vnc-gate-main.js`.
  */
@@ -65,6 +77,7 @@ export default defineConfig({
   onSuccess: async () => {
     copyViewerAssets();
     copySupervisorScript();
+    copyBrowserContainerContext();
     copyVncGateScript();
   },
 });
