@@ -682,6 +682,8 @@ pub enum Button {
     Paste,
     /// Take control in the attention banner.
     BannerTake,
+    /// Take control as an icon on the thumbnail.
+    ThumbnailTake,
     /// Hide the thumbnail to a compact restore pill and pause capture (#534).
     Hide,
     /// Restore a hidden thumbnail and resume capture (#534).
@@ -738,8 +740,8 @@ fn label(button: Button, fullscreen: bool) -> &'static str {
         Button::Fullscreen if fullscreen => "Exit fullscreen",
         Button::Fullscreen => "Fullscreen",
         Button::Collapse => "Collapse",
-        Button::Close | Button::Expand | Button::TakeControl | Button::Hide | Button::Show => "",
-        Button::BannerTake => "Take control",
+        Button::Close | Button::Expand | Button::ThumbnailTake | Button::Hide | Button::Show => "",
+        Button::TakeControl | Button::BannerTake => "Take control",
         Button::ReturnControl => "Return control",
         Button::Paste => "Paste",
         Button::HideRequest => "Hide request",
@@ -943,7 +945,7 @@ impl Bar {
         let bottom = (area.bottom() - margin - m.round(24.0) as i32).max(height as i32 / 2);
         let mut buttons = Vec::new();
         let (lower, upper): (&[Button], &[Button]) = match kind {
-            BarKind::Thumbnail { take: true } => (&[Expand, TakeControl], &[]),
+            BarKind::Thumbnail { take: true } => (&[Expand, ThumbnailTake], &[]),
             BarKind::Thumbnail { take: false } | BarKind::Attention { thumbnail: true } => {
                 (&[Expand], &[])
             }
@@ -957,7 +959,7 @@ impl Bar {
             let mut right = area.right() - margin;
             for &button in items {
                 let w = match button {
-                    Close | Expand | TakeControl => height,
+                    Close | Expand | ThumbnailTake => height,
                     _ => label_width(text, m, button, fullscreen),
                 };
                 let x = right - w as i32;
@@ -1058,7 +1060,7 @@ fn draw_button(
         let arm = m.px(4.5);
         canvas.line((cx - arm, cy - arm), (cx + arm, cy + arm), m.px(1.5), fg);
         canvas.line((cx - arm, cy + arm), (cx + arm, cy - arm), m.px(1.5), fg);
-    } else if button == Button::TakeControl {
+    } else if button == Button::ThumbnailTake {
         cursor::icon(canvas, (cx, cy), (m.px(16.0), m.px(1.5)), icon_fg);
     } else if let Some(paths) = icon_paths(button) {
         draw_icon(canvas, &paths, (cx, cy), (m.px(16.0), m.px(1.5)), icon_fg);
@@ -1942,7 +1944,10 @@ mod tests {
                     BarKind::Watch { take: false },
                     vec![Close, Collapse, Fullscreen],
                 ),
-                (BarKind::Thumbnail { take: true }, vec![Expand, TakeControl]),
+                (
+                    BarKind::Thumbnail { take: true },
+                    vec![Expand, ThumbnailTake],
+                ),
             ] {
                 let area = Rect::new(0, 0, m.round(640.0), m.round(480.0));
                 let bar = Bar::layout(area, m, false, kind, heading.as_ref(), &mut text);

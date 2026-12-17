@@ -1192,7 +1192,7 @@ impl App {
             Button::Close => self.close(),
             Button::Hide => self.set_user_hidden(true),
             Button::Show => self.set_user_hidden(false),
-            Button::TakeControl | Button::BannerTake => {
+            Button::TakeControl | Button::BannerTake | Button::ThumbnailTake => {
                 if self.mode == Mode::Thumbnail {
                     self.expand();
                 }
