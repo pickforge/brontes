@@ -98,10 +98,11 @@ SIGKILL.
 
 During control, **Paste** in the native viewer types host clipboard text into the session:
 
-- Reads the clipboard only after Paste is clicked during a live grant. A read whose paste
-  stopped starts no further step, reads no further byte, and drops its result (on Wayland,
-  a stop can still let the source write into a pipe that the viewer closes unread). A read
-  that never answers blocks new reads instead of starting concurrent ones.
+- Reads the clipboard only after a click on Paste, or Ctrl+Shift+V or Shift+Insert, during
+  a live grant. The shortcut is not forwarded to the session. A read whose paste stopped
+  starts no further step, reads no further byte, and drops its result (on Wayland, a stop
+  can still let the source write into a pipe that the viewer closes unread). A read that
+  never answers blocks new reads instead of starting concurrent ones.
 - Uses normal host authorization on X11 `DISPLAY` (empty authorization applies only to the
   session display). On Wayland, uses data-control when offered; otherwise (such as GNOME)
   uses the viewer window's `wl_data_device` while focused. The viewer notes each
