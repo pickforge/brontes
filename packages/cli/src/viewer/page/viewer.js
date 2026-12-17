@@ -79,6 +79,8 @@ const state = {
   learnDemo: null,
   learnDirty: false,
   learnDrawerDismissed: false,
+  renderedLearnVersion: null,
+  renderedLearnHash: null,
 };
 
 function element(id) {
@@ -503,7 +505,11 @@ function renderLearnSteps(demo) {
     removeBtn.type = "button";
     removeBtn.className = "tool-btn";
     removeBtn.textContent = "Remover";
-    removeBtn.addEventListener("click", () => void callLearnApi({ action: "edit", demoId: demo.demoId, removeStepIds: [step.id] }));
+    removeBtn.addEventListener("click", () => {
+      const payload = buildCurrentEditPayload(demo.demoId, { removeStepIds: [step.id] });
+      payload.stepUpdates = payload.stepUpdates.filter((s) => s.id !== step.id);
+      void callLearnApi(payload);
+    });
     meta.append(origin, removeBtn);
     const input = document.createElement("input");
     input.type = "text";
@@ -534,11 +540,15 @@ function renderLearnParamsAndDoubts(demo) {
     toggle.type = "button";
     toggle.className = "tool-btn";
     toggle.textContent = param.constant ? "Tornar variável" : "Fixar valor";
-    toggle.addEventListener("click", () => void callLearnApi({
-      action: "edit",
-      demoId: demo.demoId,
-      parameterUpdates: [{ name: param.name, constant: !param.constant, ...(fixedInput.value ? { fixedValue: fixedInput.value } : {}) }],
-    }));
+    toggle.addEventListener("click", () => {
+      const updates = collectParamUpdates().filter((p) => p.name !== param.name);
+      updates.push({
+        name: param.name,
+        constant: !param.constant,
+        ...(fixedInput.value ? { fixedValue: fixedInput.value } : {}),
+      });
+      void callLearnApi(buildCurrentEditPayload(demo.demoId, { parameterUpdates: updates }));
+    });
     row.append(label, fixedInput, toggle);
     paramsBox.appendChild(row);
   }
@@ -555,11 +565,9 @@ function renderLearnParamsAndDoubts(demo) {
       btn.type = "button";
       btn.className = "tool-btn";
       btn.textContent = "Confirmar padrão";
-      btn.addEventListener("click", () => void callLearnApi({
-        action: "edit",
-        demoId: demo.demoId,
+      btn.addEventListener("click", () => void callLearnApi(buildCurrentEditPayload(demo.demoId, {
         doubtResolutions: [{ id: doubt.id, resolution: doubt.suggestedDefault ?? "Confirmado pelo dono" }],
-      }));
+      })));
       row.appendChild(btn);
     }
     doubtsBox.appendChild(row);
@@ -568,6 +576,8 @@ function renderLearnParamsAndDoubts(demo) {
 
 function renderLearnDrawer(demo) {
   const draft = demo.draft;
+  state.renderedLearnVersion = demo.currentVersion;
+  state.renderedLearnHash = demo.draftHash ?? null;
   element("learn-meta").textContent = `v${demo.currentVersion} · ${demo.approved ? "aprovado" : "rascunho"}`;
   element("learn-title-input").value = draft.title ?? "";
   element("learn-intent-input").value = draft.intent ?? "";
@@ -675,6 +685,18 @@ function collectParamUpdates() {
   }));
 }
 
+function buildCurrentEditPayload(demoId, extra) {
+  return {
+    action: "edit",
+    demoId,
+    title: element("learn-title-input").value,
+    intent: element("learn-intent-input").value,
+    stepUpdates: collectStepUpdates(),
+    parameterUpdates: collectParamUpdates(),
+    ...extra,
+  };
+}
+
 function bindLearnControls() {
   element("learn-title-input").addEventListener("input", () => { state.learnDirty = true; });
   element("learn-intent-input").addEventListener("input", () => { state.learnDirty = true; });
@@ -698,13 +720,22 @@ function bindLearnControls() {
     parameterUpdates: collectParamUpdates(),
   }));
   element("learn-undo").addEventListener("click", () => void callLearnApi({ action: "undo", demoId: state.learnDemo?.demoId }));
-  element("learn-redemo").addEventListener("click", () => void callLearnApi({ action: "start", demoId: state.learnDemo?.demoId }));
-  element("learn-approve").addEventListener("click", () => void callLearnApi({
-    action: "approve",
-    demoId: state.learnDemo?.demoId,
-    expectedVersion: state.learnDemo?.currentVersion,
-    expectedDraftHash: state.learnDemo?.draftHash,
-  }));
+  element("learn-redemo").addEventListener("click", () => {
+    const targetId = element("learn-target").value || state.learnDemo?.selectedTarget?.targetId || undefined;
+    void callLearnApi({ action: "start", demoId: state.learnDemo?.demoId, ...(targetId ? { targetId } : {}) });
+  });
+  element("learn-approve").addEventListener("click", () => {
+    if (state.learnDirty) {
+      setLearnNotice("Salve ou desfaça suas edições antes de aprovar.");
+      return;
+    }
+    void callLearnApi({
+      action: "approve",
+      demoId: state.learnDemo?.demoId,
+      expectedVersion: state.renderedLearnVersion,
+      expectedDraftHash: state.renderedLearnHash,
+    });
+  });
   element("learn-export").addEventListener("click", () => void callLearnApi({
     action: "export",
     demoId: state.learnDemo?.demoId,

@@ -231,6 +231,7 @@ export async function runLearnPreview(demoId: string, opts: BaseCliOptions): Pro
     return {
       data: { ...snap, skillMarkdown },
       lines: [
+        `Versão: ${snap.currentVersion}  Hash: ${snap.draftHash ?? "n/d"}`,
         `Prévia HTML: ${snap.previewHtmlPath ?? "n/d"}`,
         `Rascunho SKILL.md: ${snap.draftSkillPath ?? "n/d"}`,
         "",
@@ -302,7 +303,12 @@ export async function runLearnApprove(
   opts: BaseCliOptions & { note?: string; expectedVersion?: string; expectedHash?: string },
 ): Promise<number> {
   return runReported(opts, async () => {
-    const expectedVersion = opts.expectedVersion === undefined ? undefined : Number(opts.expectedVersion);
+    if (!opts.expectedVersion || !opts.expectedHash) {
+      throw new Error(
+        "Aprovação via CLI exige --expected-version <n> e --expected-hash <sha256> obtidos em `brontes-lab learn preview <demoId>`.",
+      );
+    }
+    const expectedVersion = Number(opts.expectedVersion);
     const record = await approveLearnDraft(demoId, {
       ownerNote: opts.note,
       expectedVersion,

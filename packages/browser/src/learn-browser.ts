@@ -229,13 +229,13 @@ const TAB_OBSERVER_SCRIPT = `(function(mode) {
     setBadge("", false, false);
     return;
   }
-  if (mode === "pause") {
-    if (globalThis[STATE_KEY]) globalThis[STATE_KEY].paused = true;
+  if (mode === "pause" && globalThis[STATE_KEY]) {
+    globalThis[STATE_KEY].paused = true;
     setBadge("Brontes Aprender · Pausado", true, true);
     return;
   }
-  if (mode === "resume") {
-    if (globalThis[STATE_KEY]) globalThis[STATE_KEY].paused = false;
+  if (mode === "resume" && globalThis[STATE_KEY]) {
+    globalThis[STATE_KEY].paused = false;
     setBadge("Brontes Aprender · Gravando", true, false);
     return;
   }
@@ -255,6 +255,9 @@ const TAB_OBSERVER_SCRIPT = `(function(mode) {
       if (txt) return txt;
     }
     if (el.placeholder) return el.placeholder.trim();
+    const tag = (el.tagName || "").toLowerCase();
+    // Never read prefilled form values (textarea/input/select textContent) as labels (A4).
+    if (tag === "input" || tag === "textarea" || tag === "select") return (el.name || "").trim();
     return (el.innerText || el.textContent || el.name || "").trim();
   }
   function getLandmark(el) {
@@ -339,15 +342,16 @@ const TAB_OBSERVER_SCRIPT = `(function(mode) {
       if (out) emit({ kind: "verify", url: location.href, pageTitle: document.title, target: { role: "status", label: getLandmark(form) || "Resultado" }, outcomeHint: out });
     }, 120);
   };
+  const startPaused = mode === "pause";
   if (globalThis[STATE_KEY]) {
-    globalThis[STATE_KEY].paused = false;
+    globalThis[STATE_KEY].paused = startPaused;
   } else {
-    globalThis[STATE_KEY] = { paused: false, onChange, onClick, onSubmit };
+    globalThis[STATE_KEY] = { paused: startPaused, onChange, onClick, onSubmit };
     document.addEventListener("change", onChange, true);
     document.addEventListener("click", onClick, true);
     document.addEventListener("submit", onSubmit, true);
   }
-  setBadge("Brontes Aprender · Gravando", true, false);
+  setBadge(startPaused ? "Brontes Aprender · Pausado" : "Brontes Aprender · Gravando", true, startPaused);
 })`;
 
 function validateBrowserPayload(rawJson: string): RawLearnMomentInput | undefined {
@@ -396,6 +400,7 @@ export interface StartBrowserLearnOptions {
  */
 export class BrowserLearnObserver {
   private paused = false;
+  private disconnected = false;
   private isolatedContextId: number | undefined;
   private writeChain: Promise<void> = Promise.resolve();
   private readonly offEvent: () => void;
@@ -420,6 +425,7 @@ export class BrowserLearnObserver {
       }
     });
     this.offClose = client.onClose(() => {
+      this.disconnected = true;
       this.paused = true;
       void pauseLearnSession(this.demoId, this.env).catch(() => {});
     });
@@ -562,8 +568,11 @@ export class BrowserLearnObserver {
   }
 
   async resume(): Promise<LearnSessionRecord> {
+    if (this.disconnected) {
+      throw new Error("Observador do navegador desconectado; inicie ou re-demonstre novamente.");
+    }
+    await this.evalMode("resume");
     this.paused = false;
-    await this.evalMode("resume").catch(() => {});
     return resumeLearnSession(this.demoId, this.env);
   }
 
@@ -652,6 +661,9 @@ const SEMANTIC_STEP_EXECUTOR = `(function(step, value) {
       if (txt) return txt;
     }
     if (el.placeholder) return el.placeholder.trim();
+    const tag = (el.tagName || "").toLowerCase();
+    // Never read prefilled form values (textarea/input/select textContent) as labels (A4).
+    if (tag === "input" || tag === "textarea" || tag === "select") return (el.name || "").trim();
     return (el.innerText || el.textContent || el.name || "").trim();
   }
   const SENSITIVE_RE = /password|passwd|senha|otp|2fa|mfa|cvv|cvc|credit.?card|cart[aã]o|login|sign.?in|entrar|oauth|permiss|autorizar\\s+pagamento|pagar|checkout|excluir\\s+conta|delete\\s+account/i;
@@ -660,8 +672,10 @@ const SEMANTIC_STEP_EXECUTOR = `(function(step, value) {
     const ac = (el.getAttribute && el.getAttribute("autocomplete") || "").toLowerCase();
     if (t === "password" || /password|one-time-code|cc-/.test(ac)) return true;
     const container = el.closest && el.closest("form, [role='dialog'], dialog");
-    const ctxText = container ? (container.querySelector("h1,h2,h3,legend")?.textContent || "") + " " + (container.getAttribute("aria-label") || "") : "";
-    return SENSITIVE_RE.test(label + " " + (el.name || "") + " " + (el.id || "") + " " + ctxText);
+    const hasPwdInForm = Boolean(container && container.querySelector("input[type='password']"));
+    const formAction = container ? (container.getAttribute("action") || "") : "";
+    const ctxText = container ? formAction + " " + (container.querySelector("h1,h2,h3,legend")?.textContent || "") + " " + (container.getAttribute("aria-label") || "") : "";
+    return hasPwdInForm || SENSITIVE_RE.test(label + " " + (el.name || "") + " " + (el.id || "") + " " + ctxText);
   }
   const wanted = norm(step.targetLabel || step.targetName || step.targetPlaceholder || "");
   if (!wanted) return { ok: false, code: "E_TARGET_NOT_FOUND", count: 0 };
@@ -698,10 +712,11 @@ const SEMANTIC_STEP_EXECUTOR = `(function(step, value) {
     el.dispatchEvent(new Event("change", { bubbles: true }));
   } else if (step.action === "select") {
     const wantVal = norm(value);
-    const matches = Array.from(el.options || []).filter((o) => norm(o.textContent) === wantVal || norm(o.value) === wantVal);
+    const options = Array.from(el.options || []);
+    const matches = options.filter((o) => norm(o.textContent) === wantVal || norm(o.value) === wantVal);
     if (matches.length === 0) return { ok: false, code: "E_TARGET_NOT_FOUND", count: 0 };
     if (matches.length > 1) return { ok: false, code: "E_AMBIGUOUS_TARGET", count: matches.length, candidates: matches.map((o) => (o.textContent || o.value || "").trim()) };
-    el.value = matches[0].value;
+    el.selectedIndex = options.indexOf(matches[0]);
     el.dispatchEvent(new Event("change", { bubbles: true }));
   } else if (step.action === "toggle") {
     el.checked = value === "true" || value === "1" || value === "sim";
@@ -838,15 +853,32 @@ function refusedResult(
   return { ok: false, skillName, errorCode, error, finalUrl, observedOutcome: "", steps, criteriaMatched: false };
 }
 
-const NEGATIVE_OUTCOME_RE = /\b(?:n[aã]o\s+(?:foi|p[oô]de|conseguiu)|erro|falha|inv[aá]lid[oa]|recusad[oa]|negad[oa]|bloquead[oa])\b/i;
+const NEGATIVE_OUTCOME_RE =
+  /\b(?:n[aã]o\s+(?:foi|p[oô]de|conseguiu|salvo|registrad\w*|confirmad\w*|criad\w*|conclu[ií]d\w*)|erro|falha|inv[aá]lid[oa]|recusad[oa]|negad[oa]|bloquead[oa])\b/i;
+
+const CRITERIA_STOPWORDS = new Set([
+  "para", "como", "pelo", "pela", "este", "esta", "isso", "tela", "sem", "com", "uma", "exibir",
+  "confirmar", "mensagem", "estado", "final", "interface", "erros", "indicando", "visivel",
+]);
+
+function normalizeCompare(text: string): string {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
 
 function matchesApprovedCriteria(outcome: string, criteria: readonly string[]): boolean {
   if (outcome.trim() === "" || NEGATIVE_OUTCOME_RE.test(outcome)) return false;
-  const quotedTokens = criteria.flatMap((c) => [...c.matchAll(/"([^"]{3,40})"/g)].map((m) => m[1]!.toLowerCase()));
+  const normOutcome = normalizeCompare(outcome);
+  const quotedTokens = criteria.flatMap((c) => [...c.matchAll(/"([^"]{3,40})"/g)].map((m) => normalizeCompare(m[1]!)));
   if (quotedTokens.length > 0) {
-    return quotedTokens.some((tok) => outcome.toLowerCase().includes(tok));
+    return quotedTokens.some((tok) => normOutcome.includes(tok));
   }
-  return /(?:registrad|confirmad|sucesso|protocolo|salvo|criad|conclu[ií]d)/i.test(outcome);
+  const contentTokens = criteria
+    .flatMap((c) => normalizeCompare(c).split(/[^a-z0-9]+/))
+    .filter((w) => w.length >= 4 && !CRITERIA_STOPWORDS.has(w));
+  if (contentTokens.length > 0) {
+    return contentTokens.some((tok) => normOutcome.includes(tok));
+  }
+  return false;
 }
 
 async function readFinalOutcome(

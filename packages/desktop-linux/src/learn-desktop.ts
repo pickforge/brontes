@@ -118,7 +118,13 @@ export async function captureDesktopLearnMoment(
   if (demo.sourceKind !== "desktop-window" || demo.sourceSessionId !== opts.sessionId) {
     throw new Error(`Captura recusada: demonstração ${opts.demoId} não pertence à sessão desktop ${opts.sessionId}`);
   }
-  const requestedWindowId = opts.windowId ?? demo.selectedTarget.targetId;
+  const recordedWindowId = demo.selectedTarget.targetId;
+  if (opts.windowId && recordedWindowId && opts.windowId !== recordedWindowId) {
+    throw new Error(
+      `Captura recusada: janela ${opts.windowId} não corresponde à janela selecionada ${recordedWindowId} da demonstração ${opts.demoId}.`,
+    );
+  }
+  const requestedWindowId = recordedWindowId ?? opts.windowId;
   if (!requestedWindowId) {
     throw new Error("Selecione explicitamente uma janela desktop (windowId) antes de capturar.");
   }

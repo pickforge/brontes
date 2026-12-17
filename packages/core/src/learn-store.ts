@@ -100,41 +100,57 @@ async function removeConfinedEntry(root: string, target: string): Promise<void> 
   await fs.promises.unlink(target);
 }
 
+async function tryRemoveStaleLock(dir: string, lockPath: string): Promise<boolean> {
+  const existing = await fs.promises.readFile(lockPath, "utf8").catch(() => undefined);
+  if (existing === undefined) return true;
+  let parsed: { pid?: number; startTicks?: number } | undefined;
+  try {
+    parsed = JSON.parse(existing) as { pid?: number; startTicks?: number };
+  } catch {
+    return false;
+  }
+  if (parsed.pid !== undefined && identityIsAlive(parsed.pid, parsed.startTicks)) {
+    return false;
+  }
+  // Atomically rename stale lock to a unique tombstone before unlinking (A15/N3).
+  const tombstone = path.join(dir, `${LOCK_FILE}.stale-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
+  try {
+    await fs.promises.rename(lockPath, tombstone);
+    await fs.promises.rm(tombstone, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function acquireDemoLock(dir: string): Promise<string> {
   await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
   const lockPath = path.join(dir, LOCK_FILE);
+  const nonce = crypto.randomBytes(6).toString("hex");
   const claim = JSON.stringify({
     pid: process.pid,
     startTicks: readProcessStartTicks(process.pid),
-    nonce: crypto.randomBytes(6).toString("hex"),
+    nonce,
   });
+  const tmpPath = path.join(dir, `${LOCK_FILE}.tmp-${process.pid}-${nonce}`);
+  await fs.promises.writeFile(tmpPath, claim, { encoding: "utf8", mode: 0o600 });
   const deadline = Date.now() + LOCK_DEADLINE_MS;
-  while (Date.now() < deadline) {
-    try {
-      const fh = await fs.promises.open(lockPath, "wx", 0o600);
-      await fh.writeFile(claim, "utf8");
-      await fh.close();
-      return claim;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const existing = await fs.promises.readFile(lockPath, "utf8").catch(() => undefined);
-      if (existing !== undefined) {
-        const parsed = (() => {
-          try {
-            return JSON.parse(existing) as { pid?: number; startTicks?: number };
-          } catch {
-            return undefined;
-          }
-        })();
-        if (parsed?.pid === undefined || !identityIsAlive(parsed.pid, parsed.startTicks)) {
-          await fs.promises.rm(lockPath, { force: true });
-          continue;
-        }
+  try {
+    while (Date.now() < deadline) {
+      try {
+        // Atomic link publishes the complete claim with zero empty-file race window (A15).
+        await fs.promises.link(tmpPath, lockPath);
+        return claim;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (await tryRemoveStaleLock(dir, lockPath)) continue;
+        await delay(15);
       }
-      await delay(15);
     }
+    throw new Error(`Timed out acquiring learn lock in ${dir}`);
+  } finally {
+    await fs.promises.rm(tmpPath, { force: true });
   }
-  throw new Error(`Timed out acquiring learn lock in ${dir}`);
 }
 
 /** Serialize read-modify-write mutations per demonstration across processes (A15/O20). */
@@ -355,9 +371,10 @@ export async function cancelLearnSession(
     await removeConfinedEntry(root, path.join(dir, "frames"));
     session.moments = [];
 
-    // Preserve prior reviewed versions if cancelling an in-progress re-demo (O11).
+    // Preserve prior reviewed versions if cancelling an in-progress re-demo (O11/N4).
     if (session.versions.length > 0) {
       session.status = "review";
+      delete session.approval;
       session.indicator = { active: false, paused: false, label: "Re-demonstração cancelada (versão anterior mantida)" };
       await saveSession(session, env);
       return session;
@@ -608,6 +625,60 @@ async function isProtectedGlobalProfileDir(targetDir: string, env: EnvLike): Pro
   });
 }
 
+async function assertReplaceableSkillDir(skillDir: string, expectedDemoId: string): Promise<boolean> {
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.lstat(skillDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Refusing to overwrite non-skill target "${skillDir}"`);
+  }
+  const provPath = path.join(skillDir, "references", "provenance.json");
+  try {
+    const provStat = await fs.promises.lstat(provPath);
+    if (provStat.isSymbolicLink() || !provStat.isFile()) {
+      throw new Error(`Refusing to overwrite directory "${skillDir}": provenance.json is not a regular file`);
+    }
+    const parsed = JSON.parse(await fs.promises.readFile(provPath, "utf8")) as {
+      schemaVersion?: unknown;
+      demoId?: unknown;
+    };
+    if (parsed.schemaVersion !== LEARN_CONTRACT_VERSION || parsed.demoId !== expectedDemoId) {
+      throw new Error(`Refusing to overwrite existing directory "${skillDir}" not owned by demonstration ${expectedDemoId}`);
+    }
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(`Refusing to overwrite unrelated existing directory "${skillDir}"`);
+    }
+    throw error;
+  }
+}
+
+async function swapStagedSkillDir(
+  outRoot: string,
+  skillDir: string,
+  stagingDir: string,
+  existingOwned: boolean,
+): Promise<void> {
+  if (!existingOwned) {
+    await fs.promises.rename(stagingDir, skillDir);
+    return;
+  }
+  const backupDir = path.join(outRoot, `.${path.basename(skillDir)}.prev-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
+  await fs.promises.rename(skillDir, backupDir);
+  try {
+    await fs.promises.rename(stagingDir, skillDir);
+  } catch (error) {
+    await fs.promises.rename(backupDir, skillDir).catch(() => {});
+    throw error;
+  }
+  await fs.promises.rm(backupDir, { recursive: true, force: true });
+}
+
 async function collectRelativeFiles(dir: string, prefix = ""): Promise<string[]> {
   const entries = await fs.promises.readdir(dir, { withFileTypes: true });
   const files: string[] = [];
@@ -681,7 +752,9 @@ export async function exportLearnSkill(
     })),
   };
 
-  // Stage in a fresh confined sibling directory, audit every file, then swap cleanly (A13).
+  const existingOwned = await assertReplaceableSkillDir(skillDir, session.id);
+
+  // Stage in a fresh confined sibling directory, audit every file, then swap cleanly without data loss (A13/N1).
   const stagingDir = path.join(outRoot, `.${draft.skillName}.stage-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
   try {
     await fs.promises.mkdir(path.join(stagingDir, "references"), { recursive: true, mode: 0o755 });
@@ -692,8 +765,7 @@ export async function exportLearnSkill(
     if (!audit.ok) {
       throw new Error(`Portable skill audit failed: ${audit.issues.map((i) => i.code).join(", ")}`);
     }
-    await fs.promises.rm(skillDir, { recursive: true, force: true });
-    await fs.promises.rename(stagingDir, skillDir);
+    await swapStagedSkillDir(outRoot, skillDir, stagingDir, existingOwned);
   } catch (error) {
     await fs.promises.rm(stagingDir, { recursive: true, force: true });
     throw error;

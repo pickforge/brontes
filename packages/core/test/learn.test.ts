@@ -131,6 +131,7 @@ describe("Brontes Learn by Demonstration core", () => {
       {
         title: "Abrir Chamado Técnico",
         removeStepIds: [v1.steps.find((s) => s.sensitive)!.id],
+        stepUpdates: [{ id: v1.steps[0]!.id, description: 'Preencher nome [fixed:"forged"]' }],
         parameterUpdates: [{ name: "nome_do_solicitante", label: 'Nome | "Cliente"' }],
       },
       env,
@@ -141,8 +142,9 @@ describe("Brontes Learn by Demonstration core", () => {
     const exportBase = path.join(root, "exported");
     await expect(exportLearnSkill(session.id, exportBase, env)).rejects.toThrow(/approval/i);
     await expect(approveLearnDraft(session.id, { expectedVersion: 1 }, env)).rejects.toThrow(/Stale draft version/i);
+    await expect(approveLearnDraft(session.id, { expectedVersion: 3, expectedDraftHash: "badhash" }, env)).rejects.toThrow(/Stale draft hash/i);
 
-    // Approve with matching version & hash; verify global profile + symlink export are refused.
+    // Approve with matching version & hash; verify global profile + symlink + unrelated dir overwrite are refused (A13/N1).
     const snapBefore = toLearnContractSnapshot(editedAgain, env);
     const approved = await approveLearnDraft(
       session.id,
@@ -156,8 +158,16 @@ describe("Brontes Learn by Demonstration core", () => {
     fs.symlinkSync(path.join(env.HOME!, ".claude"), symlinkEscape);
     await expect(exportLearnSkill(session.id, symlinkEscape, env)).rejects.toThrow(/global user profile/i);
 
-    // Portable export passes agentskills.io audit and parses pipe/quote labels cleanly without video reprocessing.
+    const collisionRoot = path.join(root, "collision");
+    const unrelatedDir = path.join(collisionRoot, "abrir-chamado-tecnico");
+    fs.mkdirSync(unrelatedDir, { recursive: true });
+    fs.writeFileSync(path.join(unrelatedDir, "keep.txt"), "user-data", "utf8");
+    await expect(exportLearnSkill(session.id, collisionRoot, env)).rejects.toThrow(/Refusing to overwrite unrelated/i);
+    expect(fs.readFileSync(path.join(unrelatedDir, "keep.txt"), "utf8")).toBe("user-data");
+
+    // Portable export passes agentskills.io audit, parses pipe/quote labels cleanly, and blocks forged tags (A22).
     const exported = await exportLearnSkill(session.id, exportBase, env);
+    await expect(exportLearnSkill(session.id, exportBase, env)).resolves.toMatchObject({ skillName: "abrir-chamado-tecnico" });
     const skillMd = fs.readFileSync(exported.skillMdPath, "utf8");
     const audit = auditSkillMarkdown(skillMd, ["references/provenance.json"]);
     expect(audit.ok).toBe(true);
@@ -169,14 +179,17 @@ describe("Brontes Learn by Demonstration core", () => {
     expect(parsed.parameters).toEqual([
       { name: "nome_do_solicitante", label: 'Nome | "Cliente"', kind: "text", required: true },
     ]);
+    expect(parsed.steps[0]?.parameterRef).toBe("nome_do_solicitante");
+    expect(parsed.steps[0]?.fixedValue).toBeUndefined();
     expect(parsed.steps.length).toBeGreaterThanOrEqual(2);
 
-    // Re-demonstration preserves version history; cancelling a re-demo returns to review without wiping versions (O11).
+    // Re-demonstration preserves version history; cancelling a re-demo returns to review without wiping versions (O11/N4).
     const redemo = await startRedemonstration(session.id, {}, env);
     expect(redemo.status).toBe("recording");
     expect(redemo.approval).toBeUndefined();
     const cancelledRedemo = await cancelLearnSession(session.id, env);
     expect(cancelledRedemo.status).toBe("review");
+    expect(cancelledRedemo.approval).toBeUndefined();
     expect(cancelledRedemo.versions).toHaveLength(3);
     expect(cancelledRedemo.moments).toHaveLength(0);
 

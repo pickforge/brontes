@@ -72,6 +72,10 @@ function renderParametersMarkdown(draft: LearnDraftVersion): string[] {
   ];
 }
 
+function escapeStepDescForTags(description: string): string {
+  return description.replace(/\[(?:param|fixed|checkpoint-sensivel)\b/gi, (m) => `(${m.slice(1)}`);
+}
+
 function renderStepsMarkdown(draft: LearnDraftVersion): string[] {
   const lines: string[] = [];
   const paramByName = new Map(draft.parameters.map((p) => [p.name, p]));
@@ -85,7 +89,7 @@ function renderStepsMarkdown(draft: LearnDraftVersion): string[] {
           ? ` [param:${step.parameterRef}]`
           : "";
     const sensitiveTag = step.sensitive ? " [checkpoint-sensivel]" : "";
-    lines.push(`${step.order}. **[${step.action}]** ${step.description}${valueTag}${sensitiveTag}`);
+    lines.push(`${step.order}. **[${step.action}]** ${escapeStepDescForTags(step.description)}${valueTag}${sensitiveTag}`);
     lines.push(`   - Alvo semântico: ${renderTargetSummary(step)}`);
     lines.push(
       `   - Origem: ${step.provenance.momentId} em ${formatElapsedTimestamp(step.provenance.elapsedMs)} (${step.provenance.sourceKind})`,
@@ -250,24 +254,24 @@ function parseFrontmatterBlock(markdown: string): {
   return { fields, metadata, body: match[2]! };
 }
 
+const TRAILING_STEP_TAGS_RE = /^(.*?)(?:\s+\[(?:param:([a-z0-9_]+)|fixed:("(?:[^"\\]|\\.)*"))])?(?:\s+(\[checkpoint-sensivel\]))?$/;
+
 function parseStepSectionLine(line: string, steps: ParsedPortableStep[]): void {
   const stepMatch = /^(\d+)\.\s+\*\*\[([a-z]+)\]\*\*\s+(.+)$/.exec(line.trim());
   if (stepMatch !== null) {
-    const rawDesc = stepMatch[3]!;
-    const paramRef = /\[param:([a-z0-9_]+)\]/.exec(rawDesc)?.[1];
-    const fixedRaw = /\[fixed:("(?:[^"\\]|\\.)*")\]/.exec(rawDesc)?.[1];
-    const fixedValue = fixedRaw ? decodeQuotedAttr(fixedRaw) : undefined;
+    // Parse metadata tags strictly at the anchored end of the step line (A22).
+    const tagged = TRAILING_STEP_TAGS_RE.exec(stepMatch[3]!.trim());
+    const description = (tagged?.[1] ?? stepMatch[3]!).trim();
+    const paramRef = tagged?.[2];
+    const fixedValue = tagged?.[3] ? decodeQuotedAttr(tagged[3]) : undefined;
+    const sensitive = tagged?.[4] !== undefined;
     steps.push({
       order: Number(stepMatch[1]),
       action: stepMatch[2] as LearnStepAction,
-      description: rawDesc
-        .replace(/\s*\[param:[a-z0-9_]+\]/g, "")
-        .replace(/\s*\[fixed:"(?:[^"\\]|\\.)*"\]/g, "")
-        .replace(/\s*\[checkpoint-sensivel\]/g, "")
-        .trim(),
+      description,
       ...(paramRef ? { parameterRef: paramRef } : {}),
       ...(fixedValue !== undefined ? { fixedValue } : {}),
-      sensitive: rawDesc.includes("[checkpoint-sensivel]"),
+      sensitive,
     });
     return;
   }
