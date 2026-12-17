@@ -20,7 +20,11 @@ paths:
   _Session review · 2026-10-28_ _Enforced:_ review
 - Verify process start ticks before signaling a saved PID. Check the whole group for surviving children and threads, even when the leader is a zombie.
   [PR #6](https://github.com/pickforge/brontes/pull/6#discussion_r3523377513) [PR #26](https://github.com/pickforge/brontes/pull/26#discussion_r3567095628) _Enforced:_ review
-- Check browser and display liveness before reporting readiness. Stop the browser group before its display. Keep the record for retry if startup rollback or profile cleanup fails.
-  [PR #24](https://github.com/pickforge/brontes/pull/24#discussion_r3565909461) [PR #28](https://github.com/pickforge/brontes/pull/28#discussion_r3567366382) _Enforced:_ review
+- Check browser and display liveness before reporting readiness. Stop the browser group before its display. Keep the record for retry if startup rollback or profile cleanup fails. A container browser counts as gone only after Docker confirms its removal.
+  [PR #24](https://github.com/pickforge/brontes/pull/24#discussion_r3565909461) [PR #28](https://github.com/pickforge/brontes/pull/28#discussion_r3567366382) [PR #623](https://github.com/pickforge/brontes/pull/623) _Enforced:_ review
 - Keep browser runtime directories private with mode 0700. Check each path component with `isProfileConfined` before removing an ephemeral profile. A symlink can redirect a child path.
   [PR #28](https://github.com/pickforge/brontes/pull/28#discussion_r3567234033) _Enforced:_ review
+- Find a session's containers by its label, never by a name prefix. Pin the Docker daemon at creation and run cleanup against it with a clean env; `DOCKER_HOST` wins over `DOCKER_CONTEXT`.
+  [PR #623](https://github.com/pickforge/brontes/pull/623) _Enforced:_ review
+- Run browser containers with `--log-driver=none` when stdout carries DevTools. Treat only "no such image" as missing; any other inspect failure must fail instead of starting a build.
+  [PR #623](https://github.com/pickforge/brontes/pull/623) _Enforced:_ review
