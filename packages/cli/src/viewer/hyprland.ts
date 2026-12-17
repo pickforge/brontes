@@ -473,6 +473,17 @@ export function buildOpacityRuleKeywords(ruleName: string, classPattern: string)
   ];
 }
 
+/** Keywords for the hyprlang hyprbars:no_bar rule, disabled first and enabled last. */
+export function buildNoBarRuleKeywords(ruleName: string, classPattern: string): HyprlangKeyword[] {
+  const name = noBarRuleName(ruleName);
+  return [
+    buildRuleDisableKeyword(name),
+    [ruleKey(name, "match:class"), hyprlangValue(classPattern)],
+    [ruleKey(name, "hyprbars:no_bar"), "on"],
+    [ruleKey(name, "enable"), "true"],
+  ];
+}
+
 /** The dispatcher argument that moves exactly one client, by address, without a resize. */
 export function buildMoveDispatch(address: string, point: Pick<Rect, "x" | "y">): [string, string] {
   assertAddress(address);
@@ -519,15 +530,21 @@ function opacityRuleName(ruleName: string): string {
   return `${ruleName}-opacity`;
 }
 
+function noBarRuleName(ruleName: string): string {
+  return `${ruleName}-nobar`;
+}
+
 /**
- * Lua for a rule that keeps the viewer fully opaque when the config dims
- * other windows. Hyprland re-evaluates opacity while the window lives, so this
- * rule stays enabled after the launch rule is disabled.
+ * Lua for persistent cosmetic rules kept active while the viewer lives:
+ * full opacity (when the config dims other windows) and `hyprbars:no_bar`
+ * when the `hyprbars` plugin is loaded (the viewer draws its own PiP chrome).
+ * Returning `nil` when `hyprbars` is absent omits the key from the Lua table.
  */
 export function buildOpacityRuleLua(ruleName: string, classPattern: string): string {
   return (
     `hl.window_rule({name=${luaString(opacityRuleName(ruleName))}, match={class=${luaString(classPattern)}}, ` +
-    `opacity="1 override 1 override"})`
+    `opacity="1 override 1 override", ` +
+    `["hyprbars:no_bar"]=(hl.plugin and hl.plugin.hyprbars and true) or nil})`
   );
 }
 
@@ -562,12 +579,13 @@ export async function installViewerRule(
       return false;
     }
     if (!await applyKeywords(ctx, ruleName, keywords)) return false;
-    // Opacity is cosmetic, so a refused opacity rule does not fail placement.
+    // Opacity and hyprbars suppression are cosmetic, so a refusal never fails placement.
     await applyKeywords(ctx, opacityRuleName(ruleName), buildOpacityRuleKeywords(ruleName, classPattern));
+    await applyKeywords(ctx, noBarRuleName(ruleName), buildNoBarRuleKeywords(ruleName, classPattern));
     return true;
   }
   if (!await hyprctlEval(ctx, buildRuleInstallLua(ruleName, classPattern, size, monitor))) return false;
-  // Opacity is cosmetic, so a refused opacity rule does not fail placement.
+  // Opacity and hyprbars suppression are cosmetic, so a refusal never fails placement.
   await hyprctlEval(ctx, buildOpacityRuleLua(ruleName, classPattern));
   return true;
 }
@@ -582,9 +600,13 @@ export async function disableViewerRule(ctx: HyprlandContext, ruleName: string):
   return disableRule(ctx, ruleName);
 }
 
-/** Disable the opacity rule once the viewer window is gone. */
+/** Disable persistent cosmetic rules (opacity and hyprbars:no_bar) once the viewer window is gone. */
 export async function disableViewerOpacityRule(ctx: HyprlandContext, ruleName: string): Promise<boolean> {
-  return disableRule(ctx, opacityRuleName(ruleName));
+  const disabled = await disableRule(ctx, opacityRuleName(ruleName));
+  if (isHyprlang(ctx)) {
+    await disableRule(ctx, noBarRuleName(ruleName));
+  }
+  return disabled;
 }
 
 export interface WaitForViewerWindowOptions {
