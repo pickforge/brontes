@@ -104,7 +104,10 @@ describe("viewer learn controller", () => {
 
   it("lists the owned demo and ignores demos from other sessions", async () => {
     const empty = await (await get()).json();
-    expect(empty).toMatchObject({ active: false, demo: null, sessionType: "desktop", windows: [] });
+    expect(empty).toMatchObject({ active: false, demo: null, sessionType: "desktop" });
+    expect(empty).not.toHaveProperty("windows");
+    const withTargets = await (await fetch(base, { headers: { "X-Brontes-Learn-Targets": "1" } })).json();
+    expect(withTargets).toMatchObject({ active: false, demo: null, sessionType: "desktop", windows: [] });
     await seedReview("desk-other");
     expect((await (await get()).json()).active).toBe(false);
     const id = await seedReview();

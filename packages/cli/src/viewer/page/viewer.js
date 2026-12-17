@@ -184,7 +184,7 @@ async function pollTitle() {
     showLabel();
   }
   scheduleTitlePoll();
-  void loadLearnState();
+  void loadLearnState(false);
 }
 
 /** The title from a session response, "" when unset, undefined when unusable. */
@@ -658,16 +658,18 @@ async function callLearnApi(payload) {
   return body;
 }
 
-async function loadLearnState() {
+async function loadLearnState(withTargets) {
   if (state.token === "") return;
+  const headers = { Authorization: `Bearer ${state.token}` };
+  if (withTargets) headers["X-Brontes-Learn-Targets"] = "1";
   const response = await fetch(LEARN_API_PATH, {
-    headers: { Authorization: `Bearer ${state.token}` },
+    headers,
     cache: "no-store",
   }).catch(() => null);
   if (response === null || !response.ok) return;
   const body = await response.json().catch(() => null);
   if (!body) return;
-  renderSelectableTargets(body);
+  if (withTargets) renderSelectableTargets(body);
   state.learnDemo = body.demo ?? null;
   renderLearnUi();
 }
@@ -699,6 +701,9 @@ function buildCurrentEditPayload(demoId, extra) {
 }
 
 function bindLearnControls() {
+  const loadTargets = () => { void loadLearnState(true); };
+  element("learn-btn").addEventListener("pointerenter", loadTargets);
+  element("learn-btn").addEventListener("focus", loadTargets);
   element("learn-title-input").addEventListener("input", () => { state.learnDirty = true; });
   element("learn-intent-input").addEventListener("input", () => { state.learnDirty = true; });
   element("learn-btn").addEventListener("click", () => {
@@ -794,7 +799,7 @@ function start() {
     connect();
   }
   scheduleTitlePoll();
-  void loadLearnState();
+  void loadLearnState(fragment.learn);
 }
 
 start();

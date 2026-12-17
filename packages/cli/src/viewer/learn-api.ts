@@ -310,7 +310,10 @@ export class ViewerLearnController {
     if (request.method === "GET") {
       const sessionRecord = await getSession(this.sessionId, this.env);
       const latest = await latestSessionDemo(this.sessionId, this.env);
-      const targets = await this.listSelectableTargets(sessionRecord?.type);
+      // Listing targets attaches to the session's single CDP slot, so only an explicit Aprender action asks for it.
+      const targets = request.headers["x-brontes-learn-targets"] === "1"
+        ? await this.listSelectableTargets(sessionRecord?.type)
+        : {};
       response.writeHead(200);
       response.end(
         JSON.stringify({
