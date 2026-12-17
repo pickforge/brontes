@@ -631,8 +631,12 @@ function setLearnNotice(text) {
   node.hidden = text === "";
 }
 
+// Each action makes any state read that started before it stale.
+let learnStateSeq = 0;
+
 async function callLearnApi(payload) {
   if (state.token === "") return null;
+  learnStateSeq += 1;
   const response = await fetch(LEARN_API_PATH, {
     method: "POST",
     headers: {
@@ -642,6 +646,7 @@ async function callLearnApi(payload) {
     body: JSON.stringify(payload),
     cache: "no-store",
   }).catch(() => null);
+  learnStateSeq += 1;
   if (response === null) return null;
   const body = await response.json().catch(() => null);
   if (!response.ok) {
@@ -662,6 +667,7 @@ async function loadLearnState(withTargets) {
   if (state.token === "") return;
   const headers = { Authorization: `Bearer ${state.token}` };
   if (withTargets) headers["X-Brontes-Learn-Targets"] = "1";
+  const seq = learnStateSeq;
   const response = await fetch(LEARN_API_PATH, {
     headers,
     cache: "no-store",
@@ -670,6 +676,7 @@ async function loadLearnState(withTargets) {
   const body = await response.json().catch(() => null);
   if (!body) return;
   if (withTargets) renderSelectableTargets(body);
+  if (seq !== learnStateSeq) return;
   state.learnDemo = body.demo ?? null;
   renderLearnUi();
 }
@@ -700,16 +707,19 @@ function buildCurrentEditPayload(demoId, extra) {
   };
 }
 
+// One target listing at a time: it holds the session's single CDP slot.
+let targetsLoading = null;
+function loadTargets() {
+  targetsLoading ??= loadLearnState(true).finally(() => { targetsLoading = null; });
+}
+
 function bindLearnControls() {
-  let targetsLoading = null;
-  const loadTargets = () => {
-    targetsLoading ??= loadLearnState(true).finally(() => { targetsLoading = null; });
-  };
   element("learn-btn").addEventListener("pointerenter", loadTargets);
   element("learn-btn").addEventListener("focus", loadTargets);
   element("learn-title-input").addEventListener("input", () => { state.learnDirty = true; });
   element("learn-intent-input").addEventListener("input", () => { state.learnDirty = true; });
-  element("learn-btn").addEventListener("click", () => {
+  element("learn-btn").addEventListener("click", async () => {
+    await targetsLoading;
     const targetId = element("learn-target").value || undefined;
     void callLearnApi({ action: "start", ...(targetId ? { targetId } : {}) });
   });
@@ -802,7 +812,8 @@ function start() {
     connect();
   }
   scheduleTitlePoll();
-  void loadLearnState(fragment.learn);
+  if (fragment.learn) loadTargets();
+  else void loadLearnState(false);
 }
 
 start();
