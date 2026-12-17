@@ -240,18 +240,22 @@ const TAB_OBSERVER_SCRIPT = `(function(mode) {
     return;
   }
   const SENSITIVE_RE = /password|passwd|senha|otp|2fa|mfa|cvv|cvc|credit.?card|cart[aã]o|token|secret|login|sign.?in|entrar|oauth|permiss|autorizar\\s+pagamento|pagar|checkout|excluir\\s+conta/i;
+  function cleanLabelText(lbl) {
+    const clone = lbl.cloneNode(true);
+    clone.querySelectorAll("input, select, textarea, button, option").forEach((n) => n.remove());
+    return (clone.textContent || "").trim();
+  }
   function getLabel(el) {
     const aria = el.getAttribute && el.getAttribute("aria-label");
     if (aria) return aria.trim();
     if (el.id) {
       const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-      if (lbl && lbl.textContent) return lbl.textContent.trim();
+      const txt = lbl ? cleanLabelText(lbl) : "";
+      if (txt) return txt;
     }
     const parentLabel = el.closest && el.closest("label");
     if (parentLabel) {
-      const clone = parentLabel.cloneNode(true);
-      clone.querySelectorAll("input, select, textarea, button").forEach((n) => n.remove());
-      const txt = (clone.textContent || "").trim();
+      const txt = cleanLabelText(parentLabel);
       if (txt) return txt;
     }
     if (el.placeholder) return el.placeholder.trim();
@@ -534,7 +538,7 @@ export class BrowserLearnObserver {
   }
 
   private async evalMode(mode: "start" | "pause" | "resume" | "cleanup"): Promise<void> {
-    await this.client.send(
+    const res = await this.client.send(
       "Runtime.evaluate",
       {
         expression: `${TAB_OBSERVER_SCRIPT}(${JSON.stringify(mode)});`,
@@ -543,6 +547,10 @@ export class BrowserLearnObserver {
       },
       this.cdpSessionId,
     );
+    if (res.exceptionDetails !== undefined) {
+      const details = res.exceptionDetails as { text?: string; exception?: { description?: string } };
+      throw new Error(`Observer evaluation failed (${mode}): ${details.exception?.description ?? details.text ?? "unknown error"}`);
+    }
   }
 
   /** Run a synthetic interaction or DOM expression inside the selected tab (for Lab E2E proof). */
@@ -646,18 +654,22 @@ const SEMANTIC_STEP_EXECUTOR = `(function(step, value) {
   function norm(s) {
     return String(s || "").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").toLowerCase().replace(/\\s+/g, " ").trim();
   }
+  function cleanLabelText(lbl) {
+    const clone = lbl.cloneNode(true);
+    clone.querySelectorAll("input, select, textarea, button, option").forEach((n) => n.remove());
+    return (clone.textContent || "").trim();
+  }
   function getLabel(el) {
     const aria = el.getAttribute && el.getAttribute("aria-label");
     if (aria) return aria.trim();
     if (el.id) {
       const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-      if (lbl && lbl.textContent) return lbl.textContent.trim();
+      const txt = lbl ? cleanLabelText(lbl) : "";
+      if (txt) return txt;
     }
     const parentLabel = el.closest && el.closest("label");
     if (parentLabel) {
-      const clone = parentLabel.cloneNode(true);
-      clone.querySelectorAll("input, select, textarea, button").forEach((n) => n.remove());
-      const txt = (clone.textContent || "").trim();
+      const txt = cleanLabelText(parentLabel);
       if (txt) return txt;
     }
     if (el.placeholder) return el.placeholder.trim();
@@ -865,20 +877,21 @@ function normalizeCompare(text: string): string {
   return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 
+function matchesSingleCriterion(normOutcome: string, criterion: string): boolean {
+  const quoted = [...criterion.matchAll(/"([^"]{3,40})"/g)].map((m) => normalizeCompare(m[1]!));
+  if (quoted.length > 0) {
+    return quoted.every((tok) => normOutcome.includes(tok));
+  }
+  const tokens = normalizeCompare(criterion)
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !CRITERIA_STOPWORDS.has(w));
+  return tokens.length > 0 && tokens.every((tok) => normOutcome.includes(tok));
+}
+
 function matchesApprovedCriteria(outcome: string, criteria: readonly string[]): boolean {
   if (outcome.trim() === "" || NEGATIVE_OUTCOME_RE.test(outcome)) return false;
   const normOutcome = normalizeCompare(outcome);
-  const quotedTokens = criteria.flatMap((c) => [...c.matchAll(/"([^"]{3,40})"/g)].map((m) => normalizeCompare(m[1]!)));
-  if (quotedTokens.length > 0) {
-    return quotedTokens.some((tok) => normOutcome.includes(tok));
-  }
-  const contentTokens = criteria
-    .flatMap((c) => normalizeCompare(c).split(/[^a-z0-9]+/))
-    .filter((w) => w.length >= 4 && !CRITERIA_STOPWORDS.has(w));
-  if (contentTokens.length > 0) {
-    return contentTokens.some((tok) => normOutcome.includes(tok));
-  }
-  return false;
+  return criteria.some((criterion) => matchesSingleCriterion(normOutcome, criterion));
 }
 
 async function readFinalOutcome(

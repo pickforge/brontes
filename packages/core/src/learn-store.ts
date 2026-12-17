@@ -100,26 +100,36 @@ async function removeConfinedEntry(root: string, target: string): Promise<void> 
   await fs.promises.unlink(target);
 }
 
+async function isClaimFileStale(filePath: string): Promise<boolean> {
+  const existing = await fs.promises.readFile(filePath, "utf8").catch(() => undefined);
+  if (existing === undefined) return false;
+  try {
+    const parsed = JSON.parse(existing) as { pid?: number; startTicks?: number };
+    return parsed.pid !== undefined && !identityIsAlive(parsed.pid, parsed.startTicks);
+  } catch {
+    return false;
+  }
+}
+
 async function tryRemoveStaleLock(dir: string, lockPath: string): Promise<boolean> {
-  const existing = await fs.promises.readFile(lockPath, "utf8").catch(() => undefined);
-  if (existing === undefined) return true;
-  let parsed: { pid?: number; startTicks?: number } | undefined;
+  if (!(await isClaimFileStale(lockPath))) return false;
+  // Serialize stale-lock reaping with a dedicated wx guard so two contenders can never unlink a fresh live lock (A15).
+  const reapPath = path.join(dir, `${LOCK_FILE}.reap`);
+  const reapClaim = JSON.stringify({ pid: process.pid, startTicks: readProcessStartTicks(process.pid) });
   try {
-    parsed = JSON.parse(existing) as { pid?: number; startTicks?: number };
-  } catch {
+    await fs.promises.writeFile(reapPath, reapClaim, { flag: "wx", encoding: "utf8", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST" && (await isClaimFileStale(reapPath))) {
+      await fs.promises.rm(reapPath, { force: true });
+    }
     return false;
   }
-  if (parsed.pid !== undefined && identityIsAlive(parsed.pid, parsed.startTicks)) {
-    return false;
-  }
-  // Atomically rename stale lock to a unique tombstone before unlinking (A15/N3).
-  const tombstone = path.join(dir, `${LOCK_FILE}.stale-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
   try {
-    await fs.promises.rename(lockPath, tombstone);
-    await fs.promises.rm(tombstone, { force: true });
+    if (!(await isClaimFileStale(lockPath))) return false;
+    await fs.promises.unlink(lockPath).catch(() => {});
     return true;
-  } catch {
-    return false;
+  } finally {
+    await fs.promises.rm(reapPath, { force: true });
   }
 }
 
@@ -636,8 +646,14 @@ async function assertReplaceableSkillDir(skillDir: string, expectedDemoId: strin
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error(`Refusing to overwrite non-skill target "${skillDir}"`);
   }
-  const provPath = path.join(skillDir, "references", "provenance.json");
+  const refsDir = path.join(skillDir, "references");
+  const provPath = path.join(refsDir, "provenance.json");
   try {
+    // Reject symlinked references/ directory before inspecting provenance.json (A13).
+    const refsStat = await fs.promises.lstat(refsDir);
+    if (refsStat.isSymbolicLink() || !refsStat.isDirectory()) {
+      throw new Error(`Refusing to overwrite directory "${skillDir}": references is not a real directory`);
+    }
     const provStat = await fs.promises.lstat(provPath);
     if (provStat.isSymbolicLink() || !provStat.isFile()) {
       throw new Error(`Refusing to overwrite directory "${skillDir}": provenance.json is not a regular file`);

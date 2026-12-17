@@ -76,20 +76,23 @@ function escapeStepDescForTags(description: string): string {
   return description.replace(/\[(?:param|fixed|checkpoint-sensivel)\b/gi, (m) => `(${m.slice(1)}`);
 }
 
+function formatStepValueTag(step: LearnDraftVersion["steps"][number], paramByName: Map<string, LearnParameter>): string {
+  const param = step.parameterRef ? paramByName.get(step.parameterRef) : undefined;
+  if (param?.constant) {
+    const fixedVal = param.fixedValue ?? step.fixedValue;
+    return fixedVal === undefined ? "" : ` [fixed:${JSON.stringify(fixedVal)}]`;
+  }
+  return step.parameterRef ? ` [param:${step.parameterRef}]` : "";
+}
+
 function renderStepsMarkdown(draft: LearnDraftVersion): string[] {
   const lines: string[] = [];
   const paramByName = new Map(draft.parameters.map((p) => [p.name, p]));
   for (const step of draft.steps) {
-    const param = step.parameterRef ? paramByName.get(step.parameterRef) : undefined;
-    const fixedVal = param?.constant ? (param.fixedValue ?? step.fixedValue) : step.fixedValue;
-    const valueTag =
-      param?.constant && fixedVal !== undefined
-        ? ` [fixed:${JSON.stringify(fixedVal)}]`
-        : step.parameterRef && !param?.constant
-          ? ` [param:${step.parameterRef}]`
-          : "";
+    const valueTag = formatStepValueTag(step, paramByName);
     const sensitiveTag = step.sensitive ? " [checkpoint-sensivel]" : "";
-    lines.push(`${step.order}. **[${step.action}]** ${escapeStepDescForTags(step.description)}${valueTag}${sensitiveTag}`);
+    const desc = escapeStepDescForTags(step.description.trim() || step.action);
+    lines.push(`${step.order}. **[${step.action}]** ${desc}${valueTag}${sensitiveTag}`);
     lines.push(`   - Alvo semântico: ${renderTargetSummary(step)}`);
     lines.push(
       `   - Origem: ${step.provenance.momentId} em ${formatElapsedTimestamp(step.provenance.elapsedMs)} (${step.provenance.sourceKind})`,
@@ -254,7 +257,8 @@ function parseFrontmatterBlock(markdown: string): {
   return { fields, metadata, body: match[2]! };
 }
 
-const TRAILING_STEP_TAGS_RE = /^(.*?)(?:\s+\[(?:param:([a-z0-9_]+)|fixed:("(?:[^"\\]|\\.)*"))])?(?:\s+(\[checkpoint-sensivel\]))?$/;
+const TRAILING_STEP_TAGS_RE =
+  /^(.*?)(?:(?:\s+|^)\[(?:param:([a-z0-9_]+)|fixed:("(?:[^"\\]|\\.)*"))])?(?:(?:\s+|^)(\[checkpoint-sensivel\]))?$/;
 
 function parseStepSectionLine(line: string, steps: ParsedPortableStep[]): void {
   const stepMatch = /^(\d+)\.\s+\*\*\[([a-z]+)\]\*\*\s+(.+)$/.exec(line.trim());
