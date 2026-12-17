@@ -385,12 +385,12 @@ fn check_thumbnail(rig: &mut Rig, class: &str) {
     let thumb = rig.window;
     rig.screen.wait_color(thumb, 100, 80, BLUE);
     save(&rig.screen.shot(), thumb, "thumbnail.png");
-    rig.screen.click(thumb.x + 350, thumb.y + 16);
+    rig.screen.click(thumb.x + 364, thumb.y + 16);
     assert_eq!(rig.viewer.expect("hidden")["hidden"], true);
     let hidden = rig.screen.wait_size(class, 384, 32);
     let collapsed = rig.screen.wait_color(hidden, 8, 16, BAR);
     save(&collapsed, hidden, "hidden.png");
-    rig.screen.click(hidden.x + 350, hidden.y + 16);
+    rig.screen.click(hidden.x + 364, hidden.y + 16);
     assert_eq!(rig.viewer.expect("hidden")["hidden"], false);
     rig.screen.wait_size(class, 384, 288);
     rig.viewer.send(&format!(
