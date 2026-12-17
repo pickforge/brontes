@@ -843,19 +843,22 @@ function throwIfRelayPumpsFailed(
  * so no late child response can follow that answer.
  */
 async function endRelayForClosedInput(
+  outcome: Extract<RelayRace, { kind: "input-closed" | "takeover-interrupted" }>,
   child: RelayChild,
   pumps: RelayPumps,
   exited: Promise<RelayExit>,
   timeoutMs: number,
-  permits: DevtoolsPermitGate,
   output: Writable,
-  errorCode: RelayErrorCode = SESSION_ENDED_ERROR_CODE,
 ): Promise<RelayExit> {
   pumps.inputAbort.abort();
   const stopped = await stopChild(child, exited, timeoutMs);
-  await permits.close();
+  await outcome.permits.close();
   await settleRelayPumps(pumps);
-  for (const message of permits.takeUnanswered(errorCode)) {
+  const errorCode: RelayErrorCode =
+    outcome.kind === "takeover-interrupted"
+      ? TAKEOVER_INTERRUPTED_ERROR_CODE
+      : SESSION_ENDED_ERROR_CODE;
+  for (const message of outcome.permits.takeUnanswered(errorCode)) {
     await writeWithBackpressure(output, serializeJsonRpcMessage(message)).catch(() => {});
   }
   return stopped;
@@ -899,18 +902,13 @@ export async function runDevtoolsMcpRelay(
     const outcome = await raceRelayOutcome(exit, pumps, opts.permits);
     if (outcome.kind === "input-closed" || outcome.kind === "takeover-interrupted") {
       termination.requested = true;
-      const code =
-        outcome.kind === "takeover-interrupted"
-          ? TAKEOVER_INTERRUPTED_ERROR_CODE
-          : SESSION_ENDED_ERROR_CODE;
       return await endRelayForClosedInput(
+        outcome,
         child,
         pumps,
         exited,
         timeoutMs,
-        outcome.permits,
         output,
-        code,
       );
     }
     if (outcome.kind === "child-error") {
