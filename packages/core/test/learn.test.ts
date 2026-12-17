@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -44,6 +45,8 @@ afterEach(() => {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
+
+const ffmpegInstalled = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0;
 
 describe("Brontes Learn by Demonstration core", () => {
   it("blocks sensitive data, neutralizes untrusted prompt injections, respects pause/resume, versions edits, enforces owner approval, and exports portable SKILL.md", async () => {
@@ -199,7 +202,7 @@ describe("Brontes Learn by Demonstration core", () => {
     expect(snap.consumerSurfaces).toEqual(["screen-card", "skill-library"]);
   });
 
-  it("imports a local synthetic video without network upload and builds an audited draft", async () => {
+  it.skipIf(!ffmpegInstalled)("imports a local synthetic video without network upload and builds an audited draft", async () => {
     const { root, env } = makeTempEnv();
     const videoPath = path.join(root, "demo-synthetic.mp4");
     const gen = await runCommand(
@@ -222,5 +225,5 @@ describe("Brontes Learn by Demonstration core", () => {
     const draft = imported.session.versions[0]!;
     const md = renderPortableSkillMarkdown(imported.session, draft);
     expect(auditSkillMarkdown(md).ok).toBe(true);
-  });
+  }, 30_000);
 });
