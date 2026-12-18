@@ -5,6 +5,7 @@ import {
   type ContainmentScope,
   type EnvLike,
 } from "@pickforge/lab-core";
+import { CURSOR_THEME_ENV } from "./cursor-theme.js";
 import { parseDisplayNumber } from "./display.js";
 import type { DesktopRuntimeLayout } from "./runtime.js";
 
@@ -93,6 +94,7 @@ function homeIsolationEntries(opts: DesktopEnvironmentOptions): Record<string, s
     XDG_DATA_HOME: path.join(home, "data"),
     XDG_CACHE_HOME: path.join(home, "cache"),
     XDG_STATE_HOME: path.join(home, "state"),
+    ...CURSOR_THEME_ENV,
   };
 }
 
