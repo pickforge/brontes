@@ -9,9 +9,11 @@ import {
   type IdentityOs,
 } from "@pickforge/lab-browser";
 import {
+  formatProxyEgressSpec,
   listTailscaleExitNodes,
   parseEgressCliSpec,
   readVerifiedWireGuardConfigSummary,
+  verifyProxyAuthFile,
   type EgressConfig,
 } from "@pickforge/lab-core";
 import { confirm } from "../provision/prompts.js";
@@ -26,11 +28,15 @@ export interface IdentityCreateOptions extends BaseCliOptions {
   locale?: string;
   timezone?: string;
   egress?: string;
+  proxyAuthFile?: string;
 }
 
 function formatEgress(egress: EgressConfig): string {
   if (egress.mode === "tailscale") return `tailscale:${egress.exitNode}`;
   if (egress.mode === "wireguard") return `wireguard:${egress.configPath}`;
+  if (egress.mode === "proxy") {
+    return `${formatProxyEgressSpec(egress)}${egress.authFile === undefined ? "" : " (auth file)"}`;
+  }
   return egress.mode;
 }
 
@@ -46,11 +52,19 @@ function parseIdentityViewport(opts: IdentityCreateOptions) {
   return { width: width ?? 1280, height: height ?? 800 };
 }
 
-function parseIdentityEgress(raw: string | undefined): EgressConfig | undefined {
-  if (raw === undefined) return undefined;
-  const egress = parseEgressCliSpec(raw);
+function parseIdentityEgress(raw: string | undefined, proxyAuthFile: string | undefined): EgressConfig | undefined {
+  if (raw === undefined) {
+    if (proxyAuthFile !== undefined) {
+      throw new Error("--proxy-auth-file requires --egress proxy:<scheme>://<host>:<port>");
+    }
+    return undefined;
+  }
+  const egress = parseEgressCliSpec(raw, proxyAuthFile === undefined ? {} : { proxyAuthFile });
   if (egress.mode === "wireguard") {
     readVerifiedWireGuardConfigSummary(egress.configPath);
+  }
+  if (egress.mode === "proxy" && egress.authFile !== undefined) {
+    verifyProxyAuthFile(egress.authFile);
   }
   return egress;
 }
@@ -68,7 +82,7 @@ export async function runIdentityCreate(
       viewport: parseIdentityViewport(opts),
       locale: opts.locale,
       timezone: opts.timezone,
-      egress: parseIdentityEgress(opts.egress),
+      egress: parseIdentityEgress(opts.egress, opts.proxyAuthFile),
     });
     return {
       data: { identity },

@@ -335,6 +335,13 @@ What Pickforge enforces:
 - **Confirmed teardown:** if the supervisor dies, Chrome loses its pipe and exits; destroy
   kills and verifies the entire Chrome process group (by PID and `/proc` start time) before
   deleting ephemeral profiles.
+- **Proxy egress (`--egress proxy:`):** the browser runs in a sandbox netns with only
+  loopback and no DNS. Its one port, `127.0.0.1:1080`, splices to a per-session SOCKS5
+  bridge on host loopback that dials the upstream proxy. The bridge allows CONNECT only,
+  sends hostnames to the proxy unresolved, and has no direct fallback. The credentials
+  file (`0600`/`0400`, owned by you, no symlinks) is read only by the bridge; only its path
+  appears on argv. The bridge refuses peers owned by other users and exits when the
+  session's browser process is gone.
 
 What it does not enforce:
 
@@ -343,6 +350,9 @@ What it does not enforce:
   and drive the browser; file modes block other users, not same-user processes.
 - **No uid sandbox:** same limitation as SEC-02. Use a throwaway user or VM for untrusted
   content.
+- **Same-user use of a proxy bridge:** while a proxy session runs, any same-user process can
+  connect to its bridge port and use the upstream proxy with your credentials. Such a
+  process can already read the credentials file.
 - **Full DevTools surface:** `pickforge-lab-browser` exposes the upstream Chrome DevTools
   MCP tools without method filtering. Grant it only to trusted agents.
 

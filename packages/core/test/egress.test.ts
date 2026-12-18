@@ -6,10 +6,14 @@ import {
   buildTailscaleUpArgs,
   buildUserspaceTailscaledArgs,
   egressSandboxNetwork,
+  formatProxyEgressSpec,
   listTailscaleExitNodes,
   parseEgressCliSpec,
   parseWireGuardConfigSummary,
   readVerifiedWireGuardConfigSummary,
+  runCommand,
+  validateEgressConfig,
+  verifyProxyAuthFile,
 } from "../src/index.js";
 
 const tempDirs: string[] = [];
@@ -91,5 +95,87 @@ describe("per-session fail-closed egress", () => {
     const link = path.join(dir, "wg-link.conf");
     fs.symlinkSync(conf, link);
     expect(() => readVerifiedWireGuardConfigSummary(link)).toThrow(/regular file/);
+  });
+
+  it("parses proxy egress specs and forwards them through a loopback-only sandbox", () => {
+    expect(parseEgressCliSpec("proxy:socks5://proxy.example.net:1080")).toEqual({
+      mode: "proxy",
+      scheme: "socks5",
+      host: "proxy.example.net",
+      port: 1080,
+    });
+    const https = parseEgressCliSpec("proxy:HTTPS://[2001:db8::1]:8443/", { proxyAuthFile: "auth.txt" });
+    expect(https).toEqual({
+      mode: "proxy",
+      scheme: "https",
+      host: "2001:db8::1",
+      port: 8443,
+      authFile: path.resolve("auth.txt"),
+    });
+    expect(formatProxyEgressSpec(https as Parameters<typeof formatProxyEgressSpec>[0])).toBe(
+      "proxy:https://[2001:db8::1]:8443",
+    );
+    expect(parseEgressCliSpec("proxy:http://10.0.0.5:3128")).toMatchObject({ scheme: "http", host: "10.0.0.5" });
+    expect(egressSandboxNetwork({ mode: "proxy", scheme: "http", host: "10.0.0.5", port: 3128 })).toBe("forward");
+
+    const bad: Array<[string, RegExp]> = [
+      ["proxy:ftp://host:21", /scheme/],
+      ["proxy:socks5://host", /address/],
+      ["proxy:socks5://host:0", /port/],
+      ["proxy:socks5://host:65536", /port/],
+      ["proxy:socks5://host:1080/path", /address/],
+      ["proxy:socks5://999.1.1.1:1080", /host/],
+      ["proxy:socks5://bad_host!:1080", /address|host/],
+      ["proxy:socks5://[not-ipv6]:1080", /IPv6/],
+      ["proxy:host:1080", /expected proxy:/],
+    ];
+    for (const [spec, error] of bad) expect(() => parseEgressCliSpec(spec), spec).toThrow(error);
+    expect(() => parseEgressCliSpec("direct", { proxyAuthFile: "/tmp/a" })).toThrow(/requires --egress proxy/);
+    expect(() => validateEgressConfig({ mode: "proxy", scheme: "socks5", host: "h", port: 1, authFile: "rel" })).toThrow(
+      /absolute/,
+    );
+  });
+
+  it("rejects proxy URLs with userinfo without echoing any part of it", () => {
+    for (const spec of [
+      "proxy:http://alice:Pa55w0rdCanary@proxy.example.net:8080",
+      "proxy:socks5://Pa55w0rdCanary@proxy.example.net:1080",
+      "http://alice:Pa55w0rdCanary@proxy.example.net:8080",
+      "proxy:alice:Pa55w0rdCanary@proxy.example.net:8080",
+    ]) {
+      let message = "";
+      try {
+        parseEgressCliSpec(spec);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message, spec).not.toBe("");
+      expect(message).not.toContain("Pa55w0rdCanary");
+      expect(message).not.toContain("alice");
+    }
+  });
+
+  it("checks proxy auth file metadata only, never its contents", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-proxy-auth-"));
+    tempDirs.push(dir);
+    const auth = path.join(dir, "auth");
+    // Content is the bridge's business: a malformed file passes this check.
+    fs.writeFileSync(auth, "not-a-credential-line", { mode: 0o600 });
+    fs.chmodSync(auth, 0o600);
+    expect(() => verifyProxyAuthFile(auth)).not.toThrow();
+    for (const mode of [0o640, 0o700, 0o604]) {
+      fs.chmodSync(auth, mode);
+      expect(() => verifyProxyAuthFile(auth)).toThrow(/unsafe proxy auth file/);
+    }
+    fs.chmodSync(auth, 0o400);
+    expect(() => verifyProxyAuthFile(auth)).not.toThrow();
+    const link = path.join(dir, "auth-link");
+    fs.symlinkSync(auth, link);
+    expect(() => verifyProxyAuthFile(link)).toThrow(/regular file/);
+    // A FIFO must not block the open.
+    const fifo = path.join(dir, "auth-fifo");
+    if ((await runCommand("mkfifo", ["-m", "600", fifo], { timeoutMs: 5_000 })).ok) {
+      expect(() => verifyProxyAuthFile(fifo)).toThrow(/regular file/);
+    }
   });
 });

@@ -18,6 +18,13 @@
   container with its own sandbox. The display, the native viewer, Take control and
   DevTools stay on the host. The first run builds the browser image. Named profiles are
   not supported in this mode yet. (#621)
+- `session create --type browser` and `identity create` accept
+  `--egress proxy:<http|https|socks5>://<host>:<port>` with an optional private
+  `--proxy-auth-file` (one `user:password` line, mode 0600). The browser runs in a
+  loopback-only sandbox, and a per-session bridge forwards its traffic to the proxy.
+  DNS resolves at the proxy, and WebRTC and QUIC cannot leave over UDP. A dead proxy or
+  rejected credentials fail session create, and a proxy that stops later leaves the
+  browser without network. Credentials never appear in argv, logs or session state. (#631)
 - The native viewer smooths pointer movement in PiP and expanded views. Desktop drags
   now follow a continuous path and release the button on interruption when the display verifies.
 - Lab desktop and browser sessions load a Brontes cursor theme. Text and crosshair have
