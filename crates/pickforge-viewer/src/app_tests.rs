@@ -670,6 +670,34 @@ fn hover_animation_eases_and_settles_with_zero_idle_wakeups() {
 }
 
 #[test]
+fn tooltip_waits_once_fades_in_and_hides_on_leave_or_click() {
+    let mut app = app();
+    app.size = PhysicalSize::new(384, 216);
+    app.relayout();
+    let (button, r) = app.bar.as_ref().unwrap().buttons[0];
+    assert_eq!(button, Button::Expand);
+    app.on_cursor_moved(r.x as f64 + 8.0, r.y as f64 + 8.0);
+    let due = app
+        .tick_tooltip(Instant::now())
+        .expect("one wake-up for the delay");
+    assert!(app.tooltip.is_none());
+    assert!(app.tick_tooltip(due).is_some(), "fading in");
+    assert!(app.tooltip.as_ref().unwrap().rect.bottom() <= r.y);
+    assert_eq!(app.tick_tooltip(due + HOVER_ANIM_DURATION), None);
+    assert_eq!(app.tip_fade.value, 1.0);
+
+    app.press_thumbnail(r.x as f64 + 8.0, r.y as f64 + 8.0);
+    assert!(app.tooltip.is_none());
+    assert_eq!(
+        app.tick_tooltip(due + TOOLTIP_DELAY * 4),
+        None,
+        "a click dismisses it"
+    );
+    app.on_cursor_left();
+    assert_eq!(app.tip, Tip::Off);
+}
+
+#[test]
 fn stack_info_and_frame_activity_drive_strip_badge_and_status() {
     let mut app = app_with(Some("desk-1a2b3c \u{b7} my-app"), Some("Checkout flow"));
     app.size = PhysicalSize::new(384, 216);

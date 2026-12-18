@@ -258,9 +258,9 @@ fn return_control_releases_before_asking() {
     // The button release goes to the session; Shift stays held.
     rig.screen.button(1, false);
     assert!(wait_until(WAIT, || rig.listener.buttons_down() == 0));
-    // Return control sits at the right of the gutter.
+    // The Return control icon sits at the right of the gutter; Paste is left of it.
     rig.screen
-        .click(rig.window.x + 580, rig.window.y + rig.window.h as i32 - 34);
+        .click(rig.window.x + 614, rig.window.y + rig.window.h as i32 - 34);
     assert_eq!(rig.viewer.expect("returnRequested")["reason"], "button");
     rig.assert_released();
     rig.screen.key(SHIFT_L, false);
@@ -433,6 +433,25 @@ fn check_watch(rig: &mut Rig, class: &str) {
         "agent dot beside the full badge"
     );
     save(&pulse, window, "cursor-pulse.png");
+    // Resting on Collapse names it below the button; leaving hides it at once.
+    rig.screen.move_to(window.x + 578, window.y + 26);
+    let named = |shot: &pickforge_viewer::capture::Frame| {
+        (48..72).any(|y| (540..616).any(|x| near(at(shot, window, x, y), BAR, 12)))
+    };
+    let mut tip = rig.screen.shot();
+    assert!(
+        wait_until(WAIT, || {
+            tip = rig.screen.shot();
+            named(&tip)
+        }),
+        "Collapse tooltip"
+    );
+    save(&tip, window, "tooltip.png");
+    rig.screen.move_to(window.x + 320, window.y + 100);
+    assert!(
+        wait_until(WAIT, || !named(&rig.screen.shot())),
+        "tooltip hides"
+    );
 }
 
 fn has_ember(
@@ -616,8 +635,8 @@ fn paste_types_host_text_into_the_session_only() {
     rig.screen.click(thumb.x + 150, thumb.y + 16);
     assert_eq!(rig.viewer.expect("mode")["mode"], "expanded");
     rig.window = rig.screen.wait_size(class, 640, 480);
-    // The watch bar puts Aprender where Paste sits under control.
-    rig.screen.click(rig.window.x + 495, rig.window.y + 446);
+    // The watch bar puts Learn where Paste sits under control.
+    rig.screen.click(rig.window.x + 578, rig.window.y + 446);
     rig.viewer.expect("learnRequested");
     rig.viewer.expect_quiet(Duration::from_millis(300));
     assert_eq!(owner.requests(), 0, "no clipboard read without control");
