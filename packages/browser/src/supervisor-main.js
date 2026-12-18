@@ -122,8 +122,21 @@ function readEgressBridge() {
   delete process.env.PICKFORGE_EGRESS_BRIDGE;
   if (raw === undefined || raw === "") return undefined;
   const bridge = JSON.parse(raw);
-  if (!Number.isInteger(bridge?.pid) || !Number.isInteger(bridge.startTicks)) throw new Error("Invalid egress bridge identity");
+  if (!Number.isInteger(bridge?.pid) || bridge.pid <= 0 || !Number.isInteger(bridge.startTicks)) {
+    throw new Error("Invalid egress bridge identity");
+  }
   return bridge;
+}
+
+/**
+ * Whether the egress bridge still runs. Unlike `identityIsAlive`, an
+ * unreadable `/proc/<pid>/stat` (such as under hidepid) counts as dead, so a
+ * reused PID owned by another user never keeps the sandbox up.
+ * @param {{ pid: number, startTicks: number }} bridge
+ */
+function egressBridgeAlive(bridge) {
+  const stat = readProcStat(bridge.pid);
+  return stat !== undefined && stat.state !== "Z" && stat.startTicks === bridge.startTicks;
 }
 
 const container = readContainerSpec();
@@ -1351,7 +1364,7 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
 setInterval(checkHumanLease, LEASE_POLL_MS);
 if (egressBridge !== undefined) {
   setInterval(() => {
-    if (identityIsAlive(egressBridge.pid, egressBridge.startTicks)) return;
+    if (egressBridgeAlive(egressBridge)) return;
     process.stderr.write("browser supervisor: egress bridge is gone; stopping the sandbox\n");
     process.kill(-process.pid, "SIGKILL");
   }, EGRESS_BRIDGE_POLL_MS);

@@ -213,6 +213,19 @@ describe("proxy egress bridge", () => {
     expect(tunnel.reply).toBe(REPLY.ok);
     expect((await tunnel.read(payload.length)).equals(payload)).toBe(true);
     tunnel.socket.destroy();
+
+    // HTTP CONNECT: payload after the header terminator passes, an oversized header does not.
+    const header = (extra: string) => `HTTP/1.1 200 Connection established\r\n${extra}\r\n`;
+    const httpPort = (extra: string) =>
+      rawServer((socket) => socket.once("data", () => socket.write(Buffer.concat([Buffer.from(header(extra)), payload]))));
+    const small = await startBridge({ scheme: "http", host: "127.0.0.1", port: await httpPort("") });
+    const httpTunnel = await socksRequest(small.port, 1, "example.test", 443);
+    expect(httpTunnel.reply).toBe(REPLY.ok);
+    expect((await httpTunnel.read(payload.length)).equals(payload)).toBe(true);
+    httpTunnel.socket.destroy();
+    const huge = await startBridge({ scheme: "http", host: "127.0.0.1", port: await httpPort(`X-Pad: ${"p".repeat(18_000)}\r\n`) });
+    expect((await socksRequest(huge.port, 1, "example.test", 443)).reply).toBe(REPLY.general);
+    expect(huge.logs.join("\n")).toContain("handshake exceeded the size limit");
   });
 
   it("shares one /proc/net/tcp read across connections that arrive together", async () => {

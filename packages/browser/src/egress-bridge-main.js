@@ -133,6 +133,12 @@ export function createReader(socket) {
     if (waiter === undefined) return;
     const count = waiter.need(buffered);
     if (count < 0) return;
+    // A complete handshake message, such as CONNECT response headers, must
+    // fit the cap too. Payload after it does not count.
+    if (count > MAX_HANDSHAKE_BYTES) {
+      fail(new BridgeError("handshake exceeded the size limit", REPLY.general));
+      return;
+    }
     const current = waiter;
     waiter = undefined;
     const out = buffered.subarray(0, count);
@@ -577,8 +583,11 @@ function refuse(client, reader, error, log) {
     client.destroy();
     return;
   }
-  setTimeout(() => client.destroy(), REFUSE_GRACE_MS).unref();
-  client.end(replyBuffer(failure.reply), () => client.destroy());
+  const grace = setTimeout(() => client.destroy(), REFUSE_GRACE_MS).unref();
+  client.end(replyBuffer(failure.reply), () => {
+    clearTimeout(grace);
+    client.destroy();
+  });
 }
 
 /**
@@ -884,7 +893,8 @@ function invokedDirectly() {
 function guard(argv) {
   const [pidText, ticksText, separator, command, ...args] = argv;
   const bridge = { pid: Number(pidText), startTicks: Number(ticksText) };
-  if (!Number.isInteger(bridge.pid) || !Number.isInteger(bridge.startTicks) || separator !== "--" || !command) {
+  const valid = Number.isInteger(bridge.pid) && bridge.pid > 0 && Number.isInteger(bridge.startTicks);
+  if (!valid || separator !== "--" || !command) {
     log("usage: egress-bridge-main.js guard <bridge pid> <bridge start ticks> -- <command> [args...]");
     process.exit(127);
   }

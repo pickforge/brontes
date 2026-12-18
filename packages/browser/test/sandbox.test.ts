@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   argvUsesBrowserProfile,
   buildBrowserSandboxSpec,
+  buildCamoufoxSandboxCommand,
   createBrowserIdentity,
   createBrowserSession,
   resolveBrowserPipeShim,
@@ -75,6 +76,20 @@ describe("browser sandbox spec", () => {
       expect(args.join(" ")).toContain("--ro-bind /dev/null /opt/secrets/proxy.auth");
       expect(args.indexOf("/dev/null")).toBeGreaterThan(args.indexOf("/tmp/s-profile"));
     }
+    const camoufox = buildCamoufoxSandboxCommand({
+      binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
+      camoufox: { binaryPath: "/opt/camoufox/camoufox-bin", bundleDir: "/opt/camoufox" },
+      sessionId: "brow-proxy1",
+      display: ":202",
+      homeDir: "/tmp/s-home",
+      profileDir: "/tmp/s-profile",
+      camouConfig: {},
+      network: "forward",
+      forwardPort: 40123,
+      maskFiles: ["/opt/secrets/proxy.auth"],
+    }).args;
+    expect(camoufox.join(" ")).toContain("--ro-bind /dev/null /opt/secrets/proxy.auth");
+    expect(camoufox.indexOf("/dev/null")).toBeGreaterThan(camoufox.indexOf("/tmp/s-profile"));
   });
 
   it("refuses proxy egress outside sandbox isolation and unsafe auth files before starting", async () => {
