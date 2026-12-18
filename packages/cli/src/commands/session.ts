@@ -10,6 +10,7 @@ import {
   destroyBrowserSession,
   getBrowserSessionStatus,
   teardownBrowserSession,
+  type BrowserEngine,
 } from "@pickforge/lab-browser";
 import {
   createLocalSessions,
@@ -19,11 +20,13 @@ import {
   loadConfig,
   loadGlobalConfig,
   localSessionStatusEntry,
+  parseEgressCliSpec,
   parseSessionTitle,
   reapDeadRunningSessions,
   setSessionTitle,
   pruneSessionLogs,
   parseSessionRetentionDuration,
+  type EgressConfig,
   type LocalSessionCreateRuntime,
   type LocalSessionDestroyRuntime,
   type LocalSessionRecipe,
@@ -50,6 +53,9 @@ import { watchDesktopSession } from "./watch.js";
 export interface SessionCreateOptions extends BaseCliOptions {
   type: LocalSessionRecipe;
   profile?: string;
+  identity?: string;
+  engine?: BrowserEngine;
+  egress?: string;
   isolation?: "host" | "sandbox" | "container";
   offline?: boolean;
   width?: string;
@@ -90,10 +96,15 @@ function createRuntime(opts: SessionCreateOptions): LocalSessionCreateRuntime {
       destroy: (id) => destroyDesktopSession(id),
     },
     browser: {
-      create: () =>
-        createBrowserSession({
+      create: () => {
+        const egress: EgressConfig | undefined =
+          opts.egress === undefined ? undefined : parseEgressCliSpec(opts.egress);
+        return createBrowserSession({
           projectDir,
           profile: opts.profile,
+          ...(opts.identity === undefined ? {} : { identity: opts.identity }),
+          ...(opts.engine === undefined ? {} : { engine: opts.engine }),
+          ...(egress === undefined ? {} : { egress }),
           ...(opts.isolation === undefined ? {} : { isolation: opts.isolation }),
           ...(opts.offline === true ? { sandboxNetwork: "none" as const } : {}),
           width:
@@ -105,7 +116,8 @@ function createRuntime(opts: SessionCreateOptions): LocalSessionCreateRuntime {
               ? undefined
               : parseIntArg(opts.height, "--height"),
           ...titled,
-        }),
+        });
+      },
     },
     android: {
       create: async () => {
@@ -164,16 +176,33 @@ function describeCreated(summary: LocalSessionSummary): string {
   return `created android session ${summary.id} (serial ${summary.serial})`;
 }
 
-async function sessionCreateSettings(opts: SessionCreateOptions): Promise<{ projectDir: string; viewerMode: string }> {
-  if (opts.profile !== undefined && opts.type !== "browser") {
-    throw new Error("--profile requires --type browser");
+function assertBrowserCreateFlags(opts: SessionCreateOptions): void {
+  if (opts.type === "browser") {
+    if (opts.offline === true && opts.isolation !== "sandbox") {
+      throw new Error("--offline requires --isolation sandbox");
+    }
+    if (opts.offline === true && opts.egress !== undefined && opts.egress.trim() !== "offline") {
+      throw new Error("--offline cannot be combined with a non-offline --egress policy");
+    }
+    return;
   }
-  if (opts.isolation !== undefined && opts.type !== "browser") {
-    throw new Error("--isolation requires --type browser");
+  const browserOnly = [
+    opts.profile !== undefined ? "--profile" : undefined,
+    opts.identity !== undefined ? "--identity" : undefined,
+    opts.engine !== undefined ? "--engine" : undefined,
+    opts.egress !== undefined ? "--egress" : undefined,
+    opts.isolation !== undefined ? "--isolation" : undefined,
+  ].find((flag) => flag !== undefined);
+  if (browserOnly !== undefined) {
+    throw new Error(`${browserOnly} requires --type browser`);
   }
-  if (opts.offline === true && opts.isolation !== "sandbox") {
+  if (opts.offline === true) {
     throw new Error("--offline requires --isolation sandbox");
   }
+}
+
+async function sessionCreateSettings(opts: SessionCreateOptions): Promise<{ projectDir: string; viewerMode: string }> {
+  assertBrowserCreateFlags(opts);
   const projectDir = resolveProjectDir(opts);
   // Only the user-owned global config may enable automatic viewer launch (#370).
   const globalConfig = await loadGlobalConfig();

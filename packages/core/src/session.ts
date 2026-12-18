@@ -81,6 +81,12 @@ export interface BrowserSessionInfo {
   browserVersion?: string;
   /** Set when Chrome runs in a Docker container or bwrap+pasta sandbox (#621, #631). */
   isolation?: "container" | "sandbox";
+  /** Browser engine (`chromium` default, or `camoufox`). */
+  engine?: "chromium" | "camoufox";
+  /** Persistent identity bound to this browser session, when created with `--identity`. */
+  identity?: string;
+  /** Egress policy mode (`direct`, `offline`, `tailscale`, `wireguard`). */
+  egressMode?: "direct" | "offline" | "tailscale" | "wireguard";
 }
 
 export interface SessionRecord {

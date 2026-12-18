@@ -148,6 +148,12 @@ function registerSessionCommands(program: Command): void {
             .makeOptionMandatory(),
         )
         .option("--profile <name>", "browser: persistent named login profile")
+        .option("--identity <name>", "browser: persistent identity (profile, engine, viewport, egress)")
+        .addOption(
+          new Option("--engine <engine>", "browser: chromium (CDP, default) or camoufox (lazy shared RO stealth)")
+            .choices(["chromium", "camoufox"]),
+        )
+        .option("--egress <spec>", "browser: direct, offline, tailscale:<node>, or wireguard:<path>")
         .addOption(
           new Option(
             "--isolation <mode>",
@@ -224,6 +230,39 @@ function registerProfileCommands(program: Command): void {
       .description("Delete a profile and its stored logins")
       .option("--yes", "confirm deletion without prompting"),
   ).action(lazy(() => import("./commands/profile.js").then((m) => m.runProfileDelete)));
+}
+
+function registerIdentityCommands(program: Command): void {
+  const identity = program.command("identity").description("Manage persistent browser identities and egress policies");
+  withJson(
+    identity.command("create")
+      .argument("<name>", "identity name ([a-z0-9][a-z0-9-]{0,31})")
+      .description("Create a persistent browser identity (engine, profile, viewport, locale, egress)")
+      .addOption(new Option("--engine <engine>", "browser engine").choices(["chromium", "camoufox"]))
+      .option("--profile <name>", "persistent profile name (defaults to identity name)")
+      .addOption(new Option("--os <os>", "fingerprint OS").choices(["linux", "macos"]))
+      .option("--width <pixels>", "viewport width")
+      .option("--height <pixels>", "viewport height")
+      .option("--locale <locale>", "BCP-47 locale, e.g. pt-BR or en-US")
+      .option("--timezone <tz>", "IANA timezone, e.g. America/Sao_Paulo")
+      .option("--egress <spec>", "direct, offline, tailscale:<node>, or wireguard:<path>"),
+  ).action(lazy(() => import("./commands/identity.js").then((m) => m.runIdentityCreate)));
+
+  withJson(identity.command("list").description("List stored browser identities"))
+    .action(lazy(() => import("./commands/identity.js").then((m) => m.runIdentityList)));
+
+  withJson(identity.command("show").argument("<name>").description("Show one stored browser identity"))
+    .action(lazy(() => import("./commands/identity.js").then((m) => m.runIdentityShow)));
+
+  withJson(
+    identity.command("delete")
+      .argument("<name>")
+      .description("Delete a browser identity record (keeps underlying profile data)")
+      .option("--yes", "confirm deletion without prompting"),
+  ).action(lazy(() => import("./commands/identity.js").then((m) => m.runIdentityDelete)));
+
+  withJson(identity.command("exit-nodes").description("List available Tailscale exit nodes (read-only)"))
+    .action(lazy(() => import("./commands/identity.js").then((m) => m.runIdentityExitNodes)));
 }
 
 function registerWatchAndBrowserCommands(program: Command): void {
@@ -1139,6 +1178,7 @@ its own. Use brontes update to install the release.
   registerProvisioningCommands(program);
   registerSessionCommands(program);
   registerProfileCommands(program);
+  registerIdentityCommands(program);
   registerWatchAndBrowserCommands(program);
   registerDesktopCommands(program);
   registerAndroidCommands(program);
