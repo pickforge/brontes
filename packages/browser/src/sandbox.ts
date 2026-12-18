@@ -3,8 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildSandboxCommand,
+  sandboxExecutableBinds,
+  type EnvLike,
   type SandboxBinaries,
   type SandboxNetworkMode,
+  type SandboxResolvConf,
 } from "@pickforge/lab-core";
 
 /**
@@ -33,6 +36,8 @@ export interface BrowserSandboxSpecOptions {
   chromeBinary: string;
   pipeShimPath: string;
   network?: SandboxNetworkMode;
+  resolvConf?: SandboxResolvConf;
+  sourceEnv?: EnvLike;
   uid?: number;
   gid?: number;
 }
@@ -62,11 +67,14 @@ export function buildBrowserSandboxSpec(opts: BrowserSandboxSpecOptions): {
     display: opts.display,
     homeDir: opts.homeDir,
     ...(opts.network === undefined ? {} : { network: opts.network }),
+    ...(opts.resolvConf === undefined ? {} : { resolvConf: opts.resolvConf }),
+    ...(opts.sourceEnv === undefined ? {} : { sourceEnv: opts.sourceEnv }),
     ...(opts.uid === undefined ? {} : { uid: opts.uid }),
     ...(opts.gid === undefined ? {} : { gid: opts.gid }),
     binds: [
       { source: opts.profileDir, target: SANDBOX_PROFILE_DIR, mode: "rw" as const },
       { source: opts.pipeShimPath, target: SANDBOX_PIPE_SHIM_TARGET, mode: "ro" as const },
+      ...sandboxExecutableBinds(opts.chromeBinary),
     ],
   };
   const cdp = buildSandboxCommand({

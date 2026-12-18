@@ -826,13 +826,91 @@ function reply(response, status, body) {
 }
 
 /**
+ * Direct child PIDs of `pid` from `/proc/<pid>/task/<tid>/children`.
+ * @param {number} pid
+ * @returns {number[]}
+ */
+function readDirectChildren(pid) {
+  /** @type {Set<number>} */
+  const found = new Set();
+  let tasks;
+  try {
+    tasks = fs.readdirSync(`/proc/${pid}/task`);
+  } catch {
+    return [];
+  }
+  for (const tid of tasks) {
+    try {
+      const raw = fs.readFileSync(`/proc/${pid}/task/${tid}/children`, "utf8").trim();
+      if (raw === "") continue;
+      for (const token of raw.split(/\s+/)) {
+        const child = Number(token);
+        if (Number.isSafeInteger(child) && child > 0) found.add(child);
+      }
+    } catch {
+      // A task may exit between readdir and readFile.
+    }
+  }
+  return [...found];
+}
+
+/**
+ * Find the inner sandboxed Chrome host PID below `pasta` / `bwrap` so SIGTERM
+ * reaches Chromium directly instead of terminating `pasta` and triggering
+ * `--die-with-parent` SIGKILL before Chrome flushes cookies and tabs.
+ * @param {number} rootPid
+ * @returns {number | undefined}
+ */
+function findSandboxedChromePid(rootPid) {
+  /** @type {(pid: number, depth: number) => number | undefined} */
+  const walk = (pid, depth) => {
+    if (depth > 8) return undefined;
+    if (depth > 0) {
+      let comm = "";
+      try {
+        comm = fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+      } catch {
+        return undefined;
+      }
+      if (comm !== "bwrap") return pid;
+    }
+    for (const child of readDirectChildren(pid)) {
+      const target = walk(child, depth + 1);
+      if (target !== undefined) return target;
+    }
+    return undefined;
+  };
+  return walk(rootPid, 0);
+}
+
+/**
+ * Send graceful SIGTERM to Chrome. In sandbox mode signal the inner Chrome
+ * process directly; fall back to `target.process` if Chrome has not exec'd yet.
+ * @param {Browser} target
+ */
+function signalBrowserGracefulStop(target) {
+  if (sandbox !== undefined && target.process.pid !== undefined) {
+    const innerPid = findSandboxedChromePid(target.process.pid);
+    if (innerPid !== undefined) {
+      try {
+        process.kill(innerPid, "SIGTERM");
+        return;
+      } catch (error) {
+        if (/** @type {NodeJS.ErrnoException} */ (error).code === "ESRCH") return;
+      }
+    }
+  }
+  target.process.kill("SIGTERM");
+}
+
+/**
  * Ask a browser to shut down cleanly, so profile cookies flush. Chrome under
  * CDP gets Browser.close on its own pipe; a plain one gets SIGTERM.
  * @param {Browser} target
  */
 function askToStop(target) {
   if (target.exited) return;
-  if (target.pipe === undefined) target.process.kill("SIGTERM");
+  if (target.pipe === undefined) signalBrowserGracefulStop(target);
   else target.pipe.toChrome.write(`${JSON.stringify({ id: nextId++, method: "Browser.close" })}\0`);
 }
 
@@ -1130,7 +1208,7 @@ async function enterCdp() {
     // The supervisor ends once this browser is gone. Until then upgrades
     // wait, so a browser that ignores SIGTERM is killed.
     closing = true;
-    await stopWithin(next, (target) => target.process.kill("SIGTERM"));
+    await stopWithin(next, signalBrowserGracefulStop);
     throw new Error("The browser did not answer Browser.getVersion after its relaunch");
   }
   setMode("cdp");
@@ -1245,7 +1323,7 @@ browser = spawnBrowser(args, true);
 pipe = browser.pipe;
 startBridge().catch((error) => {
   console.error("Failed to serve the CDP socket:", error instanceof Error ? error.message : String(error));
-  browser?.process.kill("SIGTERM");
+  if (browser !== undefined) signalBrowserGracefulStop(browser);
 });
 
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {

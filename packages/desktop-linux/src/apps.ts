@@ -3,15 +3,19 @@ import path from "node:path";
 import {
   buildContainedCommand,
   buildSandboxCommand,
+  findOnPath,
   ObservationTimeoutError,
   observationBudget,
   isProcessGroupAlive,
   listChildProcesses,
   listProcessGroupMembers,
+  prepareSandboxResolvConf,
   readProcessGroupLeaderIdentity,
   readProcessIdentity,
   requireSandboxBinaries,
   runCommand,
+  sandboxCwdBind,
+  sandboxExecutableBinds,
   startDaemon,
   stopProcessGroupVerified,
   type ContainmentMechanism,
@@ -154,6 +158,33 @@ function containmentLabel(
   return scope?.mechanism ?? "process-group";
 }
 
+function mergeSandboxBinds(
+  explicit: readonly SandboxBind[] | undefined,
+  auto: readonly SandboxBind[],
+): SandboxBind[] {
+  const merged = explicit === undefined ? [] : [...explicit];
+  const seen = new Set(merged.map((bind) => path.posix.normalize(bind.target)));
+  for (const bind of auto) {
+    const target = path.posix.normalize(bind.target);
+    if (seen.has(target)) continue;
+    seen.add(target);
+    merged.push(bind);
+  }
+  return merged;
+}
+
+function resolveSandboxCommandPath(
+  command: string,
+  cwd: string | undefined,
+  env: EnvLike,
+): { effectiveCommand: string; hostExecutable: string | null } {
+  if (command.includes("/")) {
+    const resolved = path.resolve(cwd ?? process.cwd(), command);
+    return { effectiveCommand: resolved, hostExecutable: resolved };
+  }
+  return { effectiveCommand: command, hostExecutable: findOnPath(command, env) };
+}
+
 /**
  * Resolve what to actually spawn. With a containment scope the app runs under
  * the containment supervisor, which joins the scope *before* exec so no
@@ -163,32 +194,59 @@ function resolveSandboxWrap(
   opts: LaunchAppOptions,
   command: string,
   args: string[],
+  isolatedEnv: EnvLike,
 ): { command: string; args: string[] } {
   if (opts.sandbox === undefined) return { command, args };
+  if (opts.containment === undefined) {
+    throw new Error(
+      "Desktop --sandbox requires a managed session with containment; recreate the session and retry.",
+    );
+  }
   const network = opts.sandbox.network ?? "pasta";
-  const binaries = requireSandboxBinaries({ ...process.env, ...opts.env }, network);
+  const binaries = requireSandboxBinaries(isolatedEnv, network);
   const homeDir = path.join(opts.logDir, "sandbox-home");
   fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
-  const sessionId = opts.sandbox.sessionId ?? opts.containment?.id ?? "desktop";
+  const cwdSpec = opts.cwd === undefined ? undefined : sandboxCwdBind(opts.cwd);
+  const { effectiveCommand, hostExecutable } = resolveSandboxCommandPath(
+    command,
+    cwdSpec?.chdir,
+    isolatedEnv,
+  );
+  const autoBinds: SandboxBind[] = [
+    ...(cwdSpec?.bind === undefined ? [] : [cwdSpec.bind]),
+    ...(hostExecutable === null ? [] : sandboxExecutableBinds(hostExecutable)),
+  ];
+  const binds = mergeSandboxBinds(opts.sandbox.binds, autoBinds);
+  const resolvConf =
+    network === "none"
+      ? undefined
+      : { hostPath: prepareSandboxResolvConf(path.join(opts.logDir, "sandbox-resolv.conf")) };
+  const sessionId = opts.sandbox.sessionId ?? opts.containment.id;
   return buildSandboxCommand({
     binaries,
     sessionId,
     display: opts.display,
     homeDir,
     network,
-    ...(opts.sandbox.binds === undefined ? {} : { binds: opts.sandbox.binds }),
-    command,
+    sourceEnv: isolatedEnv,
+    ...(resolvConf === undefined ? {} : { resolvConf }),
+    ...(cwdSpec === undefined ? {} : { chdir: cwdSpec.chdir }),
+    ...(binds.length === 0 ? {} : { binds }),
+    command: effectiveCommand,
     args,
   });
 }
 
-function resolveSpawnTarget(opts: LaunchAppOptions): {
+function resolveSpawnTarget(
+  opts: LaunchAppOptions,
+  isolatedEnv: EnvLike,
+): {
   command: string;
   args: string[];
   name: string;
 } {
   const name = path.basename(opts.command);
-  const wrapped = resolveSandboxWrap(opts, opts.command, opts.args ?? []);
+  const wrapped = resolveSandboxWrap(opts, opts.command, opts.args ?? [], isolatedEnv);
   if (opts.containment === undefined) {
     return { command: wrapped.command, args: wrapped.args, name };
   }
@@ -263,22 +321,23 @@ async function startApp(opts: LaunchAppOptions): Promise<StartedApp> {
   if (opts.supervisorSpawnTimeoutMs !== undefined) {
     resolveSupervisorSpawnTimeoutMs(opts);
   }
-  const target = resolveSpawnTarget(opts);
+  const isolatedEnv = createIsolatedDesktopEnvironment(
+    opts.display,
+    { ...process.env, ...opts.env },
+    {
+      homePolicy: opts.homePolicy,
+      ...(opts.runtime === undefined ? {} : { runtime: opts.runtime }),
+      ...(opts.containment === undefined
+        ? {}
+        : { containment: opts.containment }),
+    },
+  );
+  const target = resolveSpawnTarget(opts, isolatedEnv);
   const daemon = await startDaemon(target.command, target.args, {
     logDir: opts.logDir,
     name: target.name,
     cwd: opts.cwd,
-    env: createIsolatedDesktopEnvironment(
-      opts.display,
-      { ...process.env, ...opts.env },
-      {
-        homePolicy: opts.homePolicy,
-        ...(opts.runtime === undefined ? {} : { runtime: opts.runtime }),
-        ...(opts.containment === undefined
-          ? {}
-          : { containment: opts.containment }),
-      },
-    ),
+    env: isolatedEnv,
     cleanEnv: true,
   });
   const ownershipIdentity = readProcessGroupLeaderIdentity(daemon.pid);

@@ -13,6 +13,7 @@ import {
   type EnvLike,
   type ProcessIdentity,
 } from "@pickforge/lab-core";
+import { SANDBOX_PROFILE_DIR } from "./sandbox.js";
 
 export const BROWSER_PROFILE_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
@@ -161,8 +162,33 @@ function recordedProcessAlive(pid: number | undefined, startTicks: number | unde
   return identityIsAlive(pid, startTicks) || isProcessGroupAlive(pid);
 }
 
+/**
+ * Whether a host process argv holds `profileDir`, either directly as host
+ * Chrome (`--user-data-dir=<dir>`) or via a sandbox bind mount
+ * (`--bind <dir> /home/lab-profile`).
+ */
+export function argvUsesBrowserProfile(tokens: readonly string[], profileDir: string): boolean {
+  if (tokens.includes(`--user-data-dir=${profileDir}`)) return true;
+  for (let i = 0; i + 2 < tokens.length; i += 1) {
+    if (tokens[i] === "--bind" && tokens[i + 1] === profileDir && tokens[i + 2] === SANDBOX_PROFILE_DIR) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function profileDirVariants(profileDir: string): string[] {
+  try {
+    const real = fs.realpathSync(profileDir);
+    return real === profileDir ? [profileDir] : [profileDir, real];
+  } catch {
+    return [profileDir];
+  }
+}
+
 /** Catch a creator crash between spawning Chrome and saving its process identity. */
 async function assertNoProfileProcess(profileDir: string): Promise<void> {
+  const dirs = profileDirVariants(profileDir);
   for (const pid of await fs.promises.readdir("/proc")) {
     if (!/^\d+$/.test(pid)) continue;
     let argv: string;
@@ -174,7 +200,8 @@ async function assertNoProfileProcess(profileDir: string): Promise<void> {
       if (errno(error) === "EACCES") continue;
       throw error;
     }
-    if (argv.split("\0").includes(`--user-data-dir=${profileDir}`)) {
+    const tokens = argv.split("\0");
+    if (dirs.some((dir) => argvUsesBrowserProfile(tokens, dir))) {
       throw new Error(`Browser profile ${profileDir} is still used by process ${pid}`);
     }
   }

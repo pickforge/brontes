@@ -12,6 +12,7 @@ import {
   getSession,
   isPidAlive,
   isProfileConfined,
+  prepareSandboxResolvConf,
   processIdentityMatches,
   reapDeadRunningSessions,
   readHumanLease,
@@ -476,6 +477,14 @@ async function launchBrowserDaemon(
     // The supervisor's own HOME is the session's, so pin the daemon explicitly.
     Object.assign(childEnv, dockerSelection(docker));
   } else if (ctx.sandbox !== undefined) {
+    const resolvConf =
+      ctx.sandbox.network === "none"
+        ? undefined
+        : {
+            hostPath: prepareSandboxResolvConf(
+              path.join(ctx.layout.xdgRuntimeDir, "sandbox-resolv.conf"),
+            ),
+          };
     const built = buildBrowserSandboxSpec({
       binaries: ctx.sandbox.binaries,
       sessionId: ctx.record.id,
@@ -485,6 +494,8 @@ async function launchBrowserDaemon(
       chromeBinary: ctx.sandbox.chromeBinary,
       pipeShimPath: ctx.sandbox.pipeShimPath,
       network: ctx.sandbox.network,
+      sourceEnv: childEnv,
+      ...(resolvConf === undefined ? {} : { resolvConf }),
     });
     launchBinary = built.binaryPath;
     childEnv.PICKFORGE_BROWSER_SANDBOX = JSON.stringify(built.spec);

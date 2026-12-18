@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  argvUsesBrowserProfile,
   buildBrowserSandboxSpec,
   createBrowserSession,
   resolveBrowserPipeShim,
@@ -19,7 +20,7 @@ afterEach(() => {
 });
 
 describe("browser sandbox spec", () => {
-  it("builds matching CDP (via pipe shim) and plain commands with one deterministic hostname", () => {
+  it("builds matching CDP (via pipe shim) and plain commands, binds /home Chrome, and detects profile binds", () => {
     const shim = resolveBrowserPipeShim();
     const { binaryPath, spec } = buildBrowserSandboxSpec({
       binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
@@ -27,17 +28,22 @@ describe("browser sandbox spec", () => {
       display: ":201",
       homeDir: "/tmp/s-home",
       profileDir: "/tmp/s-profile",
-      chromeBinary: "/usr/bin/chromium",
+      chromeBinary: "/home/alice/.local/bin/chromium",
       pipeShimPath: shim,
+      resolvConf: { hostPath: "/tmp/s-resolv.conf", targetPath: "/etc/resolv.conf" },
       uid: 1000,
       gid: 1000,
     });
 
     expect(binaryPath).toBe("/usr/bin/pasta");
-    expect(spec.cdpArgs.slice(-2)).toEqual([SANDBOX_PIPE_SHIM_TARGET, "/usr/bin/chromium"]);
-    expect(spec.plainArgs.slice(-1)).toEqual(["/usr/bin/chromium"]);
+    expect(spec.cdpArgs.slice(-2)).toEqual([SANDBOX_PIPE_SHIM_TARGET, "/home/alice/.local/bin/chromium"]);
+    expect(spec.plainArgs.slice(-1)).toEqual(["/home/alice/.local/bin/chromium"]);
     expect(spec.cdpArgs.join(" ")).toContain(`--bind /tmp/s-profile ${SANDBOX_PROFILE_DIR}`);
     expect(spec.cdpArgs.join(" ")).toContain(`--ro-bind ${shim} ${SANDBOX_PIPE_SHIM_TARGET}`);
+    expect(spec.cdpArgs.join(" ")).toContain("--ro-bind /home/alice/.local/bin /home/alice/.local/bin");
+    expect(argvUsesBrowserProfile(spec.cdpArgs, "/tmp/s-profile")).toBe(true);
+    expect(argvUsesBrowserProfile(spec.cdpArgs, "/tmp/other-profile")).toBe(false);
+    expect(argvUsesBrowserProfile(["chromium", "--user-data-dir=/tmp/s-profile"], "/tmp/s-profile")).toBe(true);
 
     const cdpHostIdx = spec.cdpArgs.indexOf("--hostname");
     const plainHostIdx = spec.plainArgs.indexOf("--hostname");

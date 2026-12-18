@@ -120,6 +120,7 @@ export {
 
 export {
   BROWSER_PROFILE_NAME,
+  argvUsesBrowserProfile,
   browserProfileDir,
   claimBrowserProfile,
   releaseBrowserProfile,
