@@ -42,7 +42,11 @@ interface ForwardedCall {
  * A call the client cancels gets no response, but the child may still run it,
  * so it keeps its permit until the relay ends, input closes or a lease appears.
  */
-/** Authoritative takeover quiescence phase for DevTools relay calls (#631). */
+/**
+ * Takeover quiescence phase observed by the DevTools permit gate (#631).
+ * Tracks transitions during call admission and active permit drain; call
+ * `syncState()` for an on-demand lease check when the gate is idle.
+ */
 export type TakeoverQuiescenceState = "AGENT" | "DRAINING" | "HUMAN" | "RELEASING";
 
 export interface DevtoolsPermitGateOptions {
@@ -51,8 +55,10 @@ export interface DevtoolsPermitGateOptions {
 }
 
 export interface DevtoolsPermitGate {
-  /** Current authoritative takeover quiescence state. */
+  /** Last admission/drain-observed takeover quiescence state. */
   readonly state: TakeoverQuiescenceState;
+  /** Refresh `state` against the live human lease (useful while idle). */
+  syncState(): Promise<TakeoverQuiescenceState>;
   /** Run last, after every other intercept: a pass forwards the call. */
   intercept: JsonRpcIntercept;
   /** Release the permit of the call that a child response answers. */
@@ -75,6 +81,7 @@ class PermitGate implements DevtoolsPermitGate {
   private readonly closedInput = createDeferred<void>();
   readonly inputClosed = this.closedInput.promise;
   private _state: TakeoverQuiescenceState = "AGENT";
+  private releasingPromise: Promise<RelayErrorCode | undefined> | undefined;
   private ended = false;
   private inputWasClosed = false;
   private closed = false;
@@ -91,6 +98,22 @@ class PermitGate implements DevtoolsPermitGate {
 
   get state(): TakeoverQuiescenceState {
     return this._state;
+  }
+
+  private currentState(): TakeoverQuiescenceState {
+    return this._state;
+  }
+
+  async syncState(): Promise<TakeoverQuiescenceState> {
+    if (this.closed || this.currentState() === "DRAINING" || this.currentState() === "RELEASING") {
+      return this.currentState();
+    }
+    const lease = await checkHumanLeaseBusy(this.sessionId, this.env).catch(() => undefined);
+    const current = this.currentState();
+    if (!this.closed && current !== "DRAINING" && current !== "RELEASING") {
+      this.setState(lease === undefined ? "AGENT" : "HUMAN");
+    }
+    return this.currentState();
   }
 
   private setState(next: TakeoverQuiescenceState): void {
@@ -137,19 +160,32 @@ class PermitGate implements DevtoolsPermitGate {
     await this.releases;
   }
 
-  private async prepareHumanReturn(): Promise<RelayErrorCode | undefined> {
+  private async runHumanReturn(): Promise<RelayErrorCode | undefined> {
     const precheck = await this.leaseRefusal();
     if (precheck !== undefined) return precheck;
     if (this.closed) return SESSION_ENDED_ERROR_CODE;
-    if (this._state !== "HUMAN") return TAKEOVER_BUSY_ERROR_CODE;
+    if (this._state !== "HUMAN") return undefined;
     this.setState("RELEASING");
+    const confirm = await this.leaseRefusal();
+    if (confirm !== undefined || this.closed) {
+      if (!this.closed) this.setState("HUMAN");
+      return confirm ?? SESSION_ENDED_ERROR_CODE;
+    }
+    this.setState("AGENT");
     return undefined;
   }
 
-  private async verifyAdmittedPermit(
-    permit: AgentPermit,
-    returningFromHuman: boolean,
-  ): Promise<RelayErrorCode | undefined> {
+  private async ensureReleasedFromHuman(): Promise<RelayErrorCode | undefined> {
+    if (this.releasingPromise !== undefined) return this.releasingPromise;
+    if (this._state !== "HUMAN") return undefined;
+    const task = this.runHumanReturn().finally(() => {
+      if (this.releasingPromise === task) this.releasingPromise = undefined;
+    });
+    this.releasingPromise = task;
+    return task;
+  }
+
+  private async verifyAdmittedPermit(permit: AgentPermit): Promise<RelayErrorCode | undefined> {
     const leaseRefusal = await this.leaseRefusal();
     const currentState = this.state;
     const refusal =
@@ -158,7 +194,7 @@ class PermitGate implements DevtoolsPermitGate {
       (currentState === "DRAINING" ? TAKEOVER_BUSY_ERROR_CODE : undefined);
     if (refusal === undefined) return undefined;
     await releaseAgentPermit(permit).catch(() => {});
-    if (!this.closed && (returningFromHuman || (refusal === TAKEOVER_BUSY_ERROR_CODE && currentState !== "DRAINING"))) {
+    if (!this.closed && refusal === TAKEOVER_BUSY_ERROR_CODE && currentState !== "DRAINING") {
       this.setState("HUMAN");
     }
     return refusal;
@@ -166,22 +202,20 @@ class PermitGate implements DevtoolsPermitGate {
 
   private async admit(id: RequestId): Promise<RelayErrorCode | undefined> {
     if (this.ended || this.closed) return SESSION_ENDED_ERROR_CODE;
-    if (this._state === "DRAINING" || this._state === "RELEASING") {
-      return TAKEOVER_BUSY_ERROR_CODE;
-    }
-    const returningFromHuman = this._state === "HUMAN";
-    if (returningFromHuman) {
-      const blocked = await this.prepareHumanReturn();
+    if (this.currentState() === "DRAINING") return TAKEOVER_BUSY_ERROR_CODE;
+    if (this.currentState() === "HUMAN" || this.releasingPromise !== undefined) {
+      const blocked = await this.ensureReleasedFromHuman();
       if (blocked !== undefined) return blocked;
     }
+    if (this.ended || this.closed) return SESSION_ENDED_ERROR_CODE;
+    if (this.currentState() === "DRAINING") return TAKEOVER_BUSY_ERROR_CODE;
     let permit: AgentPermit;
     try {
       permit = await acquireAgentPermit(this.sessionId, this.env);
     } catch {
-      if (returningFromHuman && !this.closed) this.setState("HUMAN");
       return this.refusalAfterPermitFailure();
     }
-    const refusal = await this.verifyAdmittedPermit(permit, returningFromHuman);
+    const refusal = await this.verifyAdmittedPermit(permit);
     if (refusal !== undefined) return refusal;
     this.setState("AGENT");
     const queue = this.calls.get(id) ?? [];

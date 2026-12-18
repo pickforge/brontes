@@ -40,6 +40,7 @@ import {
 } from "@pickforge/lab-core";
 import {
   XvfbStartError,
+  desktopWindows,
   isDisplayAlive,
   startXvfb,
   stopOwnedSessionVnc,
@@ -106,6 +107,8 @@ import { asError, sleep } from "./util.js";
 // A cold Chrome can need more than 20 seconds under shared CI load. Keep the
 // budget bounded; failures print the redacted log tail and readiness state.
 const DEFAULT_CDP_TIMEOUT_MS = 45_000;
+const DEFAULT_CAMOUFOX_READY_TIMEOUT_MS = 15_000;
+const PROFILE_ENGINE_MARKER = ".brontes-engine";
 // A browser session also launches a heavy real Chrome, so its private Xvfb can
 // be scheduled slowly on a busy host. Give the display generous headroom rather
 // than the display supervisor's default so a loaded machine does not fail the
@@ -144,7 +147,11 @@ export interface CreateBrowserSessionOptions {
   sandboxNetwork?: SandboxNetworkMode;
   /** Persistent browser identity name (sets default profile, engine, viewport, and egress). */
   identity?: string;
-  /** Browser engine (`chromium` default over CDP, or lazy shared read-only `camoufox`). */
+  /**
+   * Browser engine (`chromium` default over CDP, or lazy shared read-only `camoufox`).
+   * Note: in this increment `camoufox` launches an isolated headed browser viewable and
+   * controllable through Xvfb / native viewer (`watch`), without a CDP/Juggler RPC channel.
+   */
   engine?: BrowserEngine;
   /** Per-session egress policy (`direct`, `offline`, `wireguard`, or `tailscale`). */
   egress?: EgressConfig;
@@ -480,6 +487,60 @@ function browserInfoFields(ctx: BrowserCreationContext): Pick<
   };
 }
 
+function inferExistingProfileEngine(profileDir: string): BrowserEngine | undefined {
+  try {
+    const raw = fs.readFileSync(path.join(profileDir, PROFILE_ENGINE_MARKER), "utf8").trim();
+    if (raw === "chromium" || raw === "camoufox") return raw;
+  } catch {
+    // Fall back to layout sniffing for profiles created before this marker existed.
+  }
+  if (fs.existsSync(path.join(profileDir, "Local State")) || fs.existsSync(path.join(profileDir, "Default"))) {
+    return "chromium";
+  }
+  if (fs.existsSync(path.join(profileDir, "prefs.js")) || fs.existsSync(path.join(profileDir, "compatibility.ini"))) {
+    return "camoufox";
+  }
+  return undefined;
+}
+
+function assertAndMarkProfileEngine(profileDir: string, engine: BrowserEngine, label: string): void {
+  const existing = inferExistingProfileEngine(profileDir);
+  if (existing !== undefined && existing !== engine) {
+    throw new Error(
+      `Browser profile "${label}" belongs to engine "${existing}"; refusing to open it with "${engine}"`,
+    );
+  }
+  fs.writeFileSync(path.join(profileDir, PROFILE_ENGINE_MARKER), `${engine}\n`, { mode: 0o600 });
+}
+
+async function waitForCamoufoxWindow(
+  browserIdentity: ProcessIdentity,
+  display: string,
+  logPath: string,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const deadline = Date.now() + DEFAULT_CAMOUFOX_READY_TIMEOUT_MS;
+  for (;;) {
+    assertNotAborted(signal);
+    if (!processIdentityMatches(browserIdentity)) {
+      throw new Error(
+        `Camoufox process ${browserIdentity.pid} exited during startup; check the log at ${logPath}`,
+      );
+    }
+    if (!isDisplayAlive(display)) {
+      throw new Error(`Display ${display} died while starting Camoufox`);
+    }
+    const windows = await desktopWindows(display).catch(() => []);
+    if (windows.length > 0) return;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Camoufox did not map a window on ${display} within ${DEFAULT_CAMOUFOX_READY_TIMEOUT_MS}ms; check the log at ${logPath}`,
+      );
+    }
+    await sleep(100, signal);
+  }
+}
+
 function launchCamoufoxDaemon(
   ctx: BrowserCreationContext,
   xvfb: XvfbHandle,
@@ -517,7 +578,6 @@ function launchCamoufoxDaemon(
     dieWithParent: camoufox.network === "pasta",
     sourceEnv: childEnv,
     ...(resolvConf === undefined ? {} : { resolvConf }),
-    ...(ctx.opts.extraArgs === undefined ? {} : { extraArgs: ctx.opts.extraArgs }),
     ...(ctx.opts.startUrl === undefined ? {} : { startUrl: ctx.opts.startUrl }),
   });
   return startDaemon(cmd.command, cmd.args, {
@@ -675,13 +735,7 @@ async function finishBrowserStartup(
 
   let browserVersion: string | undefined;
   if (ctx.camoufox !== undefined) {
-    await sleep(350, ctx.opts.signal);
-    if (!processIdentityMatches(browserIdentity)) {
-      throw new Error(
-        `Camoufox process ${browserDaemon.pid} exited during startup; ` +
-          `check the log at ${browserDaemon.logPath}`,
-      );
-    }
+    await waitForCamoufoxWindow(browserIdentity, xvfb.display, browserDaemon.logPath, ctx.opts.signal);
   } else {
     const endpoint = await waitForReadyEndpoint(ctx, state);
     if (!processIdentityMatches(browserIdentity)) {
@@ -854,6 +908,9 @@ async function startBrowserSession(
     ctx.profileDir = await claimBrowserProfile(opts.profile, record.id, registryEnv);
   }
   await makeRuntimeDirs(layout);
+  if (opts.profile !== undefined) {
+    assertAndMarkProfileEngine(ctx.profileDir, ctx.engine, opts.profile);
+  }
 
   try {
     state.xvfb = await startXvfb({
@@ -1019,6 +1076,11 @@ async function prepareBrowserLaunch(
   camoufox?: BrowserCreationContext["camoufox"];
 }> {
   if (engine === "camoufox") {
+    if (opts.extraArgs !== undefined && opts.extraArgs.length > 0) {
+      throw new Error(
+        "Camoufox sessions do not accept --extra-args; configure viewport, locale, and timezone via identity",
+      );
+    }
     const network = opts.sandboxNetwork ?? "pasta";
     const binaries = requireSandboxBinaries(spawnEnv, network);
     const detected = requireCamoufoxBinary(spawnEnv);

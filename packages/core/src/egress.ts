@@ -48,7 +48,8 @@ export interface UserspaceTailscaledOptions {
 export interface TailscaleUpOptions {
   socketPath: string;
   exitNode: string;
-  authKey?: string;
+  /** Path to a 0600 auth key file passed via `--auth-key=file:<path>` (never raw secret on argv). */
+  authKeyFile?: string;
 }
 
 const EXIT_NODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -176,20 +177,36 @@ export function parseWireGuardConfigSummary(content: string): WireGuardConfigSum
   return state;
 }
 
-/** Validate a WireGuard config file on disk (regular file, private mode <= 0600, valid sections). */
+/**
+ * Validate a WireGuard config file on disk using one `O_NOFOLLOW` descriptor
+ * so the file cannot be swapped between permission check and read (no TOCTOU).
+ */
 export function readVerifiedWireGuardConfigSummary(configPath: string): WireGuardConfigSummary {
   assertCleanAbsPath(configPath, "WireGuard configPath");
-  const stat = fs.lstatSync(configPath);
-  if (!stat.isFile() || stat.isSymbolicLink()) {
-    throw new Error(`Refusing WireGuard config ${configPath}: must be a regular file`);
+  let fd: number;
+  try {
+    fd = fs.openSync(configPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") {
+      throw new Error(`Refusing WireGuard config ${configPath}: must be a regular file`);
+    }
+    throw error;
   }
-  const uid = process.getuid?.();
-  if ((uid !== undefined && stat.uid !== uid) || (stat.mode & 0o077) !== 0) {
-    throw new Error(
-      `Refusing unsafe WireGuard config ${configPath}: must be owned by current user with mode 0600 or 0400`,
-    );
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(`Refusing WireGuard config ${configPath}: must be a regular file`);
+    }
+    const uid = process.getuid?.();
+    if ((uid !== undefined && stat.uid !== uid) || (stat.mode & 0o077) !== 0) {
+      throw new Error(
+        `Refusing unsafe WireGuard config ${configPath}: must be owned by current user with mode 0600 or 0400`,
+      );
+    }
+    return parseWireGuardConfigSummary(fs.readFileSync(fd, "utf8"));
+  } finally {
+    fs.closeSync(fd);
   }
-  return parseWireGuardConfigSummary(fs.readFileSync(configPath, "utf8"));
 }
 
 /** Build argv for an isolated, per-session userspace `tailscaled` daemon. */
@@ -214,6 +231,10 @@ export function buildTailscaleUpArgs(opts: TailscaleUpOptions): string[] {
   if (!EXIT_NODE_PATTERN.test(opts.exitNode)) {
     throw new Error(`Invalid Tailscale exit node "${opts.exitNode}"`);
   }
+  const authArg =
+    opts.authKeyFile === undefined
+      ? []
+      : [`--auth-key=file:${assertCleanAbsPath(opts.authKeyFile, "tailscale authKeyFile")}`];
   return [
     `--socket=${socketPath}`,
     "up",
@@ -221,7 +242,7 @@ export function buildTailscaleUpArgs(opts: TailscaleUpOptions): string[] {
     "--exit-node-allow-lan-access=false",
     "--accept-dns=false",
     "--accept-routes=false",
-    ...(opts.authKey === undefined || opts.authKey === "" ? [] : [`--auth-key=${opts.authKey}`]),
+    ...authArg,
   ];
 }
 
@@ -234,33 +255,42 @@ interface RawTailscalePeer {
   TailscaleIPs?: unknown;
 }
 
+function peerToExitNode(peer: RawTailscalePeer): TailscaleExitNodeInfo | undefined {
+  if (peer.ExitNodeOption !== true) return undefined;
+  return {
+    id: typeof peer.ID === "string" ? peer.ID : "",
+    hostName: typeof peer.HostName === "string" ? peer.HostName : "",
+    dnsName: typeof peer.DNSName === "string" ? peer.DNSName.replace(/\.$/, "") : "",
+    online: peer.Online === true,
+    ips: Array.isArray(peer.TailscaleIPs)
+      ? peer.TailscaleIPs.filter((ip): ip is string => typeof ip === "string")
+      : [],
+  };
+}
+
 /** Read-only discovery of available exit nodes from the host's `tailscale status --json`. */
 export async function listTailscaleExitNodes(
   env: EnvLike = process.env,
 ): Promise<TailscaleExitNodeInfo[]> {
   const bin = findOnPath("tailscale", env);
-  if (bin === null) return [];
+  if (bin === null) {
+    throw new Error("Tailscale CLI (`tailscale`) was not found on PATH");
+  }
   const res = await runCommand(bin, ["status", "--json"], { env, timeoutMs: 5_000 });
-  if (!res.ok) return [];
+  if (!res.ok) {
+    const detail = res.stderr.trim() || `exit code ${res.code ?? "unknown"}`;
+    throw new Error(`Failed to query Tailscale exit nodes: ${detail}`);
+  }
   let parsed: { Peer?: Record<string, RawTailscalePeer> };
   try {
     parsed = JSON.parse(res.stdout) as { Peer?: Record<string, RawTailscalePeer> };
   } catch {
-    return [];
+    throw new Error("Failed to parse `tailscale status --json` output");
   }
-  const peers = Object.values(parsed.Peer ?? {});
   const nodes: TailscaleExitNodeInfo[] = [];
-  for (const peer of peers) {
-    if (peer.ExitNodeOption !== true) continue;
-    nodes.push({
-      id: typeof peer.ID === "string" ? peer.ID : "",
-      hostName: typeof peer.HostName === "string" ? peer.HostName : "",
-      dnsName: typeof peer.DNSName === "string" ? peer.DNSName.replace(/\.$/, "") : "",
-      online: peer.Online === true,
-      ips: Array.isArray(peer.TailscaleIPs)
-        ? peer.TailscaleIPs.filter((ip): ip is string => typeof ip === "string")
-        : [],
-    });
+  for (const peer of Object.values(parsed.Peer ?? {})) {
+    const node = peerToExitNode(peer);
+    if (node !== undefined) nodes.push(node);
   }
   return nodes.sort((a, b) => a.hostName.localeCompare(b.hostName));
 }

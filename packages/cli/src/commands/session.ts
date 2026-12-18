@@ -176,28 +176,37 @@ function describeCreated(summary: LocalSessionSummary): string {
   return `created android session ${summary.id} (serial ${summary.serial})`;
 }
 
-function assertBrowserCreateFlags(opts: SessionCreateOptions): void {
-  if (opts.type === "browser") {
-    if (opts.offline === true && opts.isolation !== "sandbox") {
-      throw new Error("--offline requires --isolation sandbox");
-    }
-    if (opts.offline === true && opts.egress !== undefined && opts.egress.trim() !== "offline") {
-      throw new Error("--offline cannot be combined with a non-offline --egress policy");
-    }
-    return;
-  }
-  const browserOnly = [
-    opts.profile !== undefined ? "--profile" : undefined,
-    opts.identity !== undefined ? "--identity" : undefined,
-    opts.engine !== undefined ? "--engine" : undefined,
-    opts.egress !== undefined ? "--egress" : undefined,
-    opts.isolation !== undefined ? "--isolation" : undefined,
-  ].find((flag) => flag !== undefined);
-  if (browserOnly !== undefined) {
-    throw new Error(`${browserOnly} requires --type browser`);
+const BROWSER_ONLY_KEYS: ReadonlyArray<[keyof SessionCreateOptions, string]> = [
+  ["profile", "--profile"],
+  ["identity", "--identity"],
+  ["engine", "--engine"],
+  ["egress", "--egress"],
+  ["isolation", "--isolation"],
+];
+
+function assertBrowserOnlyFlagsAbsent(opts: SessionCreateOptions): void {
+  for (const [key, flag] of BROWSER_ONLY_KEYS) {
+    if (opts[key] !== undefined) throw new Error(`${flag} requires --type browser`);
   }
   if (opts.offline === true) {
     throw new Error("--offline requires --isolation sandbox");
+  }
+}
+
+function assertBrowserCreateFlags(opts: SessionCreateOptions): void {
+  if (opts.type !== "browser") {
+    assertBrowserOnlyFlagsAbsent(opts);
+    return;
+  }
+  const egressTrimmed = opts.egress?.trim();
+  if (opts.offline === true && opts.isolation !== "sandbox") {
+    throw new Error("--offline requires --isolation sandbox");
+  }
+  if (egressTrimmed === "offline" && opts.isolation !== "sandbox") {
+    throw new Error("--egress offline requires --isolation sandbox");
+  }
+  if (opts.offline === true && egressTrimmed !== undefined && egressTrimmed !== "offline") {
+    throw new Error("--offline cannot be combined with a non-offline --egress policy");
   }
 }
 

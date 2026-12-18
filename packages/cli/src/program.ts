@@ -240,7 +240,7 @@ function registerIdentityCommands(program: Command): void {
       .description("Create a persistent browser identity (engine, profile, viewport, locale, egress)")
       .addOption(new Option("--engine <engine>", "browser engine").choices(["chromium", "camoufox"]))
       .option("--profile <name>", "persistent profile name (defaults to identity name)")
-      .addOption(new Option("--os <os>", "fingerprint OS").choices(["linux", "macos"]))
+      .addOption(new Option("--os <os>", "fingerprint OS").choices(["linux"]))
       .option("--width <pixels>", "viewport width")
       .option("--height <pixels>", "viewport height")
       .option("--locale <locale>", "BCP-47 locale, e.g. pt-BR or en-US")

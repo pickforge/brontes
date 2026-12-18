@@ -2,18 +2,14 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { WebSocketServer } from "ws";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   acquireHumanLease,
   createSession,
   detectSandboxBinaries,
-  prepareSandboxResolvConf,
   releaseHumanLease,
-  stopProcessGroupVerified,
 } from "@pickforge/lab-core";
-import { startXvfb } from "@pickforge/lab-desktop-linux";
 import {
   buildCamoufoxSandboxCommand,
   chunkCamoufoxConfigEnv,
@@ -21,6 +17,7 @@ import {
   detectCamoufoxBinary,
   requireCamoufoxBinary,
 } from "../src/engines.js";
+import { createBrowserSession, destroyBrowserSession, getBrowserSessionStatus } from "../src/session.js";
 import {
   createDevtoolsPermitGate,
   type TakeoverQuiescenceState,
@@ -79,6 +76,7 @@ describe("browser engines and takeover quiescence", () => {
       JSON.stringify({ active_version: "../../../etc" }),
     );
     expect(detectCamoufoxBinary({}, fakeHome)).toBeNull();
+    expect(detectCamoufoxBinary({ PICKFORGE_CAMOUFOX_BIN: bundle }, fakeHome)).toBeNull();
     expect(() => requireCamoufoxBinary({}, fakeHome)).toThrow("Camoufox is not installed yet");
   });
 
@@ -113,7 +111,7 @@ describe("browser engines and takeover quiescence", () => {
     expect(built.args).toContain(fc);
     expect(built.args).toContain("FONTCONFIG_FILE");
     expect(built.args).toContain("CAMOU_CONFIG_1");
-    expect(built.args).toContain("MOZ_DISABLE_CONTENT_SANDBOX");
+    expect(built.args).not.toContain("MOZ_DISABLE_CONTENT_SANDBOX");
     expect(built.args).toContain("--profile");
     expect(built.args).toContain("/home/lab-profile");
     expect(built.args.at(-1)).toBe("https://example.com");
@@ -128,6 +126,7 @@ describe("browser engines and takeover quiescence", () => {
       ws.on("message", (raw) => {
         const msg = JSON.parse(String(raw)) as { id: number; method: string; params?: Record<string, unknown> };
         if (msg.method === "Target.getTargets") {
+          ws.send("not-valid-json");
           ws.send(JSON.stringify({ id: msg.id, result: { targetInfos: [{ type: "page", targetId: "p1" }] } }));
         } else if (msg.method === "Target.attachToTarget") {
           ws.send(JSON.stringify({ id: msg.id, result: { sessionId: "s1" } }));
@@ -189,10 +188,14 @@ describe("browser engines and takeover quiescence", () => {
       expect((blocked as { error?: { code?: number } })?.error?.code).toBe(TAKEOVER_BUSY_ERROR_CODE);
       expect(gate.state).toBe("HUMAN");
 
-      // Release lease: next call transitions HUMAN -> RELEASING -> AGENT.
+      // Release lease: parallel calls both succeed (no false busy during RELEASING).
       await releaseHumanLease(record.id, lease.leaseId, env);
-      const resumed = await gate.intercept({ jsonrpc: "2.0", id: 3, method: "tools/call", params: {} });
-      expect(resumed).toBeUndefined();
+      const [resumedA, resumedB] = await Promise.all([
+        gate.intercept({ jsonrpc: "2.0", id: 3, method: "tools/call", params: {} }),
+        gate.intercept({ jsonrpc: "2.0", id: 4, method: "tools/call", params: {} }),
+      ]);
+      expect(resumedA).toBeUndefined();
+      expect(resumedB).toBeUndefined();
       expect(gate.state).toBe("AGENT");
       expect(transitions).toEqual([
         "AGENT->DRAINING",
@@ -201,6 +204,13 @@ describe("browser engines and takeover quiescence", () => {
         "RELEASING->AGENT",
       ]);
       await gate.release({ jsonrpc: "2.0", id: 3, result: {} });
+      await gate.release({ jsonrpc: "2.0", id: 4, result: {} });
+
+      // syncState reflects an idle human lease without waiting for a tool call.
+      const idleLease = await acquireHumanLease(record.id, env);
+      expect(await gate.syncState()).toBe("HUMAN");
+      await releaseHumanLease(record.id, idleLease.leaseId, env);
+      expect(await gate.syncState()).toBe("AGENT");
     } finally {
       await gate.close();
     }
@@ -210,35 +220,33 @@ describe("browser engines and takeover quiescence", () => {
   const liveSandbox = detectSandboxBinaries();
   const canRunLiveCamoufox = liveCamoufox !== null && liveSandbox.bwrap !== null && liveSandbox.pasta !== null;
 
-  it.skipIf(!canRunLiveCamoufox)("runs shared RO Camoufox headless inside bwrap+pasta with CAMOU_CONFIG_*", async () => {
-    const profileDir = path.join(tmp, "camou-profile");
-    const homeDir = path.join(tmp, "camou-home");
-    const resolvPath = prepareSandboxResolvConf(path.join(tmp, "resolv.conf"));
-    fs.mkdirSync(profileDir, { mode: 0o700 });
-    fs.mkdirSync(homeDir, { mode: 0o700 });
-    const xvfb = await startXvfb({ displayStart: 390, logDir: tmp });
+  it.skipIf(!canRunLiveCamoufox)("creates and destroys a live sandboxed Camoufox session and enforces profile engine affinity", async () => {
+    const pfHome = path.join(tmp, "pf-camou");
+    const env = { PICKFORGE_HOME: pfHome };
+    const handle = await createBrowserSession({
+      projectDir: tmp,
+      registryEnv: env,
+      profile: "camou-shared",
+      engine: "camoufox",
+      egress: { mode: "offline" },
+      isolation: "sandbox",
+    });
     try {
-      const cmd = buildCamoufoxSandboxCommand({
-        binaries: { bwrap: liveSandbox.bwrap!, pasta: liveSandbox.pasta! },
-        camoufox: liveCamoufox!,
-        sessionId: "camou-live-test",
-        display: xvfb.display,
-        homeDir,
-        profileDir,
-        camouConfig: { "screen.width": 1280, "screen.height": 800, timezone: "UTC" },
-        network: "none",
-        resolvConf: { hostPath: resolvPath },
-        extraArgs: ["--headless", "--screenshot", "/home/lab/shot.png"],
-        startUrl: "data:text/html,<title>BrontesCamou</title><h1>OK</h1>",
-      });
-
-      const result = spawnSync(cmd.command, cmd.args, { timeout: 25_000, encoding: "utf8" });
-      expect(result.status, result.stderr).toBe(0);
-      const shotPath = path.join(homeDir, "shot.png");
-      expect(fs.existsSync(shotPath)).toBe(true);
-      expect(fs.statSync(shotPath).size).toBeGreaterThan(500);
+      const status = await getBrowserSessionStatus(handle.id, env);
+      expect(status.alive).toBe(true);
+      expect(status.record.browser?.engine).toBe("camoufox");
+      expect(status.record.browser?.egressMode).toBe("offline");
     } finally {
-      await stopProcessGroupVerified({ pid: xvfb.pid, startTicks: xvfb.startTimeTicks });
+      await destroyBrowserSession(handle.id, env);
     }
+    // Opening the same profile with chromium must fail closed.
+    await expect(
+      createBrowserSession({
+        projectDir: tmp,
+        registryEnv: env,
+        profile: "camou-shared",
+        engine: "chromium",
+      }),
+    ).rejects.toThrow(/belongs to engine "camoufox"/);
   }, 30_000);
 });

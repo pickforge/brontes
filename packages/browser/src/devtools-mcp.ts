@@ -368,6 +368,12 @@ export async function resolveLiveBrowserSession(
   found.sort((a, b) => CANDIDATE_ORDER[a.kind] - CANDIDATE_ORDER[b.kind]);
   const [only] = found;
   if (only === undefined) {
+    const camoufox = projectBrowsers.find((record) => record.browser?.engine === "camoufox");
+    if (camoufox !== undefined) {
+      throw new Error(
+        `Browser session ${camoufox.id} uses engine camoufox, which does not expose Chrome DevTools CDP`,
+      );
+    }
     throw new Error(
       "No live browser session for this project; create one with: pickforge-lab session create --type browser",
     );

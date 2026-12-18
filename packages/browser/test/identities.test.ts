@@ -67,7 +67,7 @@ describe("browser identities", () => {
     await expect(getBrowserIdentity("link-one", env)).rejects.toThrow("not a regular file");
   });
 
-  it("validates names, viewports, locales, and timezones", async () => {
+  it("validates names, viewports, locales, timezones, OS, and stored JSON schema", async () => {
     expect(() => validateIdentityName("../bad")).toThrow("Invalid identity name");
     await expect(
       createBrowserIdentity({ name: "bad-vp", viewport: { width: 100, height: 100 } }, env),
@@ -78,14 +78,24 @@ describe("browser identities", () => {
     await expect(
       createBrowserIdentity({ name: "bad-tz", timezone: "Bad TZ!" }, env),
     ).rejects.toThrow("Invalid timezone");
+    await expect(
+      createBrowserIdentity({ name: "bad-os", os: "macos" as "linux" }, env),
+    ).rejects.toThrow("Unsupported identity OS");
+
+    await createBrowserIdentity({ name: "corrupt-eng" }, env);
+    const corruptPath = path.join(home, "identities", "corrupt-eng.json");
+    const stored = JSON.parse(fs.readFileSync(corruptPath, "utf8")) as Record<string, unknown>;
+    stored.engine = "webkit";
+    fs.writeFileSync(corruptPath, JSON.stringify(stored), { mode: 0o600 });
+    await expect(getBrowserIdentity("corrupt-eng", env)).rejects.toThrow("Invalid identity engine");
   });
 
-  it("derives coherent Camoufox config from an identity", async () => {
+  it("derives coherent Linux Camoufox config and seed-based hardware hints", async () => {
     const id = await createBrowserIdentity(
       {
         name: "camou-sp",
         engine: "camoufox",
-        os: "macos",
+        os: "linux",
         viewport: { width: 1366, height: 768 },
         locale: "pt-BR",
         timezone: "America/Sao_Paulo",
@@ -94,19 +104,22 @@ describe("browser identities", () => {
       env,
     );
     const cfg = buildCamoufoxConfigFromIdentity(id);
-    expect(cfg).toEqual({
+    expect(cfg).toMatchObject({
       "screen.width": 1366,
       "screen.height": 768,
       "screen.availWidth": 1366,
-      "screen.availHeight": 743,
+      "screen.availHeight": 736,
       "window.outerWidth": 1366,
-      "window.outerHeight": 743,
+      "window.outerHeight": 736,
       timezone: "America/Sao_Paulo",
       "locale:language": "pt",
       "locale:region": "BR",
-      "navigator.platform": "MacIntel",
+      "navigator.platform": "Linux x86_64",
       "geolocation:latitude": -23.55,
       "geolocation:longitude": -46.63,
     });
+    expect([4, 8, 12]).toContain(cfg["navigator.hardwareConcurrency"]);
+    expect([4, 8]).toContain(cfg["navigator.deviceMemory"]);
+    expect(buildCamoufoxConfigFromIdentity(id)).toEqual(cfg);
   });
 });

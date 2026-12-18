@@ -6,6 +6,7 @@ import {
   buildTailscaleUpArgs,
   buildUserspaceTailscaledArgs,
   egressSandboxNetwork,
+  listTailscaleExitNodes,
   parseEgressCliSpec,
   parseWireGuardConfigSummary,
   readVerifiedWireGuardConfigSummary,
@@ -48,10 +49,16 @@ describe("per-session fail-closed egress", () => {
     const upArgs = buildTailscaleUpArgs({
       socketPath: "/tmp/s/ts.sock",
       exitNode: "mullvad-us-1",
+      authKeyFile: "/tmp/s/ts-auth.key",
     });
     expect(upArgs).toContain("--socket=/tmp/s/ts.sock");
     expect(upArgs).toContain("--exit-node=mullvad-us-1");
     expect(upArgs).toContain("--exit-node-allow-lan-access=false");
+    expect(upArgs).toContain("--auth-key=file:/tmp/s/ts-auth.key");
+  });
+
+  it("reports missing tailscale binary explicitly instead of returning an empty list", async () => {
+    await expect(listTailscaleExitNodes({ PATH: "" })).rejects.toThrow(/not found on PATH/);
   });
 
   it("validates WireGuard configs with 0600 permissions and never exposes PrivateKey", () => {
@@ -81,5 +88,8 @@ describe("per-session fail-closed egress", () => {
     expect(() => readVerifiedWireGuardConfigSummary(conf)).toThrow(/unsafe WireGuard/);
     fs.chmodSync(conf, 0o600);
     expect(readVerifiedWireGuardConfigSummary(conf).endpoint).toBe("203.0.113.10:51820");
+    const link = path.join(dir, "wg-link.conf");
+    fs.symlinkSync(conf, link);
+    expect(() => readVerifiedWireGuardConfigSummary(link)).toThrow(/regular file/);
   });
 });

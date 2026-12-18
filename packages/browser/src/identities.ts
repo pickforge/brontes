@@ -19,7 +19,8 @@ import { validateBrowserProfileName } from "./profiles.js";
  */
 
 export type IdentityEngine = "chromium" | "camoufox";
-export type IdentityOs = "linux" | "macos";
+/** Only Linux is supported until full cross-OS UA/font coherence is implemented. */
+export type IdentityOs = "linux";
 
 export interface IdentityViewport {
   width: number;
@@ -127,18 +128,56 @@ async function openIdentitiesRoot(env: EnvLike, create: boolean): Promise<DirHan
   }
 }
 
+function assertIdentityEngine(engine: unknown): IdentityEngine {
+  if (engine !== "chromium" && engine !== "camoufox") {
+    throw new Error(`Invalid identity engine "${String(engine)}": expected "chromium" or "camoufox"`);
+  }
+  return engine;
+}
+
+function assertIdentityOs(osName: unknown): IdentityOs {
+  if (osName !== "linux") {
+    throw new Error(
+      `Unsupported identity OS "${String(osName)}": only "linux" is supported until cross-OS UA/font spoofing is coherent`,
+    );
+  }
+  return osName;
+}
+
+function assertLocaleAndTimezone(locale: unknown, timezone: unknown): void {
+  if (typeof locale !== "string" || !LOCALE_PATTERN.test(locale)) {
+    throw new Error(`Invalid locale "${String(locale)}"`);
+  }
+  if (typeof timezone !== "string" || !TIMEZONE_PATTERN.test(timezone)) {
+    throw new Error(`Invalid timezone "${String(timezone)}"`);
+  }
+}
+
 function parseStoredIdentity(raw: string, expectedName: string): BrowserIdentity {
-  const value = JSON.parse(raw) as BrowserIdentity;
-  if (value.name !== expectedName) {
+  const value = JSON.parse(raw) as Partial<BrowserIdentity>;
+  if (value === null || typeof value !== "object" || value.name !== expectedName) {
     throw new Error(`Identity file mismatch: expected "${expectedName}"`);
   }
-  if (!SEED_PATTERN.test(value.fingerprintSeed)) {
+  if (typeof value.fingerprintSeed !== "string" || !SEED_PATTERN.test(value.fingerprintSeed)) {
     throw new Error(`Invalid fingerprintSeed in identity "${expectedName}"`);
   }
+  assertIdentityEngine(value.engine);
+  assertIdentityOs(value.os);
+  if (typeof value.profile !== "string") {
+    throw new Error(`Missing profile in identity "${expectedName}"`);
+  }
   validateBrowserProfileName(value.profile);
+  if (value.viewport === undefined || typeof value.viewport !== "object" || value.viewport === null) {
+    throw new Error(`Missing viewport in identity "${expectedName}"`);
+  }
   validateViewport(value.viewport);
+  assertLocaleAndTimezone(value.locale, value.timezone);
+  validateGeolocation(value.geolocation);
+  if (value.egress === undefined || typeof value.egress !== "object" || value.egress === null) {
+    throw new Error(`Missing egress in identity "${expectedName}"`);
+  }
   validateEgressConfig(value.egress);
-  return value;
+  return value as BrowserIdentity;
 }
 
 async function readIdentityFile(root: DirHandle, name: string): Promise<BrowserIdentity | undefined> {
@@ -166,15 +205,14 @@ export async function createBrowserIdentity(
   env: EnvLike = process.env,
 ): Promise<BrowserIdentity> {
   validateIdentityName(input.name);
-  const engine: IdentityEngine = input.engine ?? "chromium";
+  const engine = assertIdentityEngine(input.engine ?? "chromium");
   const profile = input.profile ?? input.name;
   validateBrowserProfileName(profile);
-  const osName: IdentityOs = input.os ?? "linux";
+  const osName = assertIdentityOs(input.os ?? "linux");
   const viewport = validateViewport(input.viewport ?? DEFAULT_VIEWPORT);
   const locale = input.locale ?? "en-US";
-  if (!LOCALE_PATTERN.test(locale)) throw new Error(`Invalid locale "${locale}"`);
   const timezone = input.timezone ?? "UTC";
-  if (!TIMEZONE_PATTERN.test(timezone)) throw new Error(`Invalid timezone "${timezone}"`);
+  assertLocaleAndTimezone(locale, timezone);
   const geolocation = validateGeolocation(input.geolocation);
   const egress: EgressConfig = input.egress ?? { mode: "direct" };
   validateEgressConfig(egress);
@@ -265,17 +303,24 @@ export async function deleteBrowserIdentity(
   }
 }
 
+const SEED_CORES = [4, 8, 12] as const;
+const SEED_MEMORY_GB = [4, 8] as const;
+
 /**
  * Derive a coherent Camoufox `CAMOU_CONFIG_*` JSON object from a persistent
- * identity: keeps screen dimensions aligned with Xvfb, reserves realistic
- * taskbar/chrome delta for `availHeight`, sets locale/timezone/platform, and
- * optionally injects geolocation.
+ * identity: keeps screen dimensions aligned with Xvfb, sets Linux platform,
+ * locale, timezone, optional geolocation, and derives stable
+ * `navigator.hardwareConcurrency` and `navigator.deviceMemory` from
+ * `fingerprintSeed`.
  */
 export function buildCamoufoxConfigFromIdentity(
   identity: BrowserIdentity,
 ): Record<string, string | number | boolean> {
   const [language, region] = identity.locale.split("-");
-  const taskbarDelta = identity.os === "macos" ? 25 : 32;
+  const taskbarDelta = 32;
+  const seedWord = Number.parseInt(identity.fingerprintSeed.slice(0, 8), 16) >>> 0;
+  const cores = SEED_CORES[seedWord % SEED_CORES.length]!;
+  const memoryGb = SEED_MEMORY_GB[(seedWord >>> 4) % SEED_MEMORY_GB.length]!;
   const config: Record<string, string | number | boolean> = {
     "screen.width": identity.viewport.width,
     "screen.height": identity.viewport.height,
@@ -285,7 +330,9 @@ export function buildCamoufoxConfigFromIdentity(
     "window.outerHeight": Math.max(200, identity.viewport.height - taskbarDelta),
     timezone: identity.timezone,
     "locale:language": language ?? "en",
-    "navigator.platform": identity.os === "macos" ? "MacIntel" : "Linux x86_64",
+    "navigator.platform": "Linux x86_64",
+    "navigator.hardwareConcurrency": cores,
+    "navigator.deviceMemory": memoryGb,
   };
   if (region !== undefined && region !== "") {
     config["locale:region"] = region.toUpperCase();
