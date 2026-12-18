@@ -303,6 +303,20 @@ fn select_xi2_motion(
 impl Capture {
     /// Connects and subscribes to damage and cursor changes.
     pub fn connect(display: u32) -> Result<Self, CaptureError> {
+        Self::connect_with_damage_level(display, damage::ReportLevel::BOUNDING_BOX, true)
+    }
+
+    /// Connects for the resident session daemon: `RAW_RECTANGLES` damage so
+    /// dirty tile tracking stays tight, without cursor/pointer subscriptions.
+    pub fn connect_daemon(display: u32) -> Result<Self, CaptureError> {
+        Self::connect_with_damage_level(display, damage::ReportLevel::RAW_RECTANGLES, false)
+    }
+
+    fn connect_with_damage_level(
+        display: u32,
+        report_level: damage::ReportLevel,
+        track_cursor: bool,
+    ) -> Result<Self, CaptureError> {
         let conn = connect_display(display)?;
         let setup = conn.setup();
         let screen = setup
@@ -333,21 +347,22 @@ impl Capture {
         let damage = conn
             .generate_id()
             .map_err(|e| CaptureError::Closed(e.to_string()))?;
-        conn.damage_create(damage, root, damage::ReportLevel::BOUNDING_BOX)?
-            .check()?;
+        conn.damage_create(damage, root, report_level)?.check()?;
 
-        let xfixes = has_extension(&conn, xfixes::X11_EXTENSION_NAME)?
+        let xfixes = track_cursor
+            && has_extension(&conn, xfixes::X11_EXTENSION_NAME)?
             && conn.xfixes_query_version(4, 0)?.reply()?.major_version >= 2;
         if xfixes {
             conn.xfixes_select_cursor_input(root, xfixes::CursorNotifyMask::DISPLAY_CURSOR)?
                 .check()?;
-        } else {
+        } else if track_cursor {
             log("no XFIXES 2; the cursor is not shown");
         }
 
-        let xi2 = has_extension(&conn, xinput::X11_EXTENSION_NAME)?
+        let xi2 = track_cursor
+            && has_extension(&conn, xinput::X11_EXTENSION_NAME)?
             && select_xi2_motion(&conn, root, conn.xinput_xi_query_version(2, 2)?.reply())?;
-        if !xi2 {
+        if track_cursor && !xi2 {
             log("no XInput 2; polling the pointer position");
         }
 
@@ -380,6 +395,90 @@ impl Capture {
 
     pub fn uses_shm(&self) -> bool {
         self.shm.is_some()
+    }
+
+    pub fn x11_fd(&self) -> std::os::fd::RawFd {
+        self.conn.stream().as_raw_fd()
+    }
+
+    pub fn connection(&self) -> &RustConnection {
+        &self.conn
+    }
+
+    pub fn root(&self) -> xproto::Window {
+        self.root
+    }
+
+    pub fn clear_damage(&self) -> Result<(), CaptureError> {
+        self.conn.damage_subtract(self.damage, NONE, NONE)?;
+        self.conn.flush()?;
+        Ok(())
+    }
+
+    /// Drains pending `DamageNotify` events and returns each damaged rectangle.
+    pub fn drain_damage_rects(&self) -> Result<Vec<Rect>, CaptureError> {
+        let mut rects = Vec::new();
+        loop {
+            match self.conn.poll_for_event()? {
+                Some(Event::DamageNotify(e)) => {
+                    rects.push(Rect::new(
+                        e.area.x as i32,
+                        e.area.y as i32,
+                        e.area.width as u32,
+                        e.area.height as u32,
+                    ));
+                }
+                Some(_) => {}
+                None => return Ok(rects),
+            }
+        }
+    }
+
+    /// Clears pending damage and fetches `rect` into `frame` via MIT-SHM (or
+    /// GetImage fallback) without locking a viewer `Shared` state.
+    pub fn fetch_area(&mut self, rect: Rect, frame: &mut Frame) -> Result<(), CaptureError> {
+        let rect = rect.intersect(&Rect::new(0, 0, self.width, self.height));
+        if rect.is_empty() {
+            return Ok(());
+        }
+        self.conn.damage_subtract(self.damage, NONE, NONE)?;
+        let (x, y, w, h) = (rect.x as i16, rect.y as i16, rect.w as u16, rect.h as u16);
+        let len = (rect.w * rect.h * 4) as usize;
+        if let Some(segment) = &self.shm {
+            let reply = self
+                .conn
+                .shm_get_image(
+                    self.root,
+                    x,
+                    y,
+                    w,
+                    h,
+                    !0,
+                    ImageFormat::Z_PIXMAP.into(),
+                    segment.seg,
+                    0,
+                )?
+                .reply();
+            match reply {
+                Ok(_) => {
+                    copy_rect_into_frame(frame, rect, segment.bytes(len), self.msb_first);
+                    return Ok(());
+                }
+                Err(ReplyError::X11Error(_)) => {
+                    self.detach_shm();
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let reply = self
+            .conn
+            .get_image(ImageFormat::Z_PIXMAP, self.root, x, y, w, h, !0)?
+            .reply()?;
+        if reply.data.len() < len {
+            return Err(CaptureError::Request("short GetImage reply".into()));
+        }
+        copy_rect_into_frame(frame, rect, &reply.data, self.msb_first);
+        Ok(())
     }
 
     /// Forces the GetImage path. Tests use it to cover the fallback.
@@ -700,7 +799,10 @@ impl CaptureSchedule {
 
 /// Copies a tightly packed 32-bit ZPixmap of `rect` into the frame.
 fn copy_rect(shared: &mut Shared, rect: Rect, bytes: &[u8], msb_first: bool) {
-    let frame = &mut shared.frame;
+    copy_rect_into_frame(&mut shared.frame, rect, bytes, msb_first);
+}
+
+fn copy_rect_into_frame(frame: &mut Frame, rect: Rect, bytes: &[u8], msb_first: bool) {
     let w = rect.w as usize;
     for row in 0..rect.h as usize {
         let src = &bytes[row * w * 4..][..w * 4];

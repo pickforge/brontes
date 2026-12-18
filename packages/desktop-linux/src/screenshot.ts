@@ -6,12 +6,13 @@ import { listWindows, type CommandStop } from "./apps.js";
 import { parseDisplayNumber } from "./display.js";
 import { readPngImageSize, type PngImageSize } from "./png.js";
 import { findOnPath } from "./util.js";
+import { requestSessionX11Daemon } from "./x11-daemon.js";
 
 const SCREENSHOT_TIMEOUT_MS = 20_000;
 export const SCREENSHOT_SCALE = 1;
 export const IMAGE_PIXEL_COORDINATES = "image-pixels" as const;
 
-export type ScreenshotTool = "maim" | "import" | "xwd" | "scrot";
+export type ScreenshotTool = "x11-daemon" | "maim" | "import" | "xwd" | "scrot";
 
 export interface ScreenshotStep {
   cmd: string;
@@ -22,6 +23,8 @@ export interface ScreenshotStep {
 export interface ScreenshotOptions extends CommandStop {
   display: string;
   outPath: string;
+  /** When set, prefers the session's resident Rust X11 daemon over external tools. */
+  sessionId?: string;
   tool?: ScreenshotTool;
   env?: EnvLike;
   /** Overall capture bound. When omitted, each tool step uses 20s. */
@@ -158,6 +161,8 @@ export function buildScreenshotCommand(
           requiresDisplayEnv: true,
         },
       ];
+    case "x11-daemon":
+      throw new Error("x11-daemon captures over Unix RPC rather than a subprocess command");
   }
 }
 
@@ -256,6 +261,56 @@ async function captureWithOwnedDump(
   } finally { await parent.close(); }
 }
 
+async function tryDaemonScreenshot(
+  opts: ScreenshotOptions,
+  env: EnvLike,
+  overallDeadline: number | undefined,
+): Promise<ScreenshotResult | undefined> {
+  if (opts.sessionId === undefined || (opts.tool !== undefined && opts.tool !== "x11-daemon")) {
+    return undefined;
+  }
+  const timeoutMs =
+    overallDeadline === undefined ? SCREENSHOT_TIMEOUT_MS : overallDeadline - Date.now();
+  if (timeoutMs <= 0) {
+    throw new ObservationTimeoutError(`Screenshot command timed out on ${opts.display}`);
+  }
+  const reply = await requestSessionX11Daemon(
+    opts.sessionId,
+    env,
+    { op: "screenshot" },
+    { timeoutMs, signal: opts.signal },
+  );
+  if (reply?.ok !== true || typeof reply.pngBase64 !== "string") return undefined;
+  await fs.promises.mkdir(path.dirname(opts.outPath), { recursive: true });
+  await fs.promises.writeFile(opts.outPath, Buffer.from(reply.pngBase64, "base64"));
+  const imageSize = await assertPngFile(opts.outPath, "x11-daemon");
+  let windowCount: number | undefined;
+  let warnings: string[] = [];
+  if (opts.countWindows !== false) {
+    const winReply = await requestSessionX11Daemon(
+      opts.sessionId,
+      env,
+      { op: "windows" },
+      { timeoutMs: 2_000, signal: opts.signal },
+    );
+    if (winReply?.ok === true && Array.isArray(winReply.windows)) {
+      windowCount = winReply.windows.length;
+    } else {
+      const counted = await screenshotWindowCount(opts.display, env);
+      windowCount = counted.windowCount;
+      warnings = counted.warnings;
+    }
+  }
+  return {
+    path: opts.outPath,
+    tool: "x11-daemon",
+    windowCount,
+    warnings,
+    imageSize,
+    displaySize: imageSize,
+  };
+}
+
 export async function screenshot(
   opts: ScreenshotOptions,
 ): Promise<ScreenshotResult> {
@@ -263,6 +318,11 @@ export async function screenshot(
     opts.timeoutMs === undefined ? undefined : Date.now() + opts.timeoutMs;
   parseDisplayNumber(opts.display);
   const env = opts.env ?? process.env;
+  const fromDaemon = await tryDaemonScreenshot(opts, env, overallDeadline);
+  if (fromDaemon !== undefined) return fromDaemon;
+  if (opts.tool === "x11-daemon") {
+    throw new Error(`Persistent X11 daemon is unavailable for ${opts.display}`);
+  }
   const tool = opts.tool ?? detectScreenshotTool(env);
   if (tool === null) {
     throw new Error(

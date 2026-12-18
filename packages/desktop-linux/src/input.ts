@@ -10,6 +10,7 @@ import {
 import { captureX11RgbDigest, type CaptureRegion } from "./x11-capture.js";
 import { stopOnTakeover } from "./stop-on-takeover.js";
 import { pulseNativeViewer } from "./viewer-host.js";
+import { requestSessionX11Daemon, type X11DaemonRequest } from "./x11-daemon.js";
 
 const TYPE_DELAY_MS = 50;
 const SCROLL_STEP_DELAY_MS = 25;
@@ -345,6 +346,21 @@ interface PointerDispatch {
   signal?: AbortSignal;
   drag?: DragArgsOptions;
   expected?: ExpectedRegion;
+  daemonRequest?: X11DaemonRequest;
+}
+
+async function tryDaemonPointerAction(
+  sessionId: string,
+  env: EnvLike,
+  timeoutMs: number,
+  pointer: PointerDispatch,
+): Promise<boolean> {
+  if (pointer.daemonRequest === undefined) return false;
+  const reply = await requestSessionX11Daemon(sessionId, env, pointer.daemonRequest, {
+    timeoutMs,
+    signal: pointer.signal,
+  });
+  return reply?.ok === true;
 }
 
 // Keep the permit during cleanup. Avoid dropping onto an intermediate target
@@ -365,6 +381,28 @@ async function releaseDrag(sessionId: string, original: OwnedDisplayIdentity, en
     await runCommand("xdotool", args, { env: { DISPLAY: display }, check: true, timeoutMs: 1_000, killGraceMs: 100 });
   } catch {
     throw new Error("Desktop drag interrupted. Button release could not be confirmed");
+  }
+}
+
+async function dispatchDragCommand(
+  sessionId: string,
+  display: string,
+  env: EnvLike,
+  args: string[],
+  timeoutMs: number,
+  target: OwnedDisplayIdentity,
+  pointer: PointerDispatch,
+): Promise<void> {
+  const { signal, drag } = pointer;
+  const command = { env: { DISPLAY: display }, timeoutMs, check: true };
+  try {
+    if (await tryDaemonPointerAction(sessionId, env, timeoutMs, pointer)) return;
+    if (signal?.aborted) throw new Error("cancelled");
+    await runCommand("xdotool", args, { ...command, signal, killGraceMs: 250 });
+  } catch (error) {
+    await releaseDrag(sessionId, target, env, drag!);
+    const reason = error instanceof CommandError ? commandFailure(error) : "cancelled or failed";
+    throw new Error(`Desktop drag ${reason}. Check the result before retrying`);
   }
 }
 
@@ -393,18 +431,14 @@ async function runXdotool(
   assertOnScreen(points, target.screen);
   if (expected) await verifyRegion(target.identity, expected, signal);
   if (signal?.aborted) throw new DesktopInputTargetError("Desktop input cancelled before dispatch");
-  const command = { env: { DISPLAY: display }, timeoutMs, check: true };
-  if (!drag) {
-    await runCommand("xdotool", args, command);
-  } else {
-    try {
-      await runCommand("xdotool", args, { ...command, signal, killGraceMs: 250 });
-    } catch (error) {
-      await releaseDrag(sessionId, target.identity, env, drag);
-      const reason = error instanceof CommandError ? commandFailure(error) : "cancelled or failed";
-      throw new Error(`Desktop drag ${reason}. Check the result before retrying`);
-    }
+  if (drag) {
+    await dispatchDragCommand(sessionId, display, env, args, timeoutMs, target.identity, pointer);
+    return target.identity;
   }
+  if (await tryDaemonPointerAction(sessionId, env, timeoutMs, pointer)) {
+    return target.identity;
+  }
+  await runCommand("xdotool", args, { env: { DISPLAY: display }, timeoutMs, check: true });
   return target.identity;
 }
 
@@ -442,7 +476,17 @@ async function dispatchClick(opts: ClickOptions, expected?: ExpectedRegion): Pro
       env,
       buildClickArgs({ x: opts.x, y: opts.y, button: opts.button }),
       INPUT_TIMEOUT_MS,
-      { points: [point(opts.x, opts.y)], signal: opts.signal, expected },
+      {
+        points: [point(opts.x, opts.y)],
+        signal: opts.signal,
+        expected,
+        daemonRequest: {
+          op: "click",
+          x: opts.x,
+          y: opts.y,
+          ...(opts.button === undefined ? {} : { button: opts.button }),
+        },
+      },
     ),
   );
   await pulseNativeViewer(opts.sessionId, target, opts, env);
@@ -456,7 +500,11 @@ export async function move(opts: MoveOptions): Promise<void> {
       opts.env ?? process.env,
       buildMoveArgs({ x: opts.x, y: opts.y }),
       INPUT_TIMEOUT_MS,
-      { points: [point(opts.x, opts.y)], signal: opts.signal },
+      {
+        points: [point(opts.x, opts.y)],
+        signal: opts.signal,
+        daemonRequest: { op: "move", x: opts.x, y: opts.y },
+      },
     ),
   );
 }
@@ -474,7 +522,16 @@ export async function scroll(opts: ScrollOptions): Promise<void> {
         y: opts.y,
       }),
       INPUT_TIMEOUT_MS,
-      { points: opts.x === undefined || opts.y === undefined ? [] : [point(opts.x, opts.y)] },
+      {
+        points: opts.x === undefined || opts.y === undefined ? [] : [point(opts.x, opts.y)],
+        daemonRequest: {
+          op: "scroll",
+          deltaX: opts.deltaX,
+          deltaY: opts.deltaY,
+          ...(opts.x === undefined ? {} : { x: opts.x }),
+          ...(opts.y === undefined ? {} : { y: opts.y }),
+        },
+      },
     ),
   );
 }
@@ -494,6 +551,15 @@ async function dispatchDrag(opts: DragOptions, expected?: ExpectedRegion): Promi
         signal: signal === undefined ? takeover : AbortSignal.any([signal, takeover]),
         drag: opts,
         expected,
+        daemonRequest: {
+          op: "drag",
+          fromX: opts.fromX,
+          fromY: opts.fromY,
+          toX: opts.toX,
+          toY: opts.toY,
+          ...(opts.button === undefined ? {} : { button: opts.button }),
+          ...(opts.durationMs === undefined ? {} : { durationMs: opts.durationMs }),
+        },
       },
     ), "drag"),
   );
@@ -513,7 +579,16 @@ export async function doubleClick(opts: DoubleClickOptions): Promise<void> {
         intervalMs: opts.intervalMs,
       }),
       INPUT_TIMEOUT_MS + MAX_DOUBLE_CLICK_INTERVAL_MS,
-      { points: [point(opts.x, opts.y)] },
+      {
+        points: [point(opts.x, opts.y)],
+        daemonRequest: {
+          op: "doubleClick",
+          x: opts.x,
+          y: opts.y,
+          ...(opts.button === undefined ? {} : { button: opts.button }),
+          ...(opts.intervalMs === undefined ? {} : { intervalMs: opts.intervalMs }),
+        },
+      },
     ),
   );
   await pulseNativeViewer(opts.sessionId, target, opts, env);
@@ -529,13 +604,37 @@ async function beforeDispatch<T>(step: () => Promise<T>): Promise<T> {
   }
 }
 
+async function tryDaemonTypeText(
+  opts: TypeTextOptions,
+  env: EnvLike,
+  deadline: number,
+): Promise<boolean> {
+  if (opts.text === "") return false;
+  const target = await verifyOwnedPointerTarget(opts.sessionId, opts.display, env, false);
+  if (target === undefined) return false;
+  const reply = await requestSessionX11Daemon(
+    opts.sessionId,
+    env,
+    { op: "typeText", text: opts.text },
+    { timeoutMs: Math.max(1, remaining(deadline)) },
+  );
+  if (reply?.ok === true) return true;
+  if (reply?.code === "DISPATCH_FAILED") {
+    // Never replay text once dispatch started.
+    throw new Error("Desktop text dispatch failed; text may have been partially sent");
+  }
+  return false;
+}
+
 export async function typeText(opts: TypeTextOptions): Promise<void> {
+  const env = opts.env ?? process.env;
   const deadline = performance.now() + TYPE_TIMEOUT_MS;
-  await withAgentPermit(opts.sessionId, opts.env ?? process.env, async () => {
-    const anchor = await beforeDispatch(() => prepareText(opts.sessionId, opts.display, opts.text, opts.env ?? process.env, deadline));
+  await withAgentPermit(opts.sessionId, env, async () => {
+    if (await tryDaemonTypeText(opts, env, deadline)) return;
+    const anchor = await beforeDispatch(() => prepareText(opts.sessionId, opts.display, opts.text, env, deadline));
     try {
       const { args, commandOptions } = await beforeDispatch(async () => {
-        await validateTypingTarget(opts.sessionId, opts.display, opts.env ?? process.env, anchor.preparationDeadline);
+        await validateTypingTarget(opts.sessionId, opts.display, env, anchor.preparationDeadline);
         const args = buildTypeArgs(opts.text);
         const commandOptions = {
           cleanEnv: true, env: typingEnvironment(opts.display), signal: anchor.signal,
@@ -564,7 +663,10 @@ export async function pressKey(opts: PressKeyOptions): Promise<void> {
   const args = buildKeyArgs(opts.key);
   await withAgentPermit(opts.sessionId, opts.env ?? process.env, async () => {
     try {
-      await runXdotool(opts.sessionId, opts.display, opts.env ?? process.env, args, INPUT_TIMEOUT_MS);
+      await runXdotool(opts.sessionId, opts.display, opts.env ?? process.env, args, INPUT_TIMEOUT_MS, {
+        points: [],
+        daemonRequest: { op: "pressKey", key: opts.key },
+      });
     } catch (error) {
       if (error instanceof DesktopInputTargetError) throw error;
       // Evidence keeps a key only as its length, so the error never echoes the argv.

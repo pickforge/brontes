@@ -246,6 +246,22 @@ export { releaseStuckInput } from "./stuck-input.js";
 export { captureX11RgbDigest, type CaptureRegion } from "./x11-capture.js";
 
 export {
+  X11_DAEMON_SOCKET_NAME,
+  detectX11DaemonBinary,
+  isX11DaemonDisabled,
+  requestSessionX11Daemon,
+  requestX11DaemonSocket,
+  startSessionX11Daemon,
+  stopSessionX11Daemon,
+  type StartX11DaemonOptions,
+  type X11DaemonHandle,
+  type X11DaemonRequest,
+  type X11DaemonRequestOptions,
+  type X11DaemonResponse,
+  type X11DaemonWindow,
+} from "./x11-daemon.js";
+
+export {
   captureDesktopLearnMoment,
   listLearnDesktopWindows,
   type CaptureDesktopLearnMomentOptions,

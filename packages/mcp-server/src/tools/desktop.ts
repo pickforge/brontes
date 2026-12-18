@@ -312,6 +312,7 @@ export async function captureDesktopScreenshot(opts: {
     const result = await withAgentPermit(opts.id, opts.ctx.env, () => screenshot({
       display: opts.display,
       outPath,
+      sessionId: opts.id,
       env: opts.ctx.env,
       countWindows: opts.countWindows,
     }));

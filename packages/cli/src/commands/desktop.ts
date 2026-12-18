@@ -428,7 +428,9 @@ export async function runDesktopScreenshot(
     let imageSize: ScreenshotMetadata["imageSize"] | undefined;
     let liveDisplay: ScreenshotMetadata["displaySize"] | undefined;
     const data = await captureToTarget(target, async (outPath) => {
-      const result = await withAgentPermit(id, process.env, () => screenshot({ display, outPath }));
+      const result = await withAgentPermit(id, process.env, () =>
+        screenshot({ display, outPath, sessionId: id }),
+      );
       tool = result.tool;
       windowCount = result.windowCount;
       warnings = result.warnings;

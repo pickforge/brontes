@@ -65,6 +65,11 @@ import {
   type VncPartialStart,
 } from "./vnc.js";
 import { readViewerHostFileIfPresent, stopSessionViewer } from "./viewer-state.js";
+import {
+  startSessionX11Daemon,
+  stopSessionX11Daemon,
+  type X11DaemonHandle,
+} from "./x11-daemon.js";
 
 export {
   SESSION_VNC_LOCK_TIMEOUT_MS,
@@ -133,6 +138,7 @@ interface DesktopStartupState {
   containment: ContainmentScope;
   xvfb?: XvfbHandle;
   xvfbPartial?: XvfbPartialStart;
+  daemon?: X11DaemonHandle;
   vnc?: VncHandle;
   vncPartial?: VncPartialStart;
 }
@@ -233,6 +239,12 @@ function runningDesktopInfo(
     display: xvfb.display,
     xvfbPid: xvfb.pid,
     xvfbStartTimeTicks: xvfb.startTimeTicks,
+    ...(state.daemon === undefined
+      ? {}
+      : {
+          daemonPid: state.daemon.pid,
+          daemonStartTimeTicks: state.daemon.startTimeTicks,
+        }),
     homePolicy: state.homePolicy,
     runtimeDir: state.runtime.runtimeDir,
     containment: state.containment,
@@ -365,6 +377,12 @@ function pendingDesktopInfo(
     display: known.display,
     xvfbPid: known.pid,
     ...(startTicks === undefined ? {} : { xvfbStartTimeTicks: startTicks }),
+    ...(state.daemon === undefined
+      ? {}
+      : {
+          daemonPid: state.daemon.pid,
+          daemonStartTimeTicks: state.daemon.startTimeTicks,
+        }),
     ...pendingVncInfo(state),
     homePolicy: state.homePolicy,
     runtimeDir: state.runtime.runtimeDir,
@@ -396,11 +414,17 @@ async function rollbackFailedCreate(
     throw error;
   }
   const vncGone = await stopStartupVnc(record.id, state);
+  const daemonGone = await stopSessionX11Daemon(
+    state.daemon === undefined
+      ? undefined
+      : { daemonPid: state.daemon.pid, daemonStartTimeTicks: state.daemon.startTimeTicks },
+  );
   const xvfbGone = await stopStartupXvfb(state);
   const contained = await destroyContainmentScope(state.containment);
   const runtimeRemoved =
     contained.confirmed &&
     vncGone &&
+    daemonGone &&
     xvfbGone &&
     (
       await removeDesktopRuntimeDir(
@@ -448,6 +472,14 @@ async function startDesktopSession(
   await createDesktopRuntimeDir(state.runtime);
   const xvfb = await startSessionXvfb(record.id, opts, state, registryEnv);
   state.xvfb = xvfb;
+  state.daemon = await startSessionX11Daemon({
+    display: xvfb.display,
+    xvfbPid: xvfb.pid,
+    xvfbStartTimeTicks: xvfb.startTimeTicks,
+    runtimeDir: state.runtime.runtimeDir,
+    logDir: desktopSessionLogDir(record.id, registryEnv),
+    env: { ...process.env, ...opts.env },
+  }).catch(() => undefined);
   const viewOnly = opts.vncControl !== true;
   if (opts.vnc === true || opts.vncControl === true) {
     await checkInput();
@@ -1197,12 +1229,13 @@ export async function teardownDesktopSession(
       const containedGone = await stopSessionContainment(desktop, failures);
       failures.push(...await stopSessionViewer(id, desktop, registryEnv));
       const vncGone = await stopSessionVnc(id, desktop, registryEnv, failures);
+      const daemonGone = await stopSessionX11Daemon(desktop);
       const xvfbGone = await stopSessionXvfb(desktop, failures);
       await removeSessionRuntime(
         id,
         registryEnv,
         desktop,
-        containedGone && vncGone && xvfbGone,
+        containedGone && vncGone && daemonGone && xvfbGone,
         failures,
       );
 

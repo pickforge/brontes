@@ -428,8 +428,12 @@ impl<C: Clock> Injector<C> {
     }
 
     pub fn button(&mut self, button: Button, pressed: bool) -> Result<(), InjectError> {
+        self.button_number(button.number(), pressed)
+    }
+
+    pub fn button_number(&mut self, button: u8, pressed: bool) -> Result<(), InjectError> {
         self.check()?;
-        self.send_button(button.number(), pressed)?;
+        self.send_button(button, pressed)?;
         self.conn.flush()?;
         Ok(())
     }

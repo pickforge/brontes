@@ -19,6 +19,8 @@ pub mod capture;
 #[cfg(target_os = "linux")]
 pub mod clipboard;
 #[cfg(target_os = "linux")]
+pub mod daemon;
+#[cfg(target_os = "linux")]
 pub mod data_device;
 #[cfg(target_os = "linux")]
 pub mod fallback;
@@ -64,6 +66,7 @@ pub fn main_entry<I: IntoIterator<Item = OsString>>(args: I) -> i32 {
             }
         },
         Ok(Invocation::Run(config)) => run(config),
+        Ok(Invocation::Daemon(config)) => run_daemon(config),
         Err(error) => {
             eprintln!("pickforge-viewer: {error}\n{}", args::USAGE);
             EXIT_USAGE
@@ -76,8 +79,19 @@ fn run(config: args::Config) -> i32 {
     app::run(config)
 }
 
+#[cfg(target_os = "linux")]
+fn run_daemon(config: args::DaemonConfig) -> i32 {
+    daemon::run(config)
+}
+
 #[cfg(not(target_os = "linux"))]
 fn run(_config: args::Config) -> i32 {
+    eprintln!("pickforge-viewer: only Linux is supported");
+    EXIT_NO_WINDOW_SYSTEM
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_daemon(_config: args::DaemonConfig) -> i32 {
     eprintln!("pickforge-viewer: only Linux is supported");
     EXIT_NO_WINDOW_SYSTEM
 }
