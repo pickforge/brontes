@@ -126,6 +126,12 @@ describe("imageContent inline options", () => {
     expect(fs.readFileSync(shotPath)).toEqual(valid4k);
     // Without an explicit bound, a frame above the cap still inlines at full size.
     expect((await imageContent(shotPath)).content).toHaveLength(1);
+    // A full-size fallback ends the repeat run, so the frame before it is sent again.
+    const small = path.join(dir, "small.png");
+    fs.writeFileSync(small, makePatternPng(64, 64));
+    await imageContent(small, { repeatKey: "desktop:cap" });
+    await imageContent(shotPath, { repeatKey: "desktop:cap" });
+    expect((await imageContent(small, { repeatKey: "desktop:cap" })).content).toHaveLength(1);
   });
 
   it("fits the default token budget and leaves out repeated pixels", async () => {

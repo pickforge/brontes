@@ -290,6 +290,7 @@ export async function imageContent(
   } catch (error) {
     // Frames above the raster cap keep the old full-size inline path.
     if (opts.maxInlineDimension === undefined && raw.length <= MAX_INLINE_IMAGE_BYTES) {
+      if (opts.repeatKey !== undefined) lastInlineImages.delete(opts.repeatKey);
       return {
         content: [{ type: "image", data: raw.toString("base64"), mimeType: "image/png" }],
         meta: { inlineImage: true },
