@@ -147,6 +147,19 @@ describe("browser engines and takeover quiescence", () => {
     expect(fs.existsSync(userJs)).toBe(false);
     expect(fs.readFileSync(path.join(profileDir, "prefs.js"), "utf8")).toBe('user_pref("browser.startup.page", 3);\n');
 
+    // The sandbox can write the profile; planted symlinks are never followed.
+    const hostFile = path.join(tmp, "authorized_keys");
+    fs.writeFileSync(hostFile, "ssh-ed25519 KEEP\n");
+    writeCamoufoxEgressPrefs(profileDir, 1080);
+    fs.rmSync(path.join(profileDir, "prefs.js"));
+    fs.symlinkSync(hostFile, path.join(profileDir, "prefs.js"));
+    expect(() => writeCamoufoxEgressPrefs(profileDir, undefined)).toThrow(/symlinked profile file/);
+    fs.rmSync(userJs);
+    fs.symlinkSync(hostFile, userJs);
+    expect(() => writeCamoufoxEgressPrefs(profileDir, 1080)).toThrow(/symlinked profile file/);
+    expect(fs.readFileSync(hostFile, "utf8")).toBe("ssh-ed25519 KEEP\n");
+    fs.rmSync(userJs);
+
     fs.writeFileSync(userJs, 'user_pref("custom", true);\n');
     expect(() => writeCamoufoxEgressPrefs(profileDir, 1080)).toThrow(/has its own user.js/);
     writeCamoufoxEgressPrefs(profileDir, undefined);

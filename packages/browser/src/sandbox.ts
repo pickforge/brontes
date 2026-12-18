@@ -39,6 +39,8 @@ export interface BrowserSandboxSpecOptions {
   resolvConf?: SandboxResolvConf;
   /** Host port behind sandbox port 1080 when `network` is `"forward"`. */
   forwardPort?: number;
+  /** Host files hidden from the sandbox (see `BuildSandboxCommandOptions.maskFiles`). */
+  maskFiles?: readonly string[];
   sourceEnv?: EnvLike;
   uid?: number;
   gid?: number;
@@ -71,6 +73,7 @@ export function buildBrowserSandboxSpec(opts: BrowserSandboxSpecOptions): {
     ...(opts.network === undefined ? {} : { network: opts.network }),
     ...(opts.resolvConf === undefined ? {} : { resolvConf: opts.resolvConf }),
     ...(opts.forwardPort === undefined ? {} : { forwardPort: opts.forwardPort }),
+    ...(opts.maskFiles === undefined ? {} : { maskFiles: opts.maskFiles }),
     ...(opts.sourceEnv === undefined ? {} : { sourceEnv: opts.sourceEnv }),
     ...(opts.uid === undefined ? {} : { uid: opts.uid }),
     ...(opts.gid === undefined ? {} : { gid: opts.gid }),

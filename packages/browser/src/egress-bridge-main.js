@@ -426,10 +426,33 @@ export async function dialUpstream(upstream, target, timeoutMs = HANDSHAKE_TIMEO
 }
 
 /**
+ * HTTP statuses a working proxy gives for CONNECT to the unresolvable
+ * preflight name after it accepted the credentials: success, or a gateway
+ * error because the name does not resolve. Any other status (400, 404, 405,
+ * 501, ...) means the endpoint is not a working HTTP proxy. 407 is a
+ * credential failure.
+ */
+const PREFLIGHT_REACHABLE_STATUSES = new Set([502, 503, 504]);
+
+/**
+ * @param {unknown} error
+ * @returns {unknown} The error to throw, or undefined when the proxy works.
+ */
+function httpPreflightFailure(error) {
+  if (!(error instanceof BridgeError) || error.status === undefined || error.status === 407) return error;
+  if (PREFLIGHT_REACHABLE_STATUSES.has(error.status)) return undefined;
+  return new BridgeError(
+    `upstream did not answer CONNECT like an HTTP proxy (HTTP ${error.status})`,
+    REPLY.general,
+    error.status,
+  );
+}
+
+/**
  * Prove the upstream proxy is reachable and accepts the credentials. SOCKS5
  * completes the greeting and authentication. HTTP(S) sends CONNECT to a
- * reserved `.invalid` name: any answer but 407 proves the proxy is up and did
- * not reject the credentials, and no third party is contacted.
+ * reserved `.invalid` name, so no third party is contacted; see
+ * `PREFLIGHT_REACHABLE_STATUSES` for the statuses that pass.
  *
  * @param {Upstream} upstream
  * @param {number} [timeoutMs]
@@ -448,7 +471,8 @@ export async function preflightUpstream(upstream, timeoutMs = HANDSHAKE_TIMEOUT_
       try {
         await httpUpstreamConnect(socket, reader, upstream.credentials, domainTarget(PREFLIGHT_DOMAIN, 443));
       } catch (error) {
-        if (!(error instanceof BridgeError) || error.status === undefined || error.status === 407) throw error;
+        const failure = httpPreflightFailure(error);
+        if (failure !== undefined) throw failure;
       }
     });
   } catch (error) {

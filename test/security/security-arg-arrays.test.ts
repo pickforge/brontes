@@ -21,7 +21,11 @@ import {
   typeText,
 } from "../../packages/android/src/index.js";
 import { processIdentityMatches, runCommand, type ProxyEgressConfig } from "../../packages/core/src/index.js";
-import { createBrowserIdentity } from "../../packages/browser/src/index.js";
+import {
+  buildBrowserSandboxSpec,
+  buildCamoufoxSandboxCommand,
+  createBrowserIdentity,
+} from "../../packages/browser/src/index.js";
 import {
   egressBridgePaths,
   startEgressBridge,
@@ -534,6 +538,32 @@ describe("behavioral: proxy egress credentials stay out of argv, state, and logs
       await upstream.close();
     }
     assertNoPassword();
+    // The credentials file is masked in every sandbox argv the browser launches with.
+    const authFile = path.join(dir, "auth-good");
+    const shared = {
+      binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
+      sessionId: "brow-mask2",
+      display: ":208",
+      homeDir: path.join(dir, "home"),
+      profileDir: path.join(dir, "profile"),
+      network: "forward" as const,
+      forwardPort: 40000,
+      maskFiles: [authFile],
+    };
+    const chromium = buildBrowserSandboxSpec({
+      ...shared,
+      chromeBinary: "/usr/bin/chromium",
+      pipeShimPath: path.join(dir, "shim"),
+    }).spec;
+    const camoufox = buildCamoufoxSandboxCommand({
+      ...shared,
+      camoufox: { binaryPath: "/opt/camoufox/camoufox-bin", bundleDir: "/opt/camoufox" },
+      camouConfig: {},
+    }).args;
+    for (const args of [chromium.cdpArgs, chromium.plainArgs, camoufox]) {
+      expect(args.join(" ")).toContain(`--ro-bind /dev/null ${authFile}`);
+      expect(args.join(" ")).not.toContain(PASSWORD);
+    }
     const identityFile = path.join(dir, "identities", "proxy-id.json");
     expect(fs.readFileSync(identityFile, "utf8")).not.toContain(PASSWORD);
   });

@@ -116,7 +116,7 @@ import {
   releaseBrowserProfile,
   validateBrowserProfileName,
 } from "./profiles.js";
-import { asError, sleep } from "./util.js";
+import { asError, readProfileFile, sleep, writeProfileFile } from "./util.js";
 
 // A cold Chrome can need more than 20 seconds under shared CI load. Keep the
 // budget bounded; failures print the redacted log tail and readiness state.
@@ -524,13 +524,18 @@ function sandboxResolvConf(
   };
 }
 
-function forwardPortOption(ctx: BrowserCreationContext): { forwardPort?: number } {
-  return ctx.forwardPort === undefined ? {} : { forwardPort: ctx.forwardPort };
+/** The bridge port, and the proxy credentials file that the browser must never read. */
+function forwardPortOption(ctx: BrowserCreationContext): { forwardPort?: number; maskFiles?: string[] } {
+  const authFile = ctx.egress?.mode === "proxy" ? ctx.egress.authFile : undefined;
+  return {
+    ...(ctx.forwardPort === undefined ? {} : { forwardPort: ctx.forwardPort }),
+    ...(authFile === undefined ? {} : { maskFiles: [authFile] }),
+  };
 }
 
 function inferExistingProfileEngine(profileDir: string): BrowserEngine | undefined {
   try {
-    const raw = fs.readFileSync(path.join(profileDir, PROFILE_ENGINE_MARKER), "utf8").trim();
+    const raw = (readProfileFile(profileDir, PROFILE_ENGINE_MARKER) ?? "").trim();
     if (raw === "chromium" || raw === "camoufox") return raw;
   } catch {
     // Fall back to layout sniffing for profiles created before this marker existed.
@@ -551,7 +556,8 @@ function assertAndMarkProfileEngine(profileDir: string, engine: BrowserEngine, l
       `Browser profile "${label}" belongs to engine "${existing}"; refusing to open it with "${engine}"`,
     );
   }
-  fs.writeFileSync(path.join(profileDir, PROFILE_ENGINE_MARKER), `${engine}\n`, { mode: 0o600 });
+  // The sandbox can write the profile; never write through a planted symlink.
+  writeProfileFile(profileDir, PROFILE_ENGINE_MARKER, `${engine}\n`);
 }
 
 async function waitForCamoufoxWindow(

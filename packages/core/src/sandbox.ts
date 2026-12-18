@@ -66,6 +66,14 @@ export interface BuildSandboxCommandOptions {
   /** Required when `network` is `"forward"`: host loopback port behind sandbox port 1080. */
   forwardPort?: number;
   binds?: readonly SandboxBind[];
+  /**
+   * Host files the sandbox must never read, such as a proxy credentials file.
+   * Each is covered by `/dev/null` after all other binds, at its host path,
+   * its real path, and its path under any read-only bind. A file inside the
+   * session home or a writable bind is refused, because the sandbox could
+   * reach or replace it there.
+   */
+  maskFiles?: readonly string[];
   /** Host environment from which only allowlisted variables are copied. */
   sourceEnv?: EnvLike;
   /** Explicit extra variables set inside the sandbox after allowlisted ones. */
@@ -285,6 +293,50 @@ function buildBindArgs(binds: readonly SandboxBind[] | undefined): string[] {
   return args;
 }
 
+function realpathOrSelf(value: string): string {
+  try {
+    return fs.realpathSync(value);
+  } catch {
+    return value;
+  }
+}
+
+function relativeInside(child: string, parent: string): string | undefined {
+  if (child === parent) return "";
+  return child.startsWith(`${parent}/`) ? child.slice(parent.length + 1) : undefined;
+}
+
+/** Sandbox paths where `file` appears through `bind`, or a refusal for writable dirs. */
+function maskedBindTargets(file: string, bind: SandboxBind, label: string): string[] {
+  const targets: string[] = [];
+  for (const source of new Set([bind.source, realpathOrSelf(bind.source)])) {
+    const rest = relativeInside(file, source);
+    if (rest === undefined) continue;
+    if (bind.mode === "rw") {
+      throw new Error(`Refusing ${label} ${file}: it is inside a directory the sandbox can write`);
+    }
+    targets.push(rest === "" ? bind.target : path.posix.join(bind.target, rest));
+  }
+  return targets;
+}
+
+function buildMaskArgs(
+  maskFiles: readonly string[] | undefined,
+  binds: readonly SandboxBind[],
+): string[] {
+  const targets = new Set<string>();
+  for (const raw of maskFiles ?? []) {
+    const original = assertCleanPath(raw, "mask file");
+    for (const file of new Set([original, realpathOrSelf(original)])) {
+      targets.add(file);
+      for (const bind of binds) {
+        for (const target of maskedBindTargets(file, bind, "sandbox mask file")) targets.add(target);
+      }
+    }
+  }
+  return [...targets].flatMap((target) => ["--ro-bind", "/dev/null", target]);
+}
+
 function isAllowedSandboxEnvKey(key: string): boolean {
   return SANDBOX_ENV_ALLOWLIST.has(key) || key.startsWith("LC_");
 }
@@ -392,6 +444,11 @@ export function buildSandboxCommand(opts: BuildSandboxCommandOptions): SandboxCo
     "--perms", "0700", "--dir", SANDBOX_RUNTIME_DIR,
     "--bind", homeDir, SANDBOX_HOME_DIR,
     ...buildBindArgs(opts.binds),
+    // Last, so no earlier bind can expose a masked file again.
+    ...buildMaskArgs(opts.maskFiles, [
+      { source: homeDir, target: SANDBOX_HOME_DIR, mode: "rw" },
+      ...(opts.binds ?? []),
+    ]),
     "--clearenv",
     ...buildAllowlistedEnvArgs(opts.sourceEnv),
     ...buildExtraEnvArgs(opts.env),

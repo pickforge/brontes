@@ -14,6 +14,7 @@ import {
   type SandboxResolvConf,
 } from "@pickforge/lab-core";
 import { SANDBOX_PROFILE_DIR } from "./sandbox.js";
+import { readProfileFile, writeProfileFile } from "./util.js";
 
 /**
  * Protocol-neutral browser engine contract and lazy shared read-only Camoufox
@@ -165,34 +166,19 @@ function camoufoxProxyPrefs(socksPort: number): Array<[string, FirefoxPrefValue]
   ];
 }
 
-function readUserJs(file: string): string | undefined {
-  try {
-    return fs.readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-}
-
 /**
  * Drop the proxy prefs Firefox copied from `user.js` into `prefs.js`, so the
  * profile's next direct launch uses Camoufox defaults again.
  */
 function clearSavedProxyPrefs(profileDir: string): void {
-  const file = path.join(profileDir, "prefs.js");
-  let content: string;
-  try {
-    content = fs.readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
-  }
+  const content = readProfileFile(profileDir, "prefs.js");
+  if (content === undefined) return;
   const keys = new Set(camoufoxProxyPrefs(0).map(([key]) => key));
   const kept = content.split("\n").filter((line) => {
     const match = /^user_pref\("([^"]+)"/.exec(line);
     return match === null || !keys.has(match[1]!);
   });
-  fs.writeFileSync(file, kept.join("\n"), { mode: 0o600 });
+  writeProfileFile(profileDir, "prefs.js", kept.join("\n"));
 }
 
 /**
@@ -200,15 +186,15 @@ function clearSavedProxyPrefs(profileDir: string): void {
  * used proxy egress launches direct, the managed `user.js` and the proxy prefs
  * Firefox saved into `prefs.js` are removed. A `user.js` that Brontes did not
  * write is never changed. The profile is claimed and its browser is stopped.
+ * The sandbox can write the profile, so no entry here is ever followed as a symlink.
  */
 export function writeCamoufoxEgressPrefs(profileDir: string, socksPort: number | undefined): void {
-  const file = path.join(profileDir, CAMOUFOX_USER_JS);
-  const existing = readUserJs(file);
+  const existing = readProfileFile(profileDir, CAMOUFOX_USER_JS);
   const managed = existing?.startsWith(CAMOUFOX_USER_JS_MARKER) === true;
   if (socksPort === undefined) {
     if (!managed) return;
     clearSavedProxyPrefs(profileDir);
-    fs.rmSync(file, { force: true });
+    fs.rmSync(path.join(profileDir, CAMOUFOX_USER_JS), { force: true });
     return;
   }
   if (existing !== undefined && !managed) {
@@ -217,9 +203,7 @@ export function writeCamoufoxEgressPrefs(profileDir: string, socksPort: number |
   const lines = camoufoxProxyPrefs(socksPort).map(
     ([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`,
   );
-  const temp = `${file}.tmp`;
-  fs.writeFileSync(temp, `${CAMOUFOX_USER_JS_MARKER}\n${lines.join("\n")}\n`, { mode: 0o600 });
-  fs.renameSync(temp, file);
+  writeProfileFile(profileDir, CAMOUFOX_USER_JS, `${CAMOUFOX_USER_JS_MARKER}\n${lines.join("\n")}\n`);
 }
 
 export interface CamoufoxSandboxCommandOptions {
@@ -234,6 +218,8 @@ export interface CamoufoxSandboxCommandOptions {
   resolvConf?: SandboxResolvConf;
   /** Host port behind sandbox port 1080 when `network` is `"forward"`. */
   forwardPort?: number;
+  /** Host files hidden from the sandbox (see `BuildSandboxCommandOptions.maskFiles`). */
+  maskFiles?: readonly string[];
   sourceEnv?: EnvLike;
   extraArgs?: readonly string[];
   startUrl?: string;
@@ -279,6 +265,7 @@ export function buildCamoufoxSandboxCommand(opts: CamoufoxSandboxCommandOptions)
     ...(opts.network === undefined ? {} : { network: opts.network }),
     ...(opts.resolvConf === undefined ? {} : { resolvConf: opts.resolvConf }),
     ...(opts.forwardPort === undefined ? {} : { forwardPort: opts.forwardPort }),
+    ...(opts.maskFiles === undefined ? {} : { maskFiles: opts.maskFiles }),
     ...(opts.sourceEnv === undefined ? {} : { sourceEnv: opts.sourceEnv }),
     ...(opts.uid === undefined ? {} : { uid: opts.uid }),
     ...(opts.gid === undefined ? {} : { gid: opts.gid }),

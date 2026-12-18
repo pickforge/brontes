@@ -62,12 +62,16 @@ describe("browser sandbox spec", () => {
       pipeShimPath: resolveBrowserPipeShim(),
       network: "forward",
       forwardPort: 40123,
+      maskFiles: ["/opt/secrets/proxy.auth"],
     });
     expect(binaryPath).toBe("/usr/bin/pasta");
     for (const args of [spec.cdpArgs, spec.plainArgs]) {
       expect(args.slice(0, 1)).toEqual(["--splice-only"]);
       expect(args.join(" ")).toContain("-T 1080:40123");
       expect(args).not.toContain("--dns-forward");
+      // The credentials file is covered after the profile bind, so it stays hidden.
+      expect(args.join(" ")).toContain("--ro-bind /dev/null /opt/secrets/proxy.auth");
+      expect(args.indexOf("/dev/null")).toBeGreaterThan(args.indexOf("/tmp/s-profile"));
     }
   });
 

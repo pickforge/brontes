@@ -119,6 +119,23 @@ describe("proxy egress bridge", () => {
     expect(upstream.auth).toEqual([`alice:${PASSWORD}`]);
   });
 
+  it.each([
+    [400, /did not answer CONNECT like an HTTP proxy \(HTTP 400\)/],
+    [405, /did not answer CONNECT like an HTTP proxy \(HTTP 405\)/],
+    [503, undefined],
+    [504, undefined],
+  ] as const)("treats HTTP %i from the preflight CONNECT as %s", async (status, failure) => {
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => socket.end(`HTTP/1.1 ${status} Status\r\nContent-Length: 0\r\n\r\n`));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const preflight = preflightUpstream({ scheme: "http", host: "127.0.0.1", port: (server.address() as net.AddressInfo).port });
+    if (failure === undefined) await expect(preflight).resolves.toBeUndefined();
+    else await expect(preflight).rejects.toThrow(failure);
+  });
+
   it("parses one user:password line and keeps colons in the password", () => {
     expect(parseCredentials(`alice:${PASSWORD}:x\n`)).toEqual({ username: "alice", password: `${PASSWORD}:x` });
     for (const bad of ["alice", ":pw", "alice:", "a:b\nc:d"]) {

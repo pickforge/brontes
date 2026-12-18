@@ -156,6 +156,47 @@ describe("buildSandboxCommand", () => {
     }
   });
 
+  it("masks secret files with /dev/null after every bind and refuses writable locations", () => {
+    const root = makeTempDir("pickforge-sandbox-mask-");
+    const realDir = path.join(root, "real");
+    fs.mkdirSync(realDir);
+    fs.writeFileSync(path.join(realDir, "proxy.auth"), "u:p\n");
+    fs.symlinkSync(realDir, path.join(root, "link"));
+    const base = {
+      binaries: { bwrap: "/usr/bin/bwrap" },
+      sessionId: "brow-mask1",
+      display: ":207",
+      homeDir: path.join(root, "home"),
+      network: "none" as const,
+      command: "/usr/bin/true",
+    };
+    const built = buildSandboxCommand({
+      ...base,
+      binds: [{ source: realDir, target: "/opt/bundle", mode: "ro" }],
+      maskFiles: [path.join(root, "link", "proxy.auth")],
+    });
+    const masks = built.args.flatMap((arg, i) =>
+      arg === "--ro-bind" && built.args[i + 1] === "/dev/null" ? [built.args[i + 2]] : [],
+    );
+    expect(masks).toEqual([
+      path.join(root, "link", "proxy.auth"),
+      path.join(fs.realpathSync(realDir), "proxy.auth"),
+      "/opt/bundle/proxy.auth",
+    ]);
+    expect(built.args.lastIndexOf("/opt/bundle")).toBeLessThan(built.args.indexOf("/dev/null"));
+    expect(built.args.indexOf("/dev/null")).toBeLessThan(built.args.indexOf("--clearenv"));
+    expect(() =>
+      buildSandboxCommand({ ...base, maskFiles: [path.join(root, "home", "proxy.auth")] }),
+    ).toThrow(/inside a directory the sandbox can write/);
+    expect(() =>
+      buildSandboxCommand({
+        ...base,
+        binds: [{ source: realDir, target: "/home/lab-profile", mode: "rw" }],
+        maskFiles: [path.join(realDir, "proxy.auth")],
+      }),
+    ).toThrow(/inside a directory the sandbox can write/);
+  });
+
   it("rejects unsafe displays, session ids, missing resolvConf, reserved binds, and NUL bytes", () => {
     const base = {
       binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
