@@ -75,7 +75,7 @@ const BUNDLE_COMMANDS = [
   "pickforge-mcp",
 ];
 
-function readBundleMarker(bundleRoot: string): BundleMarker | undefined {
+export function readBundleMarker(bundleRoot: string): BundleMarker | undefined {
   try {
     const marker = path.join(bundleRoot, BUNDLE_MARKER);
     if (!fs.lstatSync(bundleRoot).isDirectory() || !fs.lstatSync(marker).isFile()) return undefined;

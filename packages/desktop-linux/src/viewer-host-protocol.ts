@@ -55,6 +55,8 @@ export type ViewerHostRequest = {
   [K in keyof ViewerHostOperations]: { op: K } & ViewerHostOperations[K]
 }[keyof ViewerHostOperations];
 export interface NativeViewerHostIdentity {
+  /** Original launch in this chain of automatic nightly switches. */
+  resumeWatch?: string;
   version: string;
   sessionId: string;
   launchId: string;
