@@ -247,6 +247,8 @@ export { captureX11RgbDigest, type CaptureRegion } from "./x11-capture.js";
 
 export {
   X11_DAEMON_SOCKET_NAME,
+  callSessionX11Daemon,
+  callX11DaemonSocket,
   detectX11DaemonBinary,
   isX11DaemonDisabled,
   requestSessionX11Daemon,
@@ -254,6 +256,7 @@ export {
   startSessionX11Daemon,
   stopSessionX11Daemon,
   type StartX11DaemonOptions,
+  type X11DaemonCallResult,
   type X11DaemonHandle,
   type X11DaemonRequest,
   type X11DaemonRequestOptions,

@@ -15,7 +15,6 @@ use crate::procstat;
 use crate::{EXIT_DISPLAY, EXIT_USAGE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -24,7 +23,6 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::{Duration, Instant};
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, MapState};
 
@@ -98,26 +96,31 @@ impl TileGrid {
         }
     }
 
-    pub fn take_dirty_bounds(&mut self) -> (Option<Rect>, usize) {
+    pub fn take_dirty_runs(&mut self) -> (Vec<Rect>, usize) {
         let mut count = 0usize;
-        let mut bounds: Option<Rect> = None;
+        let mut runs = Vec::new();
         for row in 0..self.rows {
-            for col in 0..self.cols {
+            let mut col = 0;
+            while col < self.cols {
                 let idx = row * self.cols + col;
                 if !self.dirty[idx] {
+                    col += 1;
                     continue;
                 }
-                self.dirty[idx] = false;
-                count += 1;
-                let rx = (col as u32) * TILE_SIZE;
+                let start_col = col;
+                while col < self.cols && self.dirty[row * self.cols + col] {
+                    self.dirty[row * self.cols + col] = false;
+                    count += 1;
+                    col += 1;
+                }
+                let rx = (start_col as u32) * TILE_SIZE;
                 let ry = (row as u32) * TILE_SIZE;
-                let rw = TILE_SIZE.min(self.width.saturating_sub(rx));
+                let end_x = ((col as u32) * TILE_SIZE).min(self.width);
                 let rh = TILE_SIZE.min(self.height.saturating_sub(ry));
-                let tile = Rect::new(rx as i32, ry as i32, rw, rh);
-                bounds = Some(bounds.map_or(tile, |acc| acc.union(&tile)));
+                runs.push(Rect::new(rx as i32, ry as i32, end_x.saturating_sub(rx), rh));
             }
         }
-        (bounds, count)
+        (runs, count)
     }
 
     pub fn dirty_count(&self) -> usize {
@@ -138,6 +141,10 @@ enum Request {
         stable_ms: u64,
         #[serde(rename = "timeoutMs")]
         timeout_ms: u64,
+        #[serde(default, rename = "priorQuietMs")]
+        prior_quiet_ms: u64,
+        #[serde(default, rename = "priorDamageSeq")]
+        prior_damage_seq: Option<u64>,
     },
     WaitChanged {
         #[serde(rename = "baselineDigest")]
@@ -226,6 +233,8 @@ struct OkResponse {
     samples: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none", rename = "damageEvents")]
     damage_events: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "quietMs")]
+    quiet_ms: Option<u64>,
 }
 
 impl OkResponse {
@@ -245,6 +254,7 @@ impl OkResponse {
             elapsed_ms: None,
             samples: None,
             damage_events: None,
+            quiet_ms: None,
         }
     }
 }
@@ -278,7 +288,6 @@ struct DaemonState {
     cached_digest: Option<(u64, String)>,
     cached_png_b64: Option<(u64, String)>,
     net_wm_name_atom: u32,
-    utf8_string_atom: u32,
     should_exit: bool,
 }
 
@@ -288,7 +297,6 @@ impl DaemonState {
         let injector = Injector::connect(config.display).map_err(|e| e.to_string())?;
         let (width, height) = capture.size();
         let net_wm_name_atom = intern_atom(capture.connection(), b"_NET_WM_NAME")?;
-        let utf8_string_atom = intern_atom(capture.connection(), b"UTF8_STRING")?;
         Ok(Self {
             config,
             capture,
@@ -300,7 +308,6 @@ impl DaemonState {
             cached_digest: None,
             cached_png_b64: None,
             net_wm_name_atom,
-            utf8_string_atom,
             should_exit: false,
         })
     }
@@ -326,11 +333,16 @@ impl DaemonState {
         if self.fetched_seq == self.damage_seq && self.tiles.dirty_count() == 0 {
             return Ok(0);
         }
-        let (bounds, dirty_tiles) = self.tiles.take_dirty_bounds();
-        if let Some(area) = bounds {
-            self.capture
-                .fetch_area(area, &mut self.frame)
-                .map_err(|e| e.to_string())?;
+        let (runs, dirty_tiles) = self.tiles.take_dirty_runs();
+        if !runs.is_empty() {
+            // Clear damage once before fetching all dirty tile runs so any draw
+            // occurring during a fetch still raises a fresh DamageNotify.
+            self.capture.clear_damage().map_err(|e| e.to_string())?;
+            for run in runs {
+                self.capture
+                    .fetch_area_raw(run, &mut self.frame)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         self.fetched_seq = self.damage_seq;
         Ok(dirty_tiles)
@@ -413,7 +425,6 @@ impl DaemonState {
                     self.capture.connection(),
                     self.capture.root(),
                     self.net_wm_name_atom,
-                    self.utf8_string_atom,
                 )
                 .map_err(|e| (None, e))?;
                 let mut res = OkResponse::empty();
@@ -449,8 +460,16 @@ impl DaemonState {
             Request::WaitStable {
                 stable_ms,
                 timeout_ms,
+                prior_quiet_ms,
+                prior_damage_seq,
             } => self
-                .wait_stable(stable_ms, timeout_ms, client_fd)
+                .wait_stable(
+                    stable_ms,
+                    timeout_ms,
+                    prior_quiet_ms,
+                    prior_damage_seq,
+                    client_fd,
+                )
                 .map_err(|e| (None, e)),
             Request::WaitChanged {
                 baseline_digest,
@@ -460,6 +479,9 @@ impl DaemonState {
                 .map_err(|e| (None, e)),
             Request::Move { x, y } => {
                 self.check_point(x, y).map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
+                if client_disconnected(client_fd) {
+                    return Err((Some("CANCELLED"), "client disconnected".into()));
+                }
                 self.with_brief_grant(Duration::from_secs(1), |inj| inj.motion(x, y))
                     .map_err(|e| (None, e))?;
                 Ok(OkResponse::empty())
@@ -467,6 +489,9 @@ impl DaemonState {
             Request::Click { x, y, button } => {
                 let btn = validate_button(button.unwrap_or(1)).map_err(|e| (None, e))?;
                 self.check_point(x, y).map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
+                if client_disconnected(client_fd) {
+                    return Err((Some("CANCELLED"), "client disconnected".into()));
+                }
                 self.with_brief_grant(Duration::from_secs(1), |inj| {
                     inj.motion(x, y)?;
                     inj.button_number(btn, true)?;
@@ -487,12 +512,15 @@ impl DaemonState {
                     return Err((None, format!("intervalMs exceeds {MAX_DOUBLE_CLICK_INTERVAL_MS}")));
                 }
                 self.check_point(x, y).map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
+                if client_disconnected(client_fd) {
+                    return Err((Some("CANCELLED"), "client disconnected".into()));
+                }
                 self.with_brief_grant(Duration::from_millis(interval + 1000), |inj| {
                     inj.motion(x, y)?;
                     inj.button_number(btn, true)?;
                     inj.button_number(btn, false)?;
-                    if interval > 0 {
-                        thread::sleep(Duration::from_millis(interval));
+                    if interval > 0 && sleep_watching_client(client_fd, Duration::from_millis(interval)) {
+                        return Err(crate::input::InjectError::Request("cancelled".into()));
                     }
                     inj.button_number(btn, true)?;
                     inj.button_number(btn, false)
@@ -506,7 +534,7 @@ impl DaemonState {
                 x,
                 y,
             } => self
-                .handle_scroll(delta_x, delta_y, x, y)
+                .handle_scroll(delta_x, delta_y, x, y, client_fd)
                 .map_err(|e| (None, e)),
             Request::Drag {
                 from_x,
@@ -525,35 +553,48 @@ impl DaemonState {
                     .map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
                 self.check_point(to_x, to_y)
                     .map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
+                if client_disconnected(client_fd) {
+                    return Err((Some("CANCELLED"), "client disconnected".into()));
+                }
                 let half = Duration::from_millis(duration / 2);
                 self.with_brief_grant(Duration::from_millis(duration + 1000), |inj| {
                     inj.motion(from_x, from_y)?;
                     inj.button_number(btn, true)?;
-                    if !half.is_zero() {
-                        thread::sleep(half);
+                    if !half.is_zero() && sleep_watching_client(client_fd, half) {
+                        // Release at the origin before moving so a cancelled drag never drops on target.
+                        let _ = inj.motion(from_x, from_y);
+                        let _ = inj.release_all();
+                        return Err(crate::input::InjectError::Request("drag cancelled".into()));
                     }
                     inj.motion(to_x, to_y)?;
-                    if !half.is_zero() {
-                        thread::sleep(half);
+                    if !half.is_zero() && sleep_watching_client(client_fd, half) {
+                        let _ = inj.motion(from_x, from_y);
+                        let _ = inj.release_all();
+                        return Err(crate::input::InjectError::Request("drag cancelled".into()));
                     }
                     inj.button_number(btn, false)
                 })
-                .map_err(|e| (None, e))?;
+                .map_err(|e| (Some("CANCELLED"), e))?;
                 Ok(OkResponse::empty())
             }
             Request::TypeText { text } => {
                 if text.is_empty() {
                     return Err((Some("PREPARE_FAILED"), "text must not be empty".into()));
                 }
+                if client_disconnected(client_fd) {
+                    return Err((Some("CANCELLED"), "client disconnected".into()));
+                }
                 self.with_brief_grant(Duration::from_secs(60), |inj| {
                     inj.bind_text(&text)
                 })
                 .map_err(|e| (Some("PREPARE_FAILED"), e))?;
-                self.with_brief_grant(Duration::from_secs(60), |inj| inj.type_text(&text))
-                    .map_err(|e| (Some("DISPATCH_FAILED"), e))?;
+                self.with_brief_grant(Duration::from_secs(60), |inj| {
+                    inj.type_text_cancellable(&text, || client_disconnected(client_fd))
+                })
+                .map_err(|e| (Some("DISPATCH_FAILED"), e))?;
                 Ok(OkResponse::empty())
             }
-            Request::PressKey { key } => self.handle_press_key(&key),
+            Request::PressKey { key } => self.handle_press_key(&key, client_fd),
             Request::Shutdown => {
                 self.should_exit = true;
                 Ok(OkResponse::empty())
@@ -567,6 +608,7 @@ impl DaemonState {
         delta_y: i32,
         x: Option<i32>,
         y: Option<i32>,
+        client_fd: libc::c_int,
     ) -> Result<OkResponse, String> {
         if delta_x == 0 && delta_y == 0 {
             return Err("scroll requires non-zero deltaX or deltaY".into());
@@ -580,25 +622,35 @@ impl DaemonState {
         if let (Some(px), Some(py)) = (x, y) {
             self.check_point(px, py)?;
         }
+        if client_disconnected(client_fd) {
+            return Err("client disconnected".into());
+        }
         let steps_total = (delta_x.unsigned_abs() + delta_y.unsigned_abs()) as u64;
         let budget = Duration::from_millis(steps_total * 40 + 1000);
         self.with_brief_grant(budget, |inj| {
             if let (Some(px), Some(py)) = (x, y) {
                 inj.motion(px, py)?;
             }
-            send_wheel_axis(inj, delta_x, 7, 6)?;
-            send_wheel_axis(inj, delta_y, 5, 4)
+            send_wheel_axis(inj, delta_x, 7, 6, client_fd)?;
+            send_wheel_axis(inj, delta_y, 5, 4, client_fd)
         })?;
         Ok(OkResponse::empty())
     }
 
-    fn handle_press_key(&mut self, key: &str) -> Result<OkResponse, (Option<&'static str>, String)> {
+    fn handle_press_key(
+        &mut self,
+        key: &str,
+        client_fd: libc::c_int,
+    ) -> Result<OkResponse, (Option<&'static str>, String)> {
         if key.is_empty() || key.contains('\0') {
             return Err((None, "invalid key".into()));
         }
         let Some(chord) = parse_key_chord(key) else {
             return Err((Some("UNSUPPORTED_KEY"), format!("unsupported key: {key}")));
         };
+        if client_disconnected(client_fd) {
+            return Err((Some("CANCELLED"), "client disconnected".into()));
+        }
         self.with_brief_grant(Duration::from_secs(2), |inj| {
             for &modifier in &chord.modifiers {
                 inj.key(modifier, true)?;
@@ -626,6 +678,8 @@ impl DaemonState {
         &mut self,
         stable_ms: u64,
         timeout_ms: u64,
+        prior_quiet_ms: u64,
+        prior_damage_seq: Option<u64>,
         client_fd: libc::c_int,
     ) -> Result<OkResponse, String> {
         if stable_ms == 0 || stable_ms > MAX_STABLE_MS {
@@ -637,18 +691,25 @@ impl DaemonState {
         let started = Instant::now();
         let deadline = started + Duration::from_millis(timeout_ms);
         let stable_dur = Duration::from_millis(stable_ms);
-        // Drain any stale pre-existing damage and arm XDamage before waiting.
-        self.sync_frame()?;
+        self.drain_damage()?;
+        self.capture.clear_damage().map_err(|e| e.to_string())?;
+        // Carry over prior quiet time only if no damage arrived between chunks.
+        let mut carried_quiet = match prior_damage_seq {
+            Some(seq) if seq == self.damage_seq => Duration::from_millis(prior_quiet_ms),
+            _ => Duration::ZERO,
+        };
         let mut last_activity = Instant::now();
         let mut damage_events = 0u64;
         loop {
             let now = Instant::now();
-            if now.duration_since(last_activity) >= stable_dur {
+            let quiet = carried_quiet + now.duration_since(last_activity);
+            if quiet >= stable_dur {
                 let mut res = OkResponse::empty();
                 res.reason = Some("stable");
                 res.elapsed_ms = Some(started.elapsed().as_millis() as u64);
                 res.damage_events = Some(damage_events);
                 res.damage_seq = Some(self.damage_seq);
+                res.quiet_ms = Some(quiet.as_millis() as u64);
                 res.samples = Some(damage_events + 1);
                 return Ok(res);
             }
@@ -658,10 +719,11 @@ impl DaemonState {
                 res.elapsed_ms = Some(started.elapsed().as_millis() as u64);
                 res.damage_events = Some(damage_events);
                 res.damage_seq = Some(self.damage_seq);
+                res.quiet_ms = Some(quiet.as_millis() as u64);
                 res.samples = Some(damage_events + 1);
                 return Ok(res);
             }
-            let until_stable = (last_activity + stable_dur).saturating_duration_since(now);
+            let until_stable = stable_dur.saturating_sub(quiet);
             let until_deadline = deadline.saturating_duration_since(now);
             let wait = until_stable.min(until_deadline).min(Duration::from_millis(250));
             let ev = poll_x11_or_client_hup(self.capture.x11_fd(), client_fd, wait);
@@ -676,6 +738,7 @@ impl DaemonState {
                 let count = self.drain_damage()?;
                 if count > 0 {
                     damage_events = damage_events.saturating_add(count);
+                    carried_quiet = Duration::ZERO;
                     last_activity = Instant::now();
                     self.capture.clear_damage().map_err(|e| e.to_string())?;
                 }
@@ -742,6 +805,7 @@ fn send_wheel_axis(
     delta: i32,
     positive_button: u8,
     negative_button: u8,
+    client_fd: libc::c_int,
 ) -> Result<(), crate::input::InjectError> {
     if delta == 0 {
         return Ok(());
@@ -753,13 +817,52 @@ fn send_wheel_axis(
     };
     let steps = delta.unsigned_abs();
     for step in 0..steps {
-        if step > 0 {
-            thread::sleep(SCROLL_STEP_DELAY);
+        if step > 0 && sleep_watching_client(client_fd, SCROLL_STEP_DELAY) {
+            return Err(crate::input::InjectError::Request("scroll cancelled".into()));
         }
         inj.button_number(button, true)?;
         inj.button_number(button, false)?;
     }
     Ok(())
+}
+
+fn client_disconnected(client_fd: libc::c_int) -> bool {
+    if STOP_SIGNALED.load(Ordering::SeqCst) {
+        return true;
+    }
+    let mut pfd = libc::pollfd {
+        fd: client_fd,
+        events: libc::POLLHUP | libc::POLLRDHUP,
+        revents: 0,
+    };
+    let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+    rc > 0 && (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLRDHUP)) != 0
+}
+
+/// Sleeps up to `duration`, returning `true` immediately if the client socket
+/// hangs up (for example when human takeover aborts an in-flight drag).
+fn sleep_watching_client(client_fd: libc::c_int, duration: Duration) -> bool {
+    let deadline = Instant::now() + duration;
+    loop {
+        if STOP_SIGNALED.load(Ordering::SeqCst) {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return client_disconnected(client_fd);
+        }
+        let slice = remaining.min(Duration::from_millis(50));
+        let ms = slice.as_millis().clamp(1, i32::MAX as u128) as i32;
+        let mut pfd = libc::pollfd {
+            fd: client_fd,
+            events: libc::POLLHUP | libc::POLLRDHUP,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
+        if rc > 0 && (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLRDHUP)) != 0 {
+            return true;
+        }
+    }
 }
 
 struct KeyChord {
@@ -882,66 +985,60 @@ fn intern_atom(conn: &x11rb::rust_connection::RustConnection, name: &[u8]) -> Re
         .map_err(|e| e.to_string())
 }
 
-fn read_window_name(
-    conn: &x11rb::rust_connection::RustConnection,
-    win: xproto::Window,
-    net_wm_name_atom: u32,
-    _utf8_string_atom: u32,
-) -> Option<String> {
-    for prop in [net_wm_name_atom, AtomEnum::WM_NAME.into()] {
-        let Ok(cookie) = conn.get_property(false, win, prop, AtomEnum::ANY, 0, 1024) else {
-            continue;
-        };
-        let Ok(reply) = cookie.reply() else {
-            continue;
-        };
-        if reply.value.is_empty() {
-            continue;
-        }
-        let name = String::from_utf8_lossy(&reply.value).into_owned();
-        if !name.is_empty() {
-            return Some(name);
-        }
-    }
-    None
-}
-
 fn list_visible_windows(
     conn: &x11rb::rust_connection::RustConnection,
     root: xproto::Window,
     net_wm_name_atom: u32,
-    utf8_string_atom: u32,
 ) -> Result<Vec<WindowEntry>, String> {
-    let mut visited = BTreeSet::new();
-    let mut stack = vec![root];
-    let mut found = Vec::new();
-    while let Some(win) = stack.pop() {
-        if !visited.insert(win) || visited.len() > 2048 {
-            continue;
+    let tree = conn
+        .query_tree(root)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+    // Batch get_window_attributes for all top-level windows in one round trip.
+    let attr_cookies: Vec<_> = tree
+        .children
+        .iter()
+        .filter_map(|&win| conn.get_window_attributes(win).ok().map(|c| (win, c)))
+        .collect();
+    let mut viewable = Vec::new();
+    for (win, cookie) in attr_cookies {
+        if let Ok(attrs) = cookie.reply() {
+            if attrs.map_state == MapState::VIEWABLE {
+                viewable.push(win);
+            }
         }
-        let Ok(cookie) = conn.query_tree(win) else {
-            continue;
-        };
-        let Ok(tree) = cookie.reply() else {
-            continue;
-        };
-        for &child in &tree.children {
-            let Ok(attr_cookie) = conn.get_window_attributes(child) else {
-                continue;
-            };
-            let Ok(attrs) = attr_cookie.reply() else {
-                continue;
-            };
-            if attrs.map_state != MapState::VIEWABLE {
-                continue;
-            }
-            if let Some(name) = read_window_name(conn, child, net_wm_name_atom, utf8_string_atom) {
-                found.push(WindowEntry {
-                    id: child.to_string(),
-                    name,
-                });
-            }
-            stack.push(child);
+    }
+    // Batch _NET_WM_NAME and WM_NAME queries for all viewable top-level windows.
+    let name_cookies: Vec<_> = viewable
+        .iter()
+        .map(|&win| {
+            let net = conn
+                .get_property(false, win, net_wm_name_atom, AtomEnum::ANY, 0, 1024)
+                .ok();
+            let wm = conn
+                .get_property(false, win, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 1024)
+                .ok();
+            (win, net, wm)
+        })
+        .collect();
+    let mut found = Vec::new();
+    for (win, net_cookie, wm_cookie) in name_cookies {
+        let net_name = net_cookie
+            .and_then(|c| c.reply().ok())
+            .filter(|r| !r.value.is_empty())
+            .map(|r| String::from_utf8_lossy(&r.value).into_owned());
+        let name = net_name.or_else(|| {
+            wm_cookie
+                .and_then(|c| c.reply().ok())
+                .filter(|r| !r.value.is_empty())
+                .map(|r| String::from_utf8_lossy(&r.value).into_owned())
+        });
+        if let Some(name) = name {
+            found.push(WindowEntry {
+                id: win.to_string(),
+                name,
+            });
         }
     }
     Ok(found)
@@ -1183,23 +1280,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tile_grid_tracks_bounded_dirty_regions() {
-        let mut grid = TileGrid::new(300, 200);
-        // Starts fully dirty so the first capture fetches the whole display.
-        let (initial, count) = grid.take_dirty_bounds();
-        assert_eq!(count, 6); // 3x2 tiles of 128x128
-        assert_eq!(initial, Some(Rect::new(0, 0, 300, 200)));
+    fn tile_grid_tracks_bounded_dirty_runs() {
+        let mut grid = TileGrid::new(300, 260);
+        // Starts fully dirty so the first capture fetches all 3 rows.
+        let (initial, count) = grid.take_dirty_runs();
+        assert_eq!(count, 9); // 3x3 tiles of 128x128
+        assert_eq!(initial.len(), 3);
         assert_eq!(grid.dirty_count(), 0);
 
+        // Two opposite corners must produce two small tile runs, never a full-screen union.
         grid.mark_rect(Rect::new(10, 10, 20, 20));
-        let (one, count) = grid.take_dirty_bounds();
-        assert_eq!(count, 1);
-        assert_eq!(one, Some(Rect::new(0, 0, 128, 128)));
-
-        grid.mark_rect(Rect::new(250, 130, 50, 70));
-        let (edge, count) = grid.take_dirty_bounds();
+        grid.mark_rect(Rect::new(260, 256, 20, 4));
+        let (runs, count) = grid.take_dirty_runs();
         assert_eq!(count, 2);
-        assert_eq!(edge, Some(Rect::new(128, 128, 172, 72)));
+        assert_eq!(
+            runs,
+            vec![Rect::new(0, 0, 128, 128), Rect::new(256, 256, 44, 4)]
+        );
     }
 
     #[test]

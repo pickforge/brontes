@@ -1,9 +1,11 @@
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { isPidAlive } from "@pickforge/lab-core";
 import {
+  callX11DaemonSocket,
   captureX11RgbDigest,
   click,
   createDesktopSession,
@@ -11,6 +13,7 @@ import {
   desktopWait,
   destroyDesktopSession,
   doubleClick,
+  drag,
   move,
   pressKey,
   requestSessionX11Daemon,
@@ -106,6 +109,26 @@ describe("persistent Rust X11 session daemon", () => {
       });
       expect(stable.reason).toBe("stable");
       expect(stable.elapsedMs).toBeLessThan(1_000);
+
+      // An aborted long drag must stop promptly on client HUP without running for durationMs.
+      const abort = new AbortController();
+      setTimeout(() => abort.abort(), 120);
+      const tDrag = Date.now();
+      await expect(
+        drag({
+          display: session.display,
+          sessionId: session.id,
+          fromX: 40,
+          fromY: 40,
+          toX: 300,
+          toY: 300,
+          durationMs: 6_000,
+          signal: abort.signal,
+          env,
+        }),
+      ).rejects.toThrow(/Desktop drag/);
+      expect(Date.now() - tDrag).toBeLessThan(2_000);
+      expect((await requestSessionX11Daemon(session.id, env, { op: "ping" }))?.ok).toBe(true);
     } finally {
       await destroyDesktopSession(session.id, env);
     }
@@ -113,4 +136,22 @@ describe("persistent Rust X11 session daemon", () => {
     expect(fs.existsSync(path.join(session.runtimeDir, X11_DAEMON_SOCKET_NAME))).toBe(false);
     expect(isPidAlive(session.xvfbPid)).toBe(false);
   }, 30_000);
+
+  it("reports unknown outcome instead of unavailable when socket closes after request write", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-x11-unknown-"));
+    tempDirs.push(dir);
+    fs.chmodSync(dir, 0o700);
+    const sock = path.join(dir, X11_DAEMON_SOCKET_NAME);
+    const server = net.createServer((conn) => {
+      conn.once("data", () => conn.destroy());
+    });
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    fs.chmodSync(sock, 0o600);
+    try {
+      const res = await callX11DaemonSocket(dir, { op: "click", x: 10, y: 10 }, { timeoutMs: 2_000 });
+      expect(res.status).toBe("unknown");
+    } finally {
+      server.close();
+    }
+  });
 });

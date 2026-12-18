@@ -241,32 +241,46 @@ async function waitForChange(
   }
 }
 
+const DAEMON_STABLE_CHUNK_MS = 1_000;
+
 async function tryDaemonWaitStable(
   opts: DesktopWaitOptions,
   stableMs: number,
   deadline: number,
 ): Promise<DesktopWaitResult | undefined> {
   if (opts.sessionId === undefined) return undefined;
-  const remaining = remainingMs(deadline);
-  if (remaining <= 0) return timeoutResult(0);
-  await opts.busyCheck?.();
-  const reply = await withSamplePermit(opts, (signal) =>
-    requestSessionX11Daemon(
-      opts.sessionId!,
-      opts.env ?? process.env,
-      { op: "waitStable", stableMs, timeoutMs: Math.max(0, remainingMs(deadline)) },
-      { timeoutMs: Math.max(1, remainingMs(deadline)) + 2_000, signal },
-    ),
-  );
-  if (reply?.ok !== true || (reply.reason !== "stable" && reply.reason !== "timeout")) {
-    return undefined;
+  let priorQuietMs = 0;
+  let priorDamageSeq: number | undefined;
+  let totalSamples = 0;
+  for (;;) {
+    const remaining = remainingMs(deadline);
+    if (remaining <= 0) return timeoutResult(totalSamples);
+    await opts.busyCheck?.();
+    const chunkMs = Math.min(remaining, DAEMON_STABLE_CHUNK_MS);
+    const reply = await withSamplePermit(opts, (signal) =>
+      requestSessionX11Daemon(
+        opts.sessionId!,
+        opts.env ?? process.env,
+        {
+          op: "waitStable",
+          stableMs,
+          timeoutMs: chunkMs,
+          priorQuietMs,
+          ...(priorDamageSeq === undefined ? {} : { priorDamageSeq }),
+        },
+        { timeoutMs: chunkMs + 2_000, signal },
+      ),
+    );
+    if (reply?.ok !== true || (reply.reason !== "stable" && reply.reason !== "timeout")) {
+      return undefined;
+    }
+    totalSamples += reply.samples ?? 1;
+    if (reply.reason === "stable") {
+      return { reason: "stable", elapsedMs: 0, samples: totalSamples, sampled: true };
+    }
+    priorQuietMs = reply.quietMs ?? 0;
+    priorDamageSeq = reply.damageSeq;
   }
-  return {
-    reason: reply.reason,
-    elapsedMs: reply.elapsedMs ?? 0,
-    samples: reply.samples ?? 1,
-    sampled: true,
-  };
 }
 
 async function waitForStable(

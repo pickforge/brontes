@@ -437,11 +437,17 @@ impl Capture {
     /// Clears pending damage and fetches `rect` into `frame` via MIT-SHM (or
     /// GetImage fallback) without locking a viewer `Shared` state.
     pub fn fetch_area(&mut self, rect: Rect, frame: &mut Frame) -> Result<(), CaptureError> {
+        self.clear_damage()?;
+        self.fetch_area_raw(rect, frame)
+    }
+
+    /// Fetches `rect` into `frame` via MIT-SHM (or GetImage fallback) assuming
+    /// the caller already cleared damage once for the current batch of regions.
+    pub fn fetch_area_raw(&mut self, rect: Rect, frame: &mut Frame) -> Result<(), CaptureError> {
         let rect = rect.intersect(&Rect::new(0, 0, self.width, self.height));
         if rect.is_empty() {
             return Ok(());
         }
-        self.conn.damage_subtract(self.damage, NONE, NONE)?;
         let (x, y, w, h) = (rect.x as i16, rect.y as i16, rect.w as u16, rect.h as u16);
         let len = (rect.w * rect.h * 4) as usize;
         if let Some(segment) = &self.shm {

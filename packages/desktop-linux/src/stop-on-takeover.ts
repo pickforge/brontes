@@ -11,7 +11,7 @@ export async function stopOnTakeover<T>(
   sessionId: string,
   env: EnvLike,
   action: (signal: AbortSignal) => Promise<T>,
-  operation: "wait" | "drag",
+  operation: "wait" | "drag" | "type",
 ): Promise<T> {
   const controller = new AbortController();
   let lease: HumanLease | undefined;
@@ -25,7 +25,7 @@ export async function stopOnTakeover<T>(
       lease = found;
       controller.abort();
     }, () => {}).finally(() => { checking = false; });
-  }, operation === "drag" ? DRAG_POLL_MS : WAIT_POLL_MS);
+  }, operation === "wait" ? WAIT_POLL_MS : DRAG_POLL_MS);
   try {
     return await action(controller.signal);
   } catch (error) {

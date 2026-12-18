@@ -10,7 +10,7 @@ import {
 import { captureX11RgbDigest, type CaptureRegion } from "./x11-capture.js";
 import { stopOnTakeover } from "./stop-on-takeover.js";
 import { pulseNativeViewer } from "./viewer-host.js";
-import { requestSessionX11Daemon, type X11DaemonRequest } from "./x11-daemon.js";
+import { callSessionX11Daemon, type X11DaemonRequest } from "./x11-daemon.js";
 
 const TYPE_DELAY_MS = 50;
 const SCROLL_STEP_DELAY_MS = 25;
@@ -349,6 +349,12 @@ interface PointerDispatch {
   daemonRequest?: X11DaemonRequest;
 }
 
+/**
+ * Dispatch a pointer or key action through the resident daemon.
+ * Returns `true` when executed, `false` ONLY when nothing was sent so fallback
+ * to `xdotool` is safe, and throws on any post-write unknown outcome so the
+ * input is never replayed.
+ */
 async function tryDaemonPointerAction(
   sessionId: string,
   env: EnvLike,
@@ -356,11 +362,19 @@ async function tryDaemonPointerAction(
   pointer: PointerDispatch,
 ): Promise<boolean> {
   if (pointer.daemonRequest === undefined) return false;
-  const reply = await requestSessionX11Daemon(sessionId, env, pointer.daemonRequest, {
+  const result = await callSessionX11Daemon(sessionId, env, pointer.daemonRequest, {
     timeoutMs,
     signal: pointer.signal,
   });
-  return reply?.ok === true;
+  if (result.status === "unavailable") return false;
+  if (result.status === "unknown") {
+    throw new Error(
+      `Desktop input dispatch outcome is unknown (${result.reason}); check the result before retrying`,
+    );
+  }
+  if (result.response.ok) return true;
+  if (result.response.code === "UNSUPPORTED_KEY") return false;
+  throw new Error(result.response.error ?? "Desktop input dispatch failed");
 }
 
 // Keep the permit during cleanup. Avoid dropping onto an intermediate target
@@ -384,15 +398,16 @@ async function releaseDrag(sessionId: string, original: OwnedDisplayIdentity, en
   }
 }
 
-async function dispatchDragCommand(
-  sessionId: string,
-  display: string,
-  env: EnvLike,
-  args: string[],
-  timeoutMs: number,
-  target: OwnedDisplayIdentity,
-  pointer: PointerDispatch,
-): Promise<void> {
+async function dispatchDragCommand(opts: {
+  sessionId: string;
+  display: string;
+  env: EnvLike;
+  args: string[];
+  timeoutMs: number;
+  target: OwnedDisplayIdentity;
+  pointer: PointerDispatch;
+}): Promise<void> {
+  const { sessionId, display, env, args, timeoutMs, target, pointer } = opts;
   const { signal, drag } = pointer;
   const command = { env: { DISPLAY: display }, timeoutMs, check: true };
   try {
@@ -432,7 +447,15 @@ async function runXdotool(
   if (expected) await verifyRegion(target.identity, expected, signal);
   if (signal?.aborted) throw new DesktopInputTargetError("Desktop input cancelled before dispatch");
   if (drag) {
-    await dispatchDragCommand(sessionId, display, env, args, timeoutMs, target.identity, pointer);
+    await dispatchDragCommand({
+      sessionId,
+      display,
+      env,
+      args,
+      timeoutMs,
+      target: target.identity,
+      pointer,
+    });
     return target.identity;
   }
   if (await tryDaemonPointerAction(sessionId, env, timeoutMs, pointer)) {
@@ -612,18 +635,23 @@ async function tryDaemonTypeText(
   if (opts.text === "") return false;
   const target = await verifyOwnedPointerTarget(opts.sessionId, opts.display, env, false);
   if (target === undefined) return false;
-  const reply = await requestSessionX11Daemon(
+  const result = await stopOnTakeover(
     opts.sessionId,
     env,
-    { op: "typeText", text: opts.text },
-    { timeoutMs: Math.max(1, remaining(deadline)) },
+    (takeover) =>
+      callSessionX11Daemon(
+        opts.sessionId,
+        env,
+        { op: "typeText", text: opts.text },
+        { timeoutMs: Math.max(1, remaining(deadline)), signal: takeover },
+      ),
+    "type",
   );
-  if (reply?.ok === true) return true;
-  if (reply?.code === "DISPATCH_FAILED") {
-    // Never replay text once dispatch started.
-    throw new Error("Desktop text dispatch failed; text may have been partially sent");
-  }
-  return false;
+  if (result.status === "unavailable") return false;
+  if (result.status === "ok" && result.response.ok) return true;
+  if (result.status === "ok" && result.response.code === "PREPARE_FAILED") return false;
+  // Once written to the daemon socket, never replay text through xdotool.
+  throw new Error("Desktop text dispatch failed; text may have been partially sent");
 }
 
 export async function typeText(opts: TypeTextOptions): Promise<void> {
