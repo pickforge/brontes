@@ -428,11 +428,12 @@ export async function dialUpstream(upstream, target, timeoutMs = HANDSHAKE_TIMEO
 /**
  * HTTP statuses a working proxy gives for CONNECT to the unresolvable
  * preflight name after it accepted the credentials: success, or a gateway
- * error because the name does not resolve. Any other status (400, 404, 405,
+ * error because the name does not resolve (tinyproxy answers 500 there). Any
+ * other status (400, 404, 405,
  * 501, ...) means the endpoint is not a working HTTP proxy. 407 is a
  * credential failure.
  */
-const PREFLIGHT_REACHABLE_STATUSES = new Set([502, 503, 504]);
+const PREFLIGHT_REACHABLE_STATUSES = new Set([500, 502, 503, 504]);
 
 /**
  * @param {unknown} error

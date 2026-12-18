@@ -122,6 +122,7 @@ describe("proxy egress bridge", () => {
   it.each([
     [400, /did not answer CONNECT like an HTTP proxy \(HTTP 400\)/],
     [405, /did not answer CONNECT like an HTTP proxy \(HTTP 405\)/],
+    [500, undefined],
     [503, undefined],
     [504, undefined],
   ] as const)("treats HTTP %i from the preflight CONNECT as %s", async (status, failure) => {
