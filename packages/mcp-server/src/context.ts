@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/server";
@@ -105,6 +106,39 @@ export interface InlineImageOptions {
   inline?: boolean;
   /** Downscale the inline preview so its longest side fits within this pixel bound. */
   maxInlineDimension?: number;
+  /** Omit the image when it repeats the last inline image for this key, unless inline is true. */
+  repeatKey?: string;
+}
+
+/** Default inline budget in vision tokens, about one 1366x768 frame. */
+export const DEFAULT_INLINE_IMAGE_TOKENS = 1400;
+const VISION_PATCH_PX = 28;
+const MAX_REPEAT_KEYS = 64;
+const lastInlineImages = new Map<string, { digest: string; path: string }>();
+
+/** Vision tokens Claude bills for an image: one per started 28x28 pixel patch. */
+function visionTokens(width: number, height: number): number {
+  return Math.ceil(width / VISION_PATCH_PX) * Math.ceil(height / VISION_PATCH_PX);
+}
+
+function fitTokenBudget(width: number, height: number, budget: number): { width: number; height: number } {
+  let scale = Math.min(1, Math.sqrt((budget * VISION_PATCH_PX ** 2) / (width * height)));
+  for (;;) {
+    const w = Math.max(1, Math.floor(width * scale));
+    const h = Math.max(1, Math.floor(height * scale));
+    if (visionTokens(w, h) <= budget) return { width: w, height: h };
+    scale *= 0.99;
+  }
+}
+
+function fitLongestSide(width: number, height: number, maxDim: number): { width: number; height: number } {
+  const longest = Math.max(width, height);
+  if (longest <= maxDim) return { width, height };
+  const factor = maxDim / longest;
+  return {
+    width: Math.max(1, Math.round(width * factor)),
+    height: Math.max(1, Math.round(height * factor)),
+  };
 }
 
 interface BoxBounds {
@@ -152,6 +186,21 @@ function downscaleBoxRgba(src: PngRaster, dstW: number, dstH: number): PngRaster
   return { width: dstW, height: dstH, pixels: dst };
 }
 
+/** Hash pixel-bearing chunks only, so encoder timestamps never hide a repeat. */
+function pngPixelDigest(raw: Buffer): string {
+  const hash = createHash("sha256");
+  for (let offset = 8; offset + 12 <= raw.length;) {
+    const length = raw.readUInt32BE(offset);
+    const type = raw.toString("ascii", offset + 4, offset + 8);
+    if (type === "IHDR" || type === "PLTE" || type === "tRNS" || type === "IDAT") {
+      hash.update(raw.subarray(offset + 4, offset + 8 + length));
+    }
+    if (type === "IEND") break;
+    offset += length + 12;
+  }
+  return hash.digest("hex");
+}
+
 function inlineSizeExceeded(size: number, filePath: string): InlineImage {
   return {
     content: [],
@@ -164,41 +213,52 @@ function inlineSizeExceeded(size: number, filePath: string): InlineImage {
   };
 }
 
-function buildDownscaledInline(
-  raw: Buffer,
-  maxDim: number,
-  filePath: string,
-): InlineImage {
-  const raster = decodePng(raw);
-  const sourceSize = { width: raster.width, height: raster.height };
-  const longest = Math.max(raster.width, raster.height);
-  if (longest <= maxDim) {
-    if (raw.length > MAX_INLINE_IMAGE_BYTES) return inlineSizeExceeded(raw.length, filePath);
+function buildInlinePreview(raw: Buffer, opts: InlineImageOptions, filePath: string): InlineImage {
+  if (raw.length < 33 || raw.toString("latin1", 0, 16) !== "\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
+    throw new Error("Invalid PNG");
+  }
+  const sourceSize = { width: raw.readUInt32BE(16), height: raw.readUInt32BE(20) };
+  const target = opts.maxInlineDimension === undefined
+    ? fitTokenBudget(sourceSize.width, sourceSize.height, DEFAULT_INLINE_IMAGE_TOKENS)
+    : fitLongestSide(sourceSize.width, sourceSize.height, opts.maxInlineDimension);
+  const meta = {
+    inlineImage: true,
+    inlineSourceImageSize: sourceSize,
+    inlineImageSize: target,
+    inlineImageScale: { x: target.width / sourceSize.width, y: target.height / sourceSize.height },
+  };
+  const digest = opts.repeatKey === undefined
+    ? undefined
+    : `${pngPixelDigest(raw)}:${target.width}x${target.height}`;
+  const previous = opts.repeatKey === undefined ? undefined : lastInlineImages.get(opts.repeatKey);
+  if (opts.inline !== true && previous !== undefined && previous.digest === digest) {
     return {
-      content: [{ type: "image", data: raw.toString("base64"), mimeType: "image/png" }],
+      content: [],
       meta: {
-        inlineImage: true,
-        inlineSourceImageSize: sourceSize,
-        inlineImageSize: sourceSize,
-        inlineImageScale: { x: 1, y: 1 },
+        inlineImage: false,
+        inlineImageUnchanged: true,
+        inlineImageReason:
+          `pixels match the previous inline image (${previous.path}); pass inline: true to resend`,
       },
     };
   }
-  const factor = maxDim / longest;
-  const dstW = Math.max(1, Math.round(raster.width * factor));
-  const dstH = Math.max(1, Math.round(raster.height * factor));
-  const preview = encodePng(downscaleBoxRgba(raster, dstW, dstH));
-  if (preview.length > MAX_INLINE_IMAGE_BYTES) {
-    return inlineSizeExceeded(preview.length, filePath);
+  let data = raw;
+  if (target.width !== sourceSize.width || target.height !== sourceSize.height) {
+    data = encodePng(downscaleBoxRgba(decodePng(raw), target.width, target.height));
+  }
+  if (data.length > MAX_INLINE_IMAGE_BYTES) {
+    return inlineSizeExceeded(data.length, filePath);
+  }
+  if (opts.repeatKey !== undefined && digest !== undefined) {
+    lastInlineImages.delete(opts.repeatKey);
+    if (lastInlineImages.size >= MAX_REPEAT_KEYS) {
+      lastInlineImages.delete(lastInlineImages.keys().next().value!);
+    }
+    lastInlineImages.set(opts.repeatKey, { digest, path: filePath });
   }
   return {
-    content: [{ type: "image", data: preview.toString("base64"), mimeType: "image/png" }],
-    meta: {
-      inlineImage: true,
-      inlineSourceImageSize: sourceSize,
-      inlineImageSize: { width: dstW, height: dstH },
-      inlineImageScale: { x: dstW / raster.width, y: dstH / raster.height },
-    },
+    content: [{ type: "image", data: data.toString("base64"), mimeType: "image/png" }],
+    meta,
   };
 }
 
@@ -221,36 +281,25 @@ export async function imageContent(
       },
     };
   }
-  const maxDim = opts.maxInlineDimension;
-  if (maxDim !== undefined) {
-    if (stat.size > MAX_DOWNSCALE_SOURCE_BYTES) {
-      return inlineSizeExceeded(stat.size, filePath);
-    }
-    const raw = await fs.promises.readFile(filePath);
-    try {
-      return buildDownscaledInline(raw, maxDim, filePath);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      return {
-        content: [],
-        meta: {
-          inlineImage: false,
-          inlineImageReason:
-            `image could not be resized to maxInlineDimension=${maxDim} (${detail}); read it from ${filePath}`,
-        },
-      };
-    }
-  }
-  if (stat.size > MAX_INLINE_IMAGE_BYTES) {
+  if (stat.size > MAX_DOWNSCALE_SOURCE_BYTES) {
     return inlineSizeExceeded(stat.size, filePath);
   }
-  const data = await fs.promises.readFile(filePath);
-  return {
-    content: [
-      { type: "image", data: data.toString("base64"), mimeType: "image/png" },
-    ],
-    meta: { inlineImage: true },
-  };
+  const raw = await fs.promises.readFile(filePath);
+  try {
+    return buildInlinePreview(raw, opts, filePath);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const bound = opts.maxInlineDimension === undefined
+      ? `the ${DEFAULT_INLINE_IMAGE_TOKENS} token budget`
+      : `maxInlineDimension=${opts.maxInlineDimension}`;
+    return {
+      content: [],
+      meta: {
+        inlineImage: false,
+        inlineImageReason: `image could not be resized to ${bound} (${detail}); read it from ${filePath}`,
+      },
+    };
+  }
 }
 
 export async function resolveSessionRecord(

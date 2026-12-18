@@ -4,7 +4,7 @@ import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { decodePng, encodePng } from "@pickforge/lab-core";
-import { imageContent } from "../src/context.js";
+import { DEFAULT_INLINE_IMAGE_TOKENS, imageContent } from "../src/context.js";
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const dirs: string[] = [];
@@ -124,6 +124,27 @@ describe("imageContent inline options", () => {
     expect(String(result.meta.inlineImageReason)).toContain(shotPath);
     // Disk artifact remains untouched.
     expect(fs.readFileSync(shotPath)).toEqual(valid4k);
+  });
+
+  it("fits the default token budget and leaves out repeated pixels", async () => {
+    const dir = makeTmpDir();
+    const shotPath = path.join(dir, "frame.png");
+    fs.writeFileSync(shotPath, makePatternPng(1600, 900));
+
+    const fitted = await imageContent(shotPath);
+    const size = fitted.meta.inlineImageSize as { width: number; height: number };
+    expect(Math.ceil(size.width / 28) * Math.ceil(size.height / 28)).toBeLessThanOrEqual(DEFAULT_INLINE_IMAGE_TOKENS);
+    expect(size.width / size.height).toBeCloseTo(1600 / 900, 2);
+
+    const first = await imageContent(shotPath, { repeatKey: "desktop:a" });
+    expect(first.content).toHaveLength(1);
+    const repeat = await imageContent(shotPath, { repeatKey: "desktop:a" });
+    expect(repeat.content).toEqual([]);
+    expect(repeat.meta).toMatchObject({ inlineImage: false, inlineImageUnchanged: true });
+    expect((await imageContent(shotPath, { repeatKey: "desktop:a", inline: true })).content).toHaveLength(1);
+    expect((await imageContent(shotPath, { repeatKey: "desktop:b" })).content).toHaveLength(1);
+    fs.writeFileSync(shotPath, makePatternPng(1600, 901));
+    expect((await imageContent(shotPath, { repeatKey: "desktop:a" })).content).toHaveLength(1);
   });
 
   it("keeps native dimensions without re-encoding when already within maxInlineDimension", async () => {

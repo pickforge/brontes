@@ -491,7 +491,8 @@ function registerAndroidTool4(server: McpServer, ctx: ServerContext): void {
       description:
         "Capture the device screen as PNG. By default the image joins the " +
         "session's active evidence run, or creates a one-shot run when evidence " +
-        "is disabled or no session is selected. Small images return inline.",
+        "is disabled or no session is selected. The inline preview fits about 1400 vision tokens. " +
+        "Tap with device pixels: divide a preview point by inlineImageScale.",
       inputSchema: {
         ...targetArgs,
         out: z
@@ -507,14 +508,16 @@ function registerAndroidTool4(server: McpServer, ctx: ServerContext): void {
         inline: z
           .boolean()
           .optional()
-          .describe("Include the PNG inline as base64 image content (default true). Set false to save vision tokens when only the file path is needed."),
+          .describe(
+            "Include the screenshot inline as base64 image content (default true). Set false to save vision tokens when only the file path is needed. When the pixels match the previous inline image of this session, the image is left out and inlineImageUnchanged is true; set true to resend it.",
+          ),
         maxInlineDimension: z
           .number()
           .int()
           .min(64)
           .max(4096)
           .optional()
-          .describe("Downscale only the inline preview so its longest side fits within this pixel bound (64-4096); the full-resolution PNG on disk and tap coordinates are unchanged."),
+          .describe("Bound the inline preview's longest side to this many pixels (64-4096) instead of the default budget of about 1400 vision tokens; the full-resolution PNG on disk and tap coordinates are unchanged."),
       },
     },
     (args) =>
@@ -567,6 +570,7 @@ function registerAndroidTool4(server: McpServer, ctx: ServerContext): void {
             const image = await imageContent(outPath, {
               inline: args.inline,
               maxInlineDimension: args.maxInlineDimension,
+              repeatKey: `android:${target.sessionId ?? target.serial}`,
             });
             Object.assign(data, image.meta);
             return { data, extraContent: image.content };
