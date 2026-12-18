@@ -8,6 +8,7 @@ import {
   desktopRuntimeLayout,
   removeDesktopRuntimeDir,
 } from "../src/runtime.js";
+import { installCursorTheme } from "../src/cursor-theme.js";
 import {
   createIsolatedDesktopEnvironment,
   desktopEnvironmentRecipe,
@@ -42,7 +43,7 @@ describe("desktop runtime layout", () => {
     expect(fs.statSync(layout.runtimeDir).mode & 0o777).toBe(0o700);
   });
 
-  it("reinstalls the cursor theme without following links an app planted", async () => {
+  it("installs the cursor theme once and reinstalls without following planted links", async () => {
     const layout = desktopRuntimeLayout(sessionDir("desk-theme"));
     await createDesktopRuntimeDir(layout);
     const home = path.join(layout.runtimeDir, "home");
@@ -56,6 +57,13 @@ describe("desktop runtime layout", () => {
     const settings = path.join(home, "config", "gtk-3.0", "settings.ini");
     fs.writeFileSync(settings, "[Settings]\n");
     await createDesktopRuntimeDir(layout);
+    expect(fs.lstatSync(path.join(cursors, "xterm")).isSymbolicLink()).toBe(true);
+    const dir = await DirHandle.open(home);
+    try {
+      await installCursorTheme(dir, "config");
+    } finally {
+      await dir.close();
+    }
     expect(fs.readFileSync(outside, "utf8")).toBe("keep");
     expect(fs.lstatSync(path.join(cursors, "xterm")).isFile()).toBe(true);
     expect(fs.readFileSync(path.join(cursors, "xterm")).subarray(0, 4).toString()).toBe("Xcur");
