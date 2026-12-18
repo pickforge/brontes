@@ -590,6 +590,7 @@ when evidence is disabled. See [SECURITY.md](SECURITY.md#recorded-evidence-and-s
 ```sh
 pickforge-lab watch --session <id> --control   # pause the agent, take a temporary writable viewer
 pickforge-lab takeover status --session <id>   # check whether a session is under human control
+pickforge-lab takeover wait --session <id>     # block until the person returns control (MCP: takeover_wait)
 ```
 
 Clicking **Take control** in the native viewer pauses Pickforge-managed agent activity;
@@ -634,7 +635,8 @@ altering an existing read-only VNC server. Returning control releases held keys 
 buttons before the resume screenshot. During control, **Paste** types up to 4096 UTF-8
 characters from the host clipboard (for example a password or one-time code, dropping one
 trailing line break) without writing to logs, evidence, or the session clipboard; VNC
-fallback has no Paste. Recovery stops the stale viewer owner's verified process group
+fallback has no Paste. Text copied in the session during control, such as with Ctrl+C,
+reaches the host clipboard. Recovery stops the stale viewer owner's verified process group
 before releasing input. External VNC control keeps its existing VNC mode switches.
 
 Leases use a 30-second TTL renewed every 5 seconds, with 10-second viewer grants per
@@ -669,7 +671,8 @@ socket (no TCP port), and VNC stays loopback-only and read-only by default. Neit
 restricts outbound traffic.
 
 Use `pickforge-lab session create --type browser --profile ops` to keep logins between
-sessions (MCP `session_create` accepts `profile: "ops"` with `type: "browser"`). Profiles
+sessions (MCP `session_create` accepts `profile: "ops"` with `type: "browser"`). Add
+`--url <url>` (MCP `url`) to open an http(s) page instead of `about:blank`. Profiles
 live in `~/.pickforge/lab/profiles/<name>` under the same `PICKFORGE_HOME` override as
 sessions. Names must match `[a-z0-9][a-z0-9-]{0,31}`. Profile directories use mode `0700`;
 Pickforge refuses symlinks, foreign owners, and group or other permission bits.
@@ -883,7 +886,7 @@ pickforge-lab agents add --name my-agent --mcp-command "pickforge-lab mcp serve"
 | Setup | `doctor`, `init`, `setup lab-user`, `setup android` |
 | Sessions | `session create [--title <text>]`, `session status [id]`, `session title <id> <text\|--clear>`, `session destroy <id\|--all>`, `session prune --older-than <duration>\|--all-stopped` |
 | Watch | `watch [--session <id>]` prefers matching native viewer; `--control` starts with control and falls back to external VNC |
-| Takeover | `takeover status [--session <id>]` |
+| Takeover | `takeover status [--session <id>]`, `takeover wait [--session <id>] [--timeout <ms>]` |
 | Desktop | `desktop windows`, `desktop focus --id <id>` / `--name <name>`, `desktop launch <cmd>`, `desktop exec <cmd>`, `desktop env`, `desktop screenshot`, `desktop wait`, `desktop click <x> <y>`, `desktop move <x> <y>`, `desktop scroll <deltaX> <deltaY>`, `desktop drag <fromX> <fromY> <toX> <toY>`, `desktop double-click <x> <y>`, `desktop type <text>`, `desktop key <keys>` |
 | Android | `android start`, `android install-apk <apk> [--wait-ready <s>]`, `android launch-app <pkg> [--wait-ready <s>]`, `android screenshot`, `android tap <x> <y>`, `android swipe <x1> <y1> <x2> <y2> [durationMs]`, `android type <text>`, `android back`, `android home`, `android ui-tree`, `android logcat`, `android adb [args...]` |
 | Artifacts | `artifacts list`, `artifacts open <runId>`, `artifacts report [runId]` (shareable HTML path and size; JSON includes `shareReportPath`, `shareReportBytes`, `reportPath`, `outcome`, `device`), `artifacts export [runId]` (glyph frames, pointer track, optional `--video` slideshow) |
@@ -1006,7 +1009,10 @@ combined, and auto-viewing is suppressed for `--vnc-control`.
   window; `desktop_launch` accepts `windowTimeoutMs` (`0-300000` ms, same bounds as
   `desktop_exec`) with `waitWindow`. `desktop_screenshot` reports display size, image
   size, scale `1`, image-pixel coordinates, and client-window count (warning when `0` or
-  unavailable because `xdotool` is missing). `desktop_wait` polls until pixels differ from
+  unavailable because `xdotool` is missing). Its inline preview, like `android_screenshot`'s,
+  fits about 1400 vision tokens and reports `inlineImageScale`. When the pixels match the
+  previous inline image of the session, the image is left out and `inlineImageUnchanged` is
+  `true`; pass `inline: true` to resend it. `desktop_wait` polls until pixels differ from
   a baseline PNG, sampled pixels stay unchanged for N ms, or a window name substring
   appears, recording journal status `ok` or `timeout`. Pixel change and stability require
   ImageMagick `convert` or `magick` and compare 8-bit RGB plus dimensions, ignoring PNG

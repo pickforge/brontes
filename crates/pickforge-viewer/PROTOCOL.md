@@ -38,9 +38,9 @@ pickforge-viewer \
   Sanitized like `--label` and capped at 80 characters. Empty after sanitization means no
   title.
 - Required flags: all flags except `--thumbnail-width`, `--label`, and `--title`.
-- Host environment: window creation and Paste use the caller's `WAYLAND_DISPLAY` or
-  `DISPLAY` with normal authorization. The session display is used strictly for capture and
-  input.
+- Host environment: window creation, Paste, and Copy use the caller's `WAYLAND_DISPLAY` or
+  `DISPLAY` with normal authorization. The session display is used strictly for capture,
+  input, and reading the session `CLIPBOARD` for Copy.
 
 Other entry points:
 
@@ -165,6 +165,16 @@ fails.
   if a click ends without focus, if the compositor supports neither method (with stderr
   naming the failed setup step), or while a read that never answered is still running.
   Clicks while pasting are ignored. Paste emits no event and never sends text over stdio.
+- **Copy:** during a live grant, a copy in the session (such as Ctrl+C) reaches the host
+  clipboard. The viewer watches the session `CLIPBOARD` owner through XFixes and, when an
+  app takes it, reads UTF-8 text (up to 1 MiB within 1 s, no INCR) and offers it on the
+  host through Wayland data-control or an X11 `CLIPBOARD` owner. Copies without a live
+  grant stay in the session: each new grant sends a client message on the session display,
+  and only owner changes the X server orders after it count. A copy reads only from the
+  owner that took the selection, and control loss stops it before it offers anything. A
+  copy made while another runs waits for it. Shows `"Copied"`, `"Too long to copy"`, or
+  `"Copy unavailable"`; a copy without text, such as an image, shows nothing. Copy emits
+  no event and never sends text over stdio.
 - **Attention banner:** sits below the bar at the top of the image. Wraps up to three lines
   with an ellipsis if longer. Thumbnail mode omits the button because clicking the
   thumbnail expands it. Hidden while controlling.
@@ -174,14 +184,19 @@ fails.
   never adds input to the session or delays a command. To disable cursor motion
   effects and click pulses, set `PICKFORGE_VIEWER_REDUCED_MOTION=1` before launching
   the viewer.
-- **Click pulse:** ember ring expanding from 4 to 20 logical pixels and fading over 460 ms,
-  mapped through scale and letterbox and clipped to the image. Shown in all modes; a new
-  pulse replaces the active one.
+- **Click pulse:** ember ring expanding from 3 to 23 logical pixels and fading over 520 ms,
+  with a soft glow and an edge blur that grows as it fades. It is mapped through scale and
+  letterbox and clipped to the image. Shown in all modes; a new pulse replaces the active one.
+- **Cursor shape:** the overlay follows the session cursor. Lab sessions load the Brontes
+  cursor theme, whose images carry a shape mark. The viewer draws text and crosshair as
+  their own shapes, and link, pressed, busy, grab, grabbing and blocked as a small seal on
+  the arrow. Any other image shows the arrow. Reduced motion keeps the busy seal still.
 - **Fullscreen:** handled by the viewer and reported via `mode`. Esc or Fullscreen exits it.
 - **Status text:** bottom-left corner shows `"Connecting"`, `"Session ended"`, or
   `"Stopping"`. Transient 4 s notices (when no host status is active) show
   `"Control unavailable"` (revoke `"unavailable"`), `"Control ended"` (`"lease-lost"` or
-  expired grant), `"Nothing to paste"`, `"Too long to paste"`, and `"Paste unavailable"`.
+  expired grant), `"Nothing to paste"`, `"Too long to paste"`, `"Paste unavailable"`, `"Copied"`,
+  `"Too long to copy"`, and `"Copy unavailable"`.
 - **Focus:** viewer never steals keyboard focus; Esc works once the compositor focuses it,
   for example after a click.
 - **Capture pause:** pauses when occluded or minimized. Because Wayland does not report

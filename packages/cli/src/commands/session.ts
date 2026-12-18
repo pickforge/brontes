@@ -56,6 +56,7 @@ export interface SessionCreateOptions extends BaseCliOptions {
   identity?: string;
   engine?: BrowserEngine;
   egress?: string;
+  url?: string;
   isolation?: "host" | "sandbox" | "container";
   offline?: boolean;
   width?: string;
@@ -105,6 +106,7 @@ function createRuntime(opts: SessionCreateOptions): LocalSessionCreateRuntime {
           ...(opts.identity === undefined ? {} : { identity: opts.identity }),
           ...(opts.engine === undefined ? {} : { engine: opts.engine }),
           ...(egress === undefined ? {} : { egress }),
+          ...(opts.url === undefined ? {} : { startUrl: opts.url }),
           ...(opts.isolation === undefined ? {} : { isolation: opts.isolation }),
           ...(opts.offline === true ? { sandboxNetwork: "none" as const } : {}),
           width:
@@ -181,6 +183,7 @@ const BROWSER_ONLY_KEYS: ReadonlyArray<[keyof SessionCreateOptions, string]> = [
   ["identity", "--identity"],
   ["engine", "--engine"],
   ["egress", "--egress"],
+  ["url", "--url"],
   ["isolation", "--isolation"],
 ];
 

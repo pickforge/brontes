@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DirHandle, isPathConfined } from "@pickforge/lab-core";
+import { installCursorTheme } from "./cursor-theme.js";
 
 /**
  * Per-session runtime layout for desktop sessions (pickforge/pickforge#86).
@@ -84,6 +85,11 @@ async function createPrivateRuntime(session: DirHandle, name: string): Promise<v
         } finally {
           await child.close();
         }
+      }
+      // The private home policy points apps here. An inherited home is never
+      // written. Later starts, such as VNC, keep the theme the session has.
+      if ((await home.lstatChild(".icons")) === undefined) {
+        await installCursorTheme(home, "config");
       }
     } finally {
       await home.close();

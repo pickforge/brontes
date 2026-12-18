@@ -14,7 +14,8 @@ export type RelayErrorCode =
 
 const RELAY_ERROR_MESSAGES: Record<RelayErrorCode, string> = {
   [TAKEOVER_BUSY_ERROR_CODE]:
-    "Pickforge: human control is active; agent input is paused until control returns",
+    "Pickforge: human control is active; agent input is paused until control returns. " +
+      "Keep the task open and wait with `takeover wait` (CLI) or `takeover_wait` (MCP).",
   [SESSION_ENDED_ERROR_CODE]:
     "Pickforge: the browser session has ended; create a new session and restart the DevTools relay",
   [SESSION_CHECK_FAILED_ERROR_CODE]:

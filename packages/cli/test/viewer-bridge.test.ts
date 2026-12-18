@@ -27,6 +27,7 @@ import {
   type ViewerBridge,
   type ViewerBridgeOptions,
 } from "../src/viewer/bridge.js";
+import { buildChromiumViewerArgs, viewerWindowSizes } from "../src/viewer/launch.js";
 import { ensureViewerBridge } from "../src/viewer/bridge-daemon.js";
 import { runViewerBridge } from "../src/commands/viewer-bridge.js";
 import { buildProgram } from "../src/program.js";
@@ -947,11 +948,8 @@ function createFakeRfbServer(): {
       const chromeArgs = [
         "--headless=new",
         "--disable-gpu",
-        "--no-first-run",
-        "--no-default-browser-check",
-        `--user-data-dir=${profileDir}`,
+        ...buildChromiumViewerArgs({ url, profileDir, launchId, size: viewerWindowSizes(undefined).thumbnail }),
         ...(process.env.PICKFORGE_CHROME_NO_SANDBOX === "1" ? ["--no-sandbox"] : []),
-        url,
       ];
       let groupStopped = true;
       let stopOutcome = "not-started";
@@ -975,13 +973,25 @@ function createFakeRfbServer(): {
           child.once("close", (code, signal) => resolve(`code=${String(code)} signal=${String(signal)}`));
         });
         try {
-          const received = await Promise.race([
-            encodingsPromise,
-            closed.then((detail) => { throw new Error(`Browser exited before SetEncodings (${detail})`); }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error("Timed out waiting for viewer SetEncodings")), 15_000),
-            ),
-          ]);
+          // A cold Chromium profile can spend the entire old 15 s budget starting
+          // on a busy runner. Start the protocol deadline only once the page
+          // has opened its WebSocket and the bridge connects upstream (#597).
+          const waitForViewer = async <T>(signal: Promise<T>, ms: number, phase: string): Promise<T> => {
+            let timer: NodeJS.Timeout | undefined;
+            try {
+              return await Promise.race([
+                signal,
+                closed.then((detail) => { throw new Error(`Browser exited before ${phase} (${detail})`); }),
+                new Promise<never>((_, reject) => {
+                  timer = setTimeout(() => reject(new Error(`Timed out after ${ms} ms waiting for ${phase}`)), ms);
+                }),
+              ]);
+            } finally {
+              clearTimeout(timer);
+            }
+          };
+          await waitForViewer(once(rfbServer, "connection"), 30_000, "viewer page to connect to RFB");
+          const received = await waitForViewer(encodingsPromise, 15_000, "viewer SetEncodings after RFB connection");
           expect(received).toContain(0);
           expect(received).toContain(-223);
           expect(received).not.toContain(-239);
@@ -1026,5 +1036,5 @@ function createFakeRfbServer(): {
     } finally {
       await closeRfbServer();
     }
-  }, 25_000);
+  }, 55_000);
 });

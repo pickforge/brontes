@@ -70,6 +70,8 @@ describe("pickforge-lab desktop", () => {
       XDG_DATA_HOME: path.join(runtimeDir, "home", "data"),
       XDG_CACHE_HOME: path.join(runtimeDir, "home", "cache"),
       XDG_STATE_HOME: path.join(runtimeDir, "home", "state"),
+      XCURSOR_THEME: "pickforge-brontes",
+      XCURSOR_SIZE: "24",
       XDG_RUNTIME_DIR: runtimeDir,
       AT_SPI_BUS_ADDRESS: `unix:path=${path.join(runtimeDir, "at-spi-bus")}`,
       GTK_A11Y: "none",

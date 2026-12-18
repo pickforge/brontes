@@ -500,7 +500,14 @@ async function waitForNativeViewer(sessionId: string, host: NativeViewerHostIden
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   try {
-    while (!interrupted && processIdentityMatches({ pid: host.pid, startTicks: host.startTicks })) await sleep(100);
+    const watchId = host.resumeWatch ?? host.launchId;
+    while (!interrupted) {
+      if (processIdentityMatches(host)) { await sleep(100); continue; }
+      // A retiring host stays alive until its successor reports readiness.
+      const next = await findNativeViewerHost(sessionId);
+      if (next === undefined || next.resumeWatch !== watchId || next.launchId === host.launchId) break;
+      host = next;
+    }
     await stopping;
     if (stopFailure !== undefined) throw stopFailure;
   } finally { process.off("SIGINT", stop); process.off("SIGTERM", stop); }

@@ -65,6 +65,8 @@ describe("buildBrowserEnv", () => {
         "TMPDIR",
         "PATH",
         "WAYLAND_DISPLAY",
+        "XCURSOR_THEME",
+        "XCURSOR_SIZE",
         "LANG",
         "TZ",
       ]),

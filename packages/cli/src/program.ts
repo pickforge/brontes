@@ -154,6 +154,7 @@ function registerSessionCommands(program: Command): void {
             .choices(["chromium", "camoufox"]),
         )
         .option("--egress <spec>", "browser: direct, offline, tailscale:<node>, or wireguard:<path>")
+        .option("--url <url>", "browser: http(s) URL to open instead of about:blank")
         .addOption(
           new Option(
             "--isolation <mode>",
@@ -284,7 +285,7 @@ function registerWatchAndBrowserCommands(program: Command): void {
 
   const takeover = program
     .command("takeover")
-    .description("Inspect supervised human-takeover state for a session");
+    .description("Inspect or wait for supervised human-takeover state for a session");
 
   withJson(
     withDesktopSession(
@@ -293,6 +294,15 @@ function registerWatchAndBrowserCommands(program: Command): void {
         .description("Show whether a session is under human control"),
     ),
   ).action(lazy(() => import("./commands/takeover.js").then((m) => m.runTakeoverStatus)));
+
+  withJson(
+    withDesktopSession(
+      takeover
+        .command("wait")
+        .description("Wait until a person returns control, then exit 0; exit 1 on timeout")
+        .option("--timeout <ms>", "maximum wait in milliseconds (default 600000)"),
+    ),
+  ).action(lazy(() => import("./commands/takeover.js").then((m) => m.runTakeoverWait)));
 
   // Internal, undocumented commands spawned by pickforge-lab itself — not a
   // supported public CLI surface.
@@ -307,6 +317,8 @@ function registerWatchAndBrowserCommands(program: Command): void {
     .requiredOption("--session <id>", "session id")
     .requiredOption("--binary <path>", "native viewer binary")
     .requiredOption("--viewer-version <version>", "expected viewer version")
+    .option("--resume-watch <id>", "continue an open viewer after a nightly switch")
+    .option("--skip-nightly <version>", "do not retry a failed viewer build")
     .option("--control", "take control when the viewer is ready")
     .action(lazy(() => import("./commands/viewer-host.js").then((m) => m.runViewerHost)));
 

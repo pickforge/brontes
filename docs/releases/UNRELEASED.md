@@ -4,12 +4,26 @@
 
 ## Changes
 
+- `session create --type browser --url <url>` and MCP `session_create` `url` open that page
+  instead of `about:blank`. MCP used to drop an unknown `url` without an error.
+- `takeover wait` blocks until a person returns control, and busy errors now tell agents
+  to wait instead of ending the task.
+
+- `desktop_screenshot` and `android_screenshot` inline a preview of about 1400 vision tokens
+  instead of the full frame, which halves the cost of a 1080p desktop or phone screenshot.
+  An unchanged screen returns no image. The PNG on disk and input coordinates do not change. (#637)
+- Host-isolation browser sessions now use the host GPU for WebGL, so map and 3D apps load
+  instead of failing. Sandbox and container sessions see no GPU and keep WebGL off. (#635)
 - `session create --type browser --isolation container` runs Chrome in a hardened Docker
   container with its own sandbox. The display, the native viewer, Take control and
   DevTools stay on the host. The first run builds the browser image. Named profiles are
   not supported in this mode yet. (#621)
 - The native viewer smooths pointer movement in PiP and expanded views. Desktop drags
   now follow a continuous path and release the button on interruption when the display verifies.
+- Lab desktop and browser sessions load a Brontes cursor theme. Text and crosshair have
+  their own shape, and links, busy, drag and blocked states add a small seal to the arrow.
+  The native viewer draws the same shapes, and its click ring now glows and softens as it
+  fades. (#636)
 - MCP supports live desktop regions, checked sequences of reversible actions and
   mid-run priority changes. Single clicks return without the extra 100 ms delay.
 
@@ -33,6 +47,8 @@
   clipboard. (#366)
 - During human control, Ctrl+Shift+V and Shift+Insert paste like the native viewer's
   Paste button. The shortcut is not forwarded to the session.
+- During human control, text copied inside the session (such as with Ctrl+C) now reaches
+  the host clipboard, so it can be pasted outside the native viewer.
 - Desktop pointer input rejects out-of-bounds coordinates before sending events instead of
   letting X clamp or wrap values past 32767. (#424)
 - CLI `desktop move`, `scroll`, `double-click`, `key`, and `type` now record evidence

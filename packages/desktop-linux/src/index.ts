@@ -189,6 +189,7 @@ export {
 } from "./recording.js";
 
 export { findOnPath } from "./util.js";
+export { CURSOR_THEME_ENV, installCursorTheme } from "./cursor-theme.js";
 export { DesktopTextPreparationError } from "./x11-wire.js";
 
 export {

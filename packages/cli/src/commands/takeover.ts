@@ -1,5 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { restoreCdpBrowser } from "@pickforge/lab-browser";
-import { getTakeoverStatus, resolveDesktopCapableSession } from "@pickforge/lab-core";
+import { checkHumanLeaseBusy, getTakeoverStatus, resolveDesktopCapableSession } from "@pickforge/lab-core";
 import { runTakeoverWatchdogLoop } from "@pickforge/lab-desktop-linux";
 import {
   parseIntArg,
@@ -44,6 +45,45 @@ export async function takeoverStatus(
 
 export async function runTakeoverStatus(opts: TakeoverStatusOptions): Promise<number> {
   return runReported(opts, () => takeoverStatus(opts));
+}
+
+export interface TakeoverWaitOptions extends TakeoverStatusOptions {
+  timeout?: string;
+}
+
+/** Block until no human lease is active, so an agent resumes when control returns. */
+export async function takeoverWait(opts: TakeoverWaitOptions): Promise<CommandResult> {
+  const record = await resolveDesktopCapableSession(opts.session, {
+    projectDir: resolveProjectDir(opts),
+  });
+  const timeoutMs = opts.timeout === undefined ? 600_000 : parseIntArg(opts.timeout, "--timeout");
+  const deadline = Date.now() + timeoutMs;
+  let since: number | undefined;
+  let gap = 25;
+  for (;;) {
+    const lease = await checkHumanLeaseBusy(record.id);
+    if (lease === undefined) break;
+    since ??= Date.parse(lease.createdAt);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return {
+        data: { sessionId: record.id, outcome: "timeout" },
+        errors: [`session ${record.id} is still under human control after ${timeoutMs} ms`],
+      };
+    }
+    await delay(Math.min(gap, remaining));
+    gap = Math.min(gap * 2, 250);
+  }
+  const heldMs = since === undefined ? 0 : Math.max(0, Date.now() - since);
+  const browser = record.type === "browser" && since !== undefined ? { browserRelaunched: true } : {};
+  return {
+    data: { sessionId: record.id, outcome: "returned", heldMs, ...browser },
+    lines: [`session ${record.id} is back under agent control`],
+  };
+}
+
+export async function runTakeoverWait(opts: TakeoverWaitOptions): Promise<number> {
+  return runReported(opts, () => takeoverWait(opts));
 }
 
 export interface TakeoverWatchdogOptions {
