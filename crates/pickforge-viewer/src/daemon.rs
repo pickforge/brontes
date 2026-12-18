@@ -117,7 +117,12 @@ impl TileGrid {
                 let ry = (row as u32) * TILE_SIZE;
                 let end_x = ((col as u32) * TILE_SIZE).min(self.width);
                 let rh = TILE_SIZE.min(self.height.saturating_sub(ry));
-                runs.push(Rect::new(rx as i32, ry as i32, end_x.saturating_sub(rx), rh));
+                runs.push(Rect::new(
+                    rx as i32,
+                    ry as i32,
+                    end_x.saturating_sub(rx),
+                    rh,
+                ));
             }
         }
         (runs, count)
@@ -317,7 +322,10 @@ impl DaemonState {
     }
 
     fn drain_damage(&mut self) -> Result<u64, String> {
-        let rects = self.capture.drain_damage_rects().map_err(|e| e.to_string())?;
+        let rects = self
+            .capture
+            .drain_damage_rects()
+            .map_err(|e| e.to_string())?;
         let count = rects.len() as u64;
         for rect in rects {
             self.tiles.mark_rect(rect);
@@ -390,9 +398,7 @@ impl DaemonState {
     fn check_point(&self, x: i32, y: i32) -> Result<(), String> {
         let (w, h) = self.capture.size();
         if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
-            return Err(format!(
-                "point ({x}, {y}) is outside the {w}x{h} screen"
-            ));
+            return Err(format!("point ({x}, {y}) is outside the {w}x{h} screen"));
         }
         Ok(())
     }
@@ -478,7 +484,8 @@ impl DaemonState {
                 .wait_changed(&baseline_digest, timeout_ms, client_fd)
                 .map_err(|e| (None, e)),
             Request::Move { x, y } => {
-                self.check_point(x, y).map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
+                self.check_point(x, y)
+                    .map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
                 if client_disconnected(client_fd) {
                     return Err((Some("CANCELLED"), "client disconnected".into()));
                 }
@@ -488,7 +495,8 @@ impl DaemonState {
             }
             Request::Click { x, y, button } => {
                 let btn = validate_button(button.unwrap_or(1)).map_err(|e| (None, e))?;
-                self.check_point(x, y).map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
+                self.check_point(x, y)
+                    .map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
                 if client_disconnected(client_fd) {
                     return Err((Some("CANCELLED"), "client disconnected".into()));
                 }
@@ -509,9 +517,13 @@ impl DaemonState {
                 let btn = validate_button(button.unwrap_or(1)).map_err(|e| (None, e))?;
                 let interval = interval_ms.unwrap_or(100);
                 if interval > MAX_DOUBLE_CLICK_INTERVAL_MS {
-                    return Err((None, format!("intervalMs exceeds {MAX_DOUBLE_CLICK_INTERVAL_MS}")));
+                    return Err((
+                        None,
+                        format!("intervalMs exceeds {MAX_DOUBLE_CLICK_INTERVAL_MS}"),
+                    ));
                 }
-                self.check_point(x, y).map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
+                self.check_point(x, y)
+                    .map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
                 if client_disconnected(client_fd) {
                     return Err((Some("CANCELLED"), "client disconnected".into()));
                 }
@@ -519,7 +531,9 @@ impl DaemonState {
                     inj.motion(x, y)?;
                     inj.button_number(btn, true)?;
                     inj.button_number(btn, false)?;
-                    if interval > 0 && sleep_watching_client(client_fd, Duration::from_millis(interval)) {
+                    if interval > 0
+                        && sleep_watching_client(client_fd, Duration::from_millis(interval))
+                    {
                         return Err(crate::input::InjectError::Request("cancelled".into()));
                     }
                     inj.button_number(btn, true)?;
@@ -584,10 +598,8 @@ impl DaemonState {
                 if client_disconnected(client_fd) {
                     return Err((Some("CANCELLED"), "client disconnected".into()));
                 }
-                self.with_brief_grant(Duration::from_secs(60), |inj| {
-                    inj.bind_text(&text)
-                })
-                .map_err(|e| (Some("PREPARE_FAILED"), e))?;
+                self.with_brief_grant(Duration::from_secs(60), |inj| inj.bind_text(&text))
+                    .map_err(|e| (Some("PREPARE_FAILED"), e))?;
                 self.with_brief_grant(Duration::from_secs(60), |inj| {
                     inj.type_text_cancellable(&text, || client_disconnected(client_fd))
                 })
@@ -725,7 +737,9 @@ impl DaemonState {
             }
             let until_stable = stable_dur.saturating_sub(quiet);
             let until_deadline = deadline.saturating_duration_since(now);
-            let wait = until_stable.min(until_deadline).min(Duration::from_millis(250));
+            let wait = until_stable
+                .min(until_deadline)
+                .min(Duration::from_millis(250));
             let ev = poll_x11_or_client_hup(self.capture.x11_fd(), client_fd, wait);
             if ev.client_closed || STOP_SIGNALED.load(Ordering::SeqCst) {
                 return Err("client disconnected during waitStable".into());
@@ -818,7 +832,9 @@ fn send_wheel_axis(
     let steps = delta.unsigned_abs();
     for step in 0..steps {
         if step > 0 && sleep_watching_client(client_fd, SCROLL_STEP_DELAY) {
-            return Err(crate::input::InjectError::Request("scroll cancelled".into()));
+            return Err(crate::input::InjectError::Request(
+                "scroll cancelled".into(),
+            ));
         }
         inj.button_number(button, true)?;
         inj.button_number(button, false)?;
@@ -1307,7 +1323,11 @@ mod tests {
         let mut expected = Sha256::new();
         expected.update(b"2x1\0");
         expected.update([0x11, 0x22, 0x33, 0xaa, 0xbb, 0xcc]);
-        let hex: String = expected.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = expected
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert_eq!(hash_frame_rgb8(&frame), hex);
     }
 
