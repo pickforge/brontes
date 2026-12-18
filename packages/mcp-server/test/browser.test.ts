@@ -50,11 +50,13 @@ describe.skipIf(!hasXvfb)("MCP browser lifecycle", () => {
     expect(tools.some((tool) => tool.name === "profile_delete")).toBe(false);
     expect(tools.find((tool) => tool.name === "session_create")?.inputSchema.properties).toHaveProperty("profile");
     const created = parseToolJson(await lab.client.callTool({
-      name: "session_create", arguments: { type: "browser", profile: "ops" },
+      name: "session_create", arguments: { type: "browser", profile: "ops", url: "https://example.com/start" },
     }));
     expect(created.ok).toBe(true);
     const session = created.sessions[0];
     expect(session.profileDir).toBe(path.join(dirs.home, "profiles", "ops"));
+    const argv = JSON.parse(fs.readFileSync(path.join(session.profileDir, "fake-chrome-argv.json"), "utf8")) as string[];
+    expect(argv.at(-1)).toBe("https://example.com/start");
     const profiles = parseToolJson(await lab.client.callTool({ name: "profile_list", arguments: {} })).profiles;
     expect(profiles[0]).toMatchObject({ name: "ops", holdingSession: session.id });
     const refused = parseToolJson(await lab.client.callTool({
@@ -70,6 +72,10 @@ describe.skipIf(!hasXvfb)("MCP browser lifecycle", () => {
     }));
     expect(wrongType.ok).toBe(false);
     expect(wrongType.errors.join()).toContain("profile requires type browser");
+    const urlOnDesktop = parseToolJson(await lab.client.callTool({
+      name: "session_create", arguments: { type: "desktop", url: "https://example.com/" },
+    }));
+    expect(urlOnDesktop.errors.join()).toContain("url requires type browser");
     const invalid = await lab.client.callTool({ name: "session_create", arguments: { type: "browser", profile: "../ops" } });
     expect(invalid.isError).toBe(true);
     await lab.client.callTool({ name: "session_destroy", arguments: { all: true } });

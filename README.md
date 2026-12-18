@@ -590,6 +590,7 @@ when evidence is disabled. See [SECURITY.md](SECURITY.md#recorded-evidence-and-s
 ```sh
 pickforge-lab watch --session <id> --control   # pause the agent, take a temporary writable viewer
 pickforge-lab takeover status --session <id>   # check whether a session is under human control
+pickforge-lab takeover wait --session <id>     # block until the person returns control (MCP: takeover_wait)
 ```
 
 Clicking **Take control** in the native viewer pauses Pickforge-managed agent activity;
@@ -670,7 +671,8 @@ socket (no TCP port), and VNC stays loopback-only and read-only by default. Neit
 restricts outbound traffic.
 
 Use `pickforge-lab session create --type browser --profile ops` to keep logins between
-sessions (MCP `session_create` accepts `profile: "ops"` with `type: "browser"`). Profiles
+sessions (MCP `session_create` accepts `profile: "ops"` with `type: "browser"`). Add
+`--url <url>` (MCP `url`) to open an http(s) page instead of `about:blank`. Profiles
 live in `~/.pickforge/lab/profiles/<name>` under the same `PICKFORGE_HOME` override as
 sessions. Names must match `[a-z0-9][a-z0-9-]{0,31}`. Profile directories use mode `0700`;
 Pickforge refuses symlinks, foreign owners, and group or other permission bits.
@@ -884,7 +886,7 @@ pickforge-lab agents add --name my-agent --mcp-command "pickforge-lab mcp serve"
 | Setup | `doctor`, `init`, `setup lab-user`, `setup android` |
 | Sessions | `session create [--title <text>]`, `session status [id]`, `session title <id> <text\|--clear>`, `session destroy <id\|--all>`, `session prune --older-than <duration>\|--all-stopped` |
 | Watch | `watch [--session <id>]` prefers matching native viewer; `--control` starts with control and falls back to external VNC |
-| Takeover | `takeover status [--session <id>]` |
+| Takeover | `takeover status [--session <id>]`, `takeover wait [--session <id>] [--timeout <ms>]` |
 | Desktop | `desktop windows`, `desktop focus --id <id>` / `--name <name>`, `desktop launch <cmd>`, `desktop exec <cmd>`, `desktop env`, `desktop screenshot`, `desktop wait`, `desktop click <x> <y>`, `desktop move <x> <y>`, `desktop scroll <deltaX> <deltaY>`, `desktop drag <fromX> <fromY> <toX> <toY>`, `desktop double-click <x> <y>`, `desktop type <text>`, `desktop key <keys>` |
 | Android | `android start`, `android install-apk <apk> [--wait-ready <s>]`, `android launch-app <pkg> [--wait-ready <s>]`, `android screenshot`, `android tap <x> <y>`, `android swipe <x1> <y1> <x2> <y2> [durationMs]`, `android type <text>`, `android back`, `android home`, `android ui-tree`, `android logcat`, `android adb [args...]` |
 | Artifacts | `artifacts list`, `artifacts open <runId>`, `artifacts report [runId]` (shareable HTML path and size; JSON includes `shareReportPath`, `shareReportBytes`, `reportPath`, `outcome`, `device`), `artifacts export [runId]` (glyph frames, pointer track, optional `--video` slideshow) |
