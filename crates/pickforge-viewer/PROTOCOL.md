@@ -38,9 +38,9 @@ pickforge-viewer \
   Sanitized like `--label` and capped at 80 characters. Empty after sanitization means no
   title.
 - Required flags: all flags except `--thumbnail-width`, `--label`, and `--title`.
-- Host environment: window creation and Paste use the caller's `WAYLAND_DISPLAY` or
-  `DISPLAY` with normal authorization. The session display is used strictly for capture and
-  input.
+- Host environment: window creation, Paste, and Copy use the caller's `WAYLAND_DISPLAY` or
+  `DISPLAY` with normal authorization. The session display is used strictly for capture,
+  input, and reading the session `CLIPBOARD` for Copy.
 
 Other entry points:
 
@@ -166,7 +166,10 @@ fails.
   clipboard. The viewer watches the session `CLIPBOARD` owner through XFixes and, when an
   app takes it, reads UTF-8 text (up to 1 MiB within 1 s, no INCR) and offers it on the
   host through Wayland data-control or an X11 `CLIPBOARD` owner. Copies without a live
-  grant stay in the session. Shows `"Copied"`, `"Too long to copy"`, or
+  grant stay in the session: each new grant sends a client message on the session display,
+  and only owner changes the X server orders after it count. A copy reads only from the
+  owner that took the selection, and control loss stops it before it offers anything. A
+  copy made while another runs waits for it. Shows `"Copied"`, `"Too long to copy"`, or
   `"Copy unavailable"`; a copy without text, such as an image, shows nothing. Copy emits
   no event and never sends text over stdio.
 - **Attention banner:** sits below the bar at the top of the image. Wraps up to three lines

@@ -221,7 +221,7 @@ impl PasteStop {
 
     /// Runs `step` unless the paste has stopped, and keeps a stop from
     /// returning until `step` ends.
-    fn while_wanted<T>(&self, step: impl FnOnce() -> T) -> Result<T, Refusal> {
+    pub(crate) fn while_wanted<T>(&self, step: impl FnOnce() -> T) -> Result<T, Refusal> {
         let _step = self.lock();
         if self.is_stopped() {
             return Err(Refusal::Unavailable);
@@ -326,20 +326,28 @@ pub fn read_x11(
         timeout,
         MAX_PASTE_BYTES,
         stopped,
+        None,
     )?)
 }
 
 /// Reads CLIPBOARD as UTF8_STRING bytes, at most `max` of them, without
-/// checking their encoding.
+/// checking their encoding. With `from` set to an owner window and the time
+/// it took the selection, a selection that another owner holds now is
+/// nothing to read, and the conversion asks for that time.
 pub fn read_x11_bytes(
     conn: &RustConnection,
     screen: usize,
     timeout: Duration,
     max: usize,
     stopped: &PasteStop,
+    from: Option<(u32, u32)>,
 ) -> Result<Zeroizing<Vec<u8>>, Refusal> {
     let deadline = Instant::now() + timeout;
     let atoms = Atoms::intern(conn)?;
+    let ask = Ask {
+        max,
+        time: selection_time(conn, &atoms, from, stopped)?,
+    };
     let root = conn
         .setup()
         .roots
@@ -361,10 +369,39 @@ pub fn read_x11_bytes(
         &CreateWindowAux::new(),
     )
     .map_err(unavailable)?;
-    let result = convert(conn, window, &atoms, deadline, max, stopped);
+    let result = convert(conn, window, &atoms, deadline, ask, stopped);
     let _ = conn.destroy_window(window);
     let _ = conn.flush();
     result
+}
+
+/// What one conversion asks for: at most `max` bytes, at `time`.
+#[derive(Debug, Clone, Copy)]
+struct Ask {
+    max: usize,
+    time: u32,
+}
+
+/// The time to convert at. With `from`, the selection must still belong to
+/// that owner window, and the time is when it took the selection.
+fn selection_time(
+    conn: &RustConnection,
+    atoms: &Atoms,
+    from: Option<(u32, u32)>,
+    stopped: &PasteStop,
+) -> Result<u32, Refusal> {
+    let Some((owner, time)) = from else {
+        return Ok(CURRENT_TIME);
+    };
+    let now = stopped
+        .while_wanted(|| conn.get_selection_owner(atoms.clipboard)?.reply())?
+        .map_err(unavailable)?
+        .owner;
+    if now == owner {
+        Ok(time)
+    } else {
+        Err(Refusal::Empty)
+    }
 }
 
 fn convert(
@@ -372,18 +409,13 @@ fn convert(
     window: u32,
     atoms: &Atoms,
     deadline: Instant,
-    max: usize,
+    ask: Ask,
     stopped: &PasteStop,
 ) -> Result<Zeroizing<Vec<u8>>, Refusal> {
+    let Ask { max, time } = ask;
     still_wanted(stopped)?;
-    conn.convert_selection(
-        window,
-        atoms.clipboard,
-        atoms.utf8,
-        atoms.property,
-        CURRENT_TIME,
-    )
-    .map_err(unavailable)?;
+    conn.convert_selection(window, atoms.clipboard, atoms.utf8, atoms.property, time)
+        .map_err(unavailable)?;
     conn.flush().map_err(unavailable)?;
     wait_notify(conn, window, deadline)?;
     let long_length = (max / 4 + 1) as u32;

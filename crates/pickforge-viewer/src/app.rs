@@ -144,7 +144,7 @@ enum UserEvent {
     /// Type the next part of the paste.
     PasteStep,
     /// An app in the session took the CLIPBOARD.
-    SessionCopied,
+    SessionCopied(session_copy::Owned),
     /// The copy to the host clipboard finished.
     Copied(Result<(), Refusal>),
 }
@@ -265,20 +265,12 @@ pub fn run(config: Config) -> i32 {
     };
 
     // Only a human with control copies out, so a watch-only viewer skips it.
-    if injector.is_some() {
-        let proxy = event_loop.create_proxy();
-        let display = config.display;
-        thread::spawn(move || {
-            let copied = || {
-                let _ = proxy.send_event(UserEvent::SessionCopied);
-            };
-            if let Err(e) = session_copy::watch(display, copied) {
-                log(&format!("copying to the host stopped: {e}"));
-            }
-        });
-    }
+    let copy_marker = injector
+        .as_ref()
+        .and_then(|_| start_copy_watch(config.display, &event_loop));
 
     let mut app = App::new(config, session, shared, control, capture_pending, injector);
+    app.copy_marker = copy_marker;
     app.proxy = Some(event_loop.create_proxy());
     event_loop.set_control_flow(ControlFlow::Wait);
     if let Err(e) = event_loop.run_app(&mut app) {
@@ -289,6 +281,30 @@ pub fn run(config: Config) -> i32 {
         );
     }
     app.exit.unwrap_or(0)
+}
+
+/// Starts the session CLIPBOARD watch and returns its grant marker.
+fn start_copy_watch(
+    display: u32,
+    event_loop: &EventLoop<UserEvent>,
+) -> Option<session_copy::Marker> {
+    let (watch, marker) = match session_copy::connect(display) {
+        Ok(pair) => pair,
+        Err(e) => {
+            log(&format!("copying to the host is unavailable: {e}"));
+            return None;
+        }
+    };
+    let proxy = event_loop.create_proxy();
+    thread::spawn(move || {
+        let copied = |owned| {
+            let _ = proxy.send_event(UserEvent::SessionCopied(owned));
+        };
+        if let Err(e) = watch.run(copied) {
+            log(&format!("copying to the host stopped: {e}"));
+        }
+    });
+    Some(marker)
 }
 
 /// Reads host commands until end of file, then makes sure the process
@@ -400,6 +416,16 @@ struct App {
     paste_worker: Option<thread::JoinHandle<()>>,
     /// The latest copy's thread. No second copy starts while it runs.
     copy_worker: Option<thread::JoinHandle<()>>,
+    /// Set when the latest copy must offer nothing, such as after control ends.
+    copy_stop: Arc<PasteStop>,
+    /// A copy made while another ran. It starts when that one finishes.
+    copy_pending: Option<session_copy::Owned>,
+    /// Marks each new grant for the session CLIPBOARD watch.
+    copy_marker: Option<session_copy::Marker>,
+    /// The latest grant mark. Only owner changes after it are copied.
+    copy_epoch: u32,
+    /// The lease `copy_epoch` marks, while it is live.
+    copy_lease: Option<String>,
     /// The window's data device, on Wayland without data-control.
     data_device: Option<DataDevice>,
     /// True while the window has keyboard focus, as of the last window
@@ -494,6 +520,11 @@ impl App {
             paste_stop: Arc::new(PasteStop::stopped()),
             paste_worker: None,
             copy_worker: None,
+            copy_stop: Arc::new(PasteStop::stopped()),
+            copy_pending: None,
+            copy_marker: None,
+            copy_epoch: 0,
+            copy_lease: None,
             data_device: None,
             focused: false,
             status: Some(StatusCode::Connecting),
@@ -1254,7 +1285,32 @@ impl App {
             self.clear_agent_motion();
         }
         self.pressed = None;
+        self.mark_copy_grant();
         self.relayout();
+    }
+
+    /// Stops any copy when the lease changes, and marks a new lease for the
+    /// watch, so only owner changes made under it are copied.
+    fn mark_copy_grant(&mut self) {
+        let lease = self
+            .controller
+            .controlling()
+            .then(|| self.controller.lease_id().map(str::to_owned))
+            .flatten();
+        if lease == self.copy_lease {
+            return;
+        }
+        self.copy_stop.stop();
+        self.copy_pending = None;
+        self.copy_lease = lease;
+        if self.copy_lease.is_some() {
+            self.copy_epoch = self.copy_epoch.wrapping_add(1).max(1);
+            if let Some(marker) = &self.copy_marker {
+                if !marker.mark(self.copy_epoch) {
+                    log("copying to the host cannot mark the grant");
+                }
+            }
+        }
     }
 
     /// Applies a grant that expired since the last loop turn.
@@ -1405,28 +1461,39 @@ impl App {
         }
     }
 
-    /// An app in the session took the CLIPBOARD. Under a live grant, a
-    /// worker thread copies its text to the host clipboard.
-    fn start_copy(&mut self) {
+    /// An app in the session took the CLIPBOARD. When that happened under
+    /// the live grant, a worker thread copies its text to the host
+    /// clipboard. A copy made while another runs waits for it.
+    fn start_copy(&mut self, owned: session_copy::Owned) {
         self.sync_control();
-        if !self.controller.controlling() {
+        if self.copy_lease.is_none() || owned.epoch != self.copy_epoch {
             return;
         }
         if self.copy_worker.as_ref().is_some_and(|w| !w.is_finished()) {
+            self.copy_pending = Some(owned);
             return;
         }
         let Some(proxy) = self.proxy.clone() else {
             return;
         };
+        let stop = Arc::new(PasteStop::default());
+        self.copy_stop = Arc::clone(&stop);
         let (display, backend) = (self.config.display, self.backend);
         self.copy_worker = Some(thread::spawn(move || {
-            let result = session_copy::copy(display, backend);
+            let result = session_copy::copy(display, backend, owned, &stop);
             let _ = proxy.send_event(UserEvent::Copied(result));
         }));
     }
 
-    /// Confirms a copy. A copy without text, such as an image, says nothing.
+    /// Confirms a copy and starts the one that waited for it. A copy
+    /// without text, such as an image, says nothing.
     fn on_copied(&mut self, result: Result<(), Refusal>) {
+        if let Some(next) = self.copy_pending.take() {
+            if let Some(worker) = self.copy_worker.take() {
+                let _ = worker.join();
+            }
+            self.start_copy(next);
+        }
         let note = match result {
             Ok(()) => Note::Copied,
             Err(Refusal::Empty) => return,
@@ -2200,7 +2267,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::StdinClosed => self.quit(),
             UserEvent::Clipboard { id, result } => self.on_clipboard(id, result),
             UserEvent::PasteStep => self.paste_step(),
-            UserEvent::SessionCopied => self.start_copy(),
+            UserEvent::SessionCopied(owned) => self.start_copy(owned),
             UserEvent::Copied(result) => self.on_copied(result),
         }
         if self.exit.is_some() {

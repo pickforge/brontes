@@ -126,7 +126,10 @@ During control, a copy inside the session also reaches the host clipboard:
 
 - The viewer watches the session CLIPBOARD owner through XFixes. It reads the text only
   when an app there takes the CLIPBOARD during a live grant, so copies the agent makes
-  without a human in control stay in the session.
+  without a human in control stay in the session. Each new grant sends a client message
+  through the session X server, which orders it after every earlier owner change, so a
+  late event from before the grant never counts. A read refuses a selection that another
+  owner took since, and control loss stops a copy before it offers anything.
 - Reads UTF-8 text only (up to 1 MiB within 1 s), rejecting INCR transfers and other
   formats, and makes it the host clipboard: through data-control on Wayland, or by owning
   `CLIPBOARD` on the host X11 display until another client takes it. Wayland compositors
