@@ -156,7 +156,8 @@ async function configProvider(ctx: HyprlandContext): Promise<"lua" | "hyprlang" 
 
 /**
  * The Hyprland instance this process runs under, when the adapter applies:
- * `HYPRLAND_INSTANCE_SIGNATURE` and `XDG_RUNTIME_DIR` are set, an absolute
+ * `XDG_RUNTIME_DIR` is set, the instance comes from
+ * `HYPRLAND_INSTANCE_SIGNATURE` or from `WAYLAND_DISPLAY`, an absolute
  * hyprctl is on PATH, and the instance uses the Lua or the hyprlang config
  * provider. Anything else gets an ordinary window.
  */
@@ -180,39 +181,38 @@ function isScriptShim(binaryPath: string): boolean {
 }
 
 /**
- * The instance that serves `WAYLAND_DISPLAY`, for an agent shell that kept the
- * Wayland socket but lost `HYPRLAND_INSTANCE_SIGNATURE`. Without a Wayland
- * display there is no compositor to guess.
+ * The live instance that owns `WAYLAND_DISPLAY`, for a process that lost
+ * `HYPRLAND_INSTANCE_SIGNATURE`, as agent shells often do. Each instance's
+ * `hyprland.lock` holds its pid and then its Wayland socket name. Only one
+ * live match counts.
  */
-async function instanceForWaylandDisplay(hyprctl: string, xdgRuntimeDir: string, env: EnvLike): Promise<string | undefined> {
-  if (env.WAYLAND_DISPLAY === undefined || env.WAYLAND_DISPLAY === "") return undefined;
-  const display = path.basename(env.WAYLAND_DISPLAY);
-  const result = await runCommand(hyprctl, ["-j", "instances"], {
-    env: { XDG_RUNTIME_DIR: xdgRuntimeDir },
-    timeoutMs: HYPRCTL_TIMEOUT_MS,
-    maxOutputBytes: HYPRCTL_MAX_OUTPUT,
-  });
-  if (!result.ok || result.stdoutTruncated) return undefined;
-  let parsed: unknown;
+function instanceForWaylandDisplay(xdgRuntimeDir: string, display: string | undefined): string | undefined {
+  if (display === undefined || !/^[A-Za-z0-9_.-]+$/.test(display)) return undefined;
+  let entries: string[];
   try {
-    parsed = JSON.parse(result.stdout);
+    entries = fs.readdirSync(path.join(xdgRuntimeDir, "hypr"));
   } catch {
     return undefined;
   }
-  if (!Array.isArray(parsed)) return undefined;
-  const matches = parsed.filter((entry): entry is { instance: string } =>
-    isRecord(entry) && typeof entry.instance === "string" && INSTANCE_PATTERN.test(entry.instance) &&
-    entry.wl_socket === display);
-  return matches.length === 1 ? matches[0].instance : undefined;
+  const matches = entries.filter((entry) => {
+    if (!INSTANCE_PATTERN.test(entry)) return false;
+    try {
+      const [pid, socket] = fs.readFileSync(path.join(xdgRuntimeDir, "hypr", entry, "hyprland.lock"), "utf8").split("\n");
+      return socket === display && /^[1-9][0-9]*$/.test(pid ?? "") && fs.existsSync(`/proc/${pid}`);
+    } catch {
+      return false;
+    }
+  });
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export async function detectHyprland(env: EnvLike = process.env): Promise<HyprlandContext | undefined> {
   const xdgRuntimeDir = env.XDG_RUNTIME_DIR;
   if (xdgRuntimeDir === undefined || !path.isAbsolute(xdgRuntimeDir)) return undefined;
+  const instance = env.HYPRLAND_INSTANCE_SIGNATURE ?? instanceForWaylandDisplay(xdgRuntimeDir, env.WAYLAND_DISPLAY);
+  if (instance === undefined || !INSTANCE_PATTERN.test(instance)) return undefined;
   const hyprctl = findOnPath("hyprctl", env);
   if (hyprctl === null || !path.isAbsolute(hyprctl)) return undefined;
-  const instance = env.HYPRLAND_INSTANCE_SIGNATURE ?? await instanceForWaylandDisplay(hyprctl, xdgRuntimeDir, env);
-  if (instance === undefined || !INSTANCE_PATTERN.test(instance)) return undefined;
   const forceSubprocess =
     readPickforgeEnv(env, "HYPRLAND_TRANSPORT") === "subprocess" ||
     (fs.existsSync(hyprlandSocketPath({ instance, xdgRuntimeDir })) && isScriptShim(hyprctl));

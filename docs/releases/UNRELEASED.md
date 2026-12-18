@@ -8,8 +8,6 @@
   instead of `about:blank`. MCP used to drop an unknown `url` without an error.
 - `takeover wait` blocks until a person returns control, and busy errors now tell agents
   to wait instead of ending the task.
-- The native viewer finds Hyprland from `WAYLAND_DISPLAY` when an agent shell lacks
-  `HYPRLAND_INSTANCE_SIGNATURE`, so PiP placement, Collapse and Fullscreen work there.
 
 - `desktop_screenshot` and `android_screenshot` inline a preview of about 1400 vision tokens
   instead of the full frame, which halves the cost of a 1080p desktop or phone screenshot.

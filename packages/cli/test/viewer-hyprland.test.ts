@@ -209,6 +209,14 @@ describe("detectHyprland", () => {
     fakes.setState({ status: { configProvider: "lua" } });
     expect(await detectHyprland(env())).toStrictEqual({ hyprctl, instance: "abc_123", xdgRuntimeDir: path.join(root, "runtime") });
     expect(await detectHyprland(env({ HYPRLAND_INSTANCE_SIGNATURE: undefined }))).toBeUndefined();
+    // An agent shell can lose the signature; the live lock that owns WAYLAND_DISPLAY supplies it.
+    const lock = path.join(root, "runtime", "hypr", "abc_123");
+    fs.mkdirSync(lock, { recursive: true });
+    fs.writeFileSync(path.join(lock, "hyprland.lock"), `${process.pid}\nwayland-1\n`);
+    const unsigned = { HYPRLAND_INSTANCE_SIGNATURE: undefined, WAYLAND_DISPLAY: "wayland-1" };
+    expect(await detectHyprland(env(unsigned))).toStrictEqual(await detectHyprland(env()));
+    expect(await detectHyprland(env({ ...unsigned, WAYLAND_DISPLAY: "wayland-2" }))).toBeUndefined();
+    fs.rmSync(path.join(root, "runtime", "hypr"), { recursive: true });
     expect(await detectHyprland(env({ HYPRLAND_INSTANCE_SIGNATURE: "a/b" }))).toBeUndefined();
     expect(await detectHyprland(env({ XDG_RUNTIME_DIR: undefined }))).toBeUndefined();
     expect(await detectHyprland(env({ XDG_RUNTIME_DIR: "relative" }))).toBeUndefined();
@@ -219,20 +227,6 @@ describe("detectHyprland", () => {
       xdg: path.join(root, "runtime"),
       sig: "abc_123",
     });
-  });
-
-  it("finds the instance of WAYLAND_DISPLAY when an agent shell lost the signature", async () => {
-    const instances = [
-      { instance: "abc_123", wl_socket: "wayland-1" },
-      { instance: "def_456", wl_socket: "wayland-2" },
-    ];
-    fakes.setState({ status: { configProvider: "lua" }, instances });
-    const lost = { HYPRLAND_INSTANCE_SIGNATURE: undefined };
-    const found = { hyprctl, instance: "abc_123", xdgRuntimeDir: path.join(root, "runtime") };
-    expect(await detectHyprland(env({ ...lost, WAYLAND_DISPLAY: "wayland-1" }))).toStrictEqual(found);
-    expect(await detectHyprland(env({ ...lost, WAYLAND_DISPLAY: "wayland-9" }))).toBeUndefined();
-    fakes.setState({ status: { configProvider: "lua" }, instances: instances.slice(0, 1) });
-    expect(await detectHyprland(env(lost))).toBeUndefined();
   });
 
   it("applies to a hyprlang config, and to 0.53 and 0.54, which lack the status request", async () => {
