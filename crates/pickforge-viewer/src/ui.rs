@@ -1229,7 +1229,8 @@ pub struct Tooltip {
 
 impl Tooltip {
     /// Places the bubble above or below `anchor`, toward the middle of
-    /// `bounds`, or beside it when neither fits. It stays inside `bounds`.
+    /// `bounds`, or beside it when neither fits. It stays inside `bounds`,
+    /// and is `None` when it would cover `anchor`.
     pub fn layout(
         anchor: Rect,
         label: &str,
@@ -1272,7 +1273,12 @@ impl Tooltip {
             let y = center_y - h as i32 / 2;
             Rect::new(x.clamp(left, right), y.clamp(top, bottom), w, h)
         };
-        Some(Tooltip { rect, label })
+        // A bubble clamped over its own button would hide it.
+        let covers = rect.x < anchor.right()
+            && anchor.x < rect.right()
+            && rect.y < anchor.bottom()
+            && anchor.y < rect.bottom();
+        (!covers).then_some(Tooltip { rect, label })
     }
 
     /// Draws the bubble at `opacity` from 0.0 to 1.0.

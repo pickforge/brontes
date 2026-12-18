@@ -1509,6 +1509,9 @@ impl App {
     }
 
     fn on_mouse(&mut self, state: ElementState, button: MouseButton) {
+        if state == ElementState::Pressed {
+            self.set_tip(Tip::Off);
+        }
         if self.forward_button(state, button) {
             return;
         }
