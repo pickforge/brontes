@@ -16,6 +16,7 @@ import {
   createChromiumCdpDriver,
   detectCamoufoxBinary,
   requireCamoufoxBinary,
+  writeCamoufoxEgressPrefs,
 } from "../src/engines.js";
 import { createBrowserSession, destroyBrowserSession, getBrowserSessionStatus } from "../src/session.js";
 import {
@@ -115,6 +116,81 @@ describe("browser engines and takeover quiescence", () => {
     expect(built.args).toContain("--profile");
     expect(built.args).toContain("/home/lab-profile");
     expect(built.args.at(-1)).toBe("https://example.com");
+    for (const startUrl of ["file:///etc/passwd", "--profile=/tmp/other"]) {
+      expect(() =>
+        buildCamoufoxSandboxCommand({
+          binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
+          camoufox: { binaryPath: bin, bundleDir },
+          sessionId: "browser-1",
+          display: ":210",
+          homeDir,
+          profileDir,
+          camouConfig: {},
+          resolvConf: { hostPath: resolv },
+          startUrl,
+        }),
+      ).toThrow(/start URL/);
+    }
+  });
+
+  it("routes Camoufox through the sandbox SOCKS5 port and clears the prefs on a later direct launch", () => {
+    const profileDir = path.join(tmp, "camou-profile");
+    fs.mkdirSync(profileDir);
+    const userJs = path.join(profileDir, "user.js");
+    writeCamoufoxEgressPrefs(profileDir, undefined);
+    expect(fs.existsSync(userJs)).toBe(false);
+
+    // The profile's own proxy and WebRTC prefs are saved before the first proxy launch.
+    const prefsJs = path.join(profileDir, "prefs.js");
+    fs.writeFileSync(
+      prefsJs,
+      'user_pref("browser.startup.page", 3);\nuser_pref("network.proxy.http", "corp.example");\nuser_pref("media.peerconnection.ice.no_host", false);\n',
+    );
+    writeCamoufoxEgressPrefs(profileDir, 1080);
+    const prefs = fs.readFileSync(userJs, "utf8");
+    for (const line of [
+      'user_pref("network.proxy.type", 1);',
+      'user_pref("network.proxy.socks", "127.0.0.1");',
+      'user_pref("network.proxy.socks_port", 1080);',
+      'user_pref("network.proxy.socks_remote_dns", true);',
+      'user_pref("network.proxy.share_proxy_settings", false);',
+      'user_pref("network.proxy.http", "");',
+      'user_pref("network.proxy.ssl_port", 0);',
+      'user_pref("network.trr.mode", 5);',
+      'user_pref("media.peerconnection.ice.proxy_only", true);',
+    ]) {
+      expect(prefs).toContain(line);
+    }
+    // Firefox copies user.js values into prefs.js; the next proxy launch keeps the first snapshot.
+    fs.writeFileSync(
+      prefsJs,
+      'user_pref("browser.startup.page", 3);\nuser_pref("network.proxy.http", "");\nuser_pref("network.proxy.type", 1);\n',
+    );
+    writeCamoufoxEgressPrefs(profileDir, 1080);
+    // A direct launch restores the profile's own values and drops the rest.
+    writeCamoufoxEgressPrefs(profileDir, undefined);
+    expect(fs.existsSync(userJs)).toBe(false);
+    expect(fs.readFileSync(prefsJs, "utf8")).toBe(
+      'user_pref("browser.startup.page", 3);\nuser_pref("network.proxy.http", "corp.example");\nuser_pref("media.peerconnection.ice.no_host", false);\n',
+    );
+
+    // The sandbox can write the profile; planted symlinks are never followed.
+    const hostFile = path.join(tmp, "authorized_keys");
+    fs.writeFileSync(hostFile, "ssh-ed25519 KEEP\n");
+    writeCamoufoxEgressPrefs(profileDir, 1080);
+    fs.rmSync(path.join(profileDir, "prefs.js"));
+    fs.symlinkSync(hostFile, path.join(profileDir, "prefs.js"));
+    expect(() => writeCamoufoxEgressPrefs(profileDir, undefined)).toThrow(/symlinked profile file/);
+    fs.rmSync(userJs);
+    fs.symlinkSync(hostFile, userJs);
+    expect(() => writeCamoufoxEgressPrefs(profileDir, 1080)).toThrow(/symlinked profile file/);
+    expect(fs.readFileSync(hostFile, "utf8")).toBe("ssh-ed25519 KEEP\n");
+    fs.rmSync(userJs);
+
+    fs.writeFileSync(userJs, 'user_pref("custom", true);\n');
+    expect(() => writeCamoufoxEgressPrefs(profileDir, 1080)).toThrow(/has its own user.js/);
+    writeCamoufoxEgressPrefs(profileDir, undefined);
+    expect(fs.readFileSync(userJs, "utf8")).toBe('user_pref("custom", true);\n');
   });
 
   it("drives a protocol-neutral Chromium CDP session over Unix socket", async () => {

@@ -5,11 +5,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   argvUsesBrowserProfile,
   buildBrowserSandboxSpec,
+  buildCamoufoxSandboxCommand,
+  createBrowserIdentity,
   createBrowserSession,
   resolveBrowserPipeShim,
   SANDBOX_PIPE_SHIM_TARGET,
   SANDBOX_PROFILE_DIR,
 } from "../src/index.js";
+import { resolveBrowserSessionConfig } from "../src/session.js";
 
 const tempDirs: string[] = [];
 
@@ -49,6 +52,74 @@ describe("browser sandbox spec", () => {
     const plainHostIdx = spec.plainArgs.indexOf("--hostname");
     expect(cdpHostIdx).toBeGreaterThan(-1);
     expect(spec.cdpArgs[cdpHostIdx + 1]).toBe(spec.plainArgs[plainHostIdx + 1]);
+  });
+
+  it("splices the egress bridge port into both CDP and plain commands for forward networking", () => {
+    const { binaryPath, spec } = buildBrowserSandboxSpec({
+      binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
+      sessionId: "brow-proxy1",
+      display: ":202",
+      homeDir: "/tmp/s-home",
+      profileDir: "/tmp/s-profile",
+      chromeBinary: "/usr/bin/chromium",
+      pipeShimPath: resolveBrowserPipeShim(),
+      network: "forward",
+      forwardPort: 40123,
+      maskFiles: ["/opt/secrets/proxy.auth"],
+    });
+    expect(binaryPath).toBe("/usr/bin/pasta");
+    for (const args of [spec.cdpArgs, spec.plainArgs]) {
+      expect(args.slice(0, 1)).toEqual(["--splice-only"]);
+      expect(args.join(" ")).toContain("-T 1080:40123");
+      expect(args).not.toContain("--dns-forward");
+      // The credentials file is covered after the profile bind, so it stays hidden.
+      expect(args.join(" ")).toContain("--ro-bind /dev/null /opt/secrets/proxy.auth");
+      expect(args.indexOf("/dev/null")).toBeGreaterThan(args.indexOf("/tmp/s-profile"));
+    }
+    const camoufox = buildCamoufoxSandboxCommand({
+      binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
+      camoufox: { binaryPath: "/opt/camoufox/camoufox-bin", bundleDir: "/opt/camoufox" },
+      sessionId: "brow-proxy1",
+      display: ":202",
+      homeDir: "/tmp/s-home",
+      profileDir: "/tmp/s-profile",
+      camouConfig: {},
+      network: "forward",
+      forwardPort: 40123,
+      maskFiles: ["/opt/secrets/proxy.auth"],
+    }).args;
+    expect(camoufox.join(" ")).toContain("--ro-bind /dev/null /opt/secrets/proxy.auth");
+    expect(camoufox.indexOf("/dev/null")).toBeGreaterThan(camoufox.indexOf("/tmp/s-profile"));
+  });
+
+  it("refuses proxy egress outside sandbox isolation and unsafe auth files before starting", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pickforge-browser-proxy-"));
+    tempDirs.push(dir);
+    const registryEnv = { PICKFORGE_HOME: path.join(dir, "home") };
+    const egress = { mode: "proxy" as const, scheme: "socks5" as const, host: "127.0.0.1", port: 1080 };
+    for (const isolation of ["host", "container"] as const) {
+      await expect(createBrowserSession({ projectDir: dir, isolation, egress, registryEnv })).rejects.toThrow(
+        /"proxy" requires --isolation sandbox/,
+      );
+    }
+    const authFile = path.join(dir, "auth");
+    fs.writeFileSync(authFile, "alice:Pa55w0rdCanary\n", { mode: 0o644 });
+    fs.chmodSync(authFile, 0o644);
+    const failure = createBrowserSession({ projectDir: dir, egress: { ...egress, authFile }, registryEnv });
+    await expect(failure).rejects.toThrow(/unsafe proxy auth file/);
+    await expect(failure).rejects.not.toThrow(/Pa55w0rdCanary/);
+
+    // An explicit offline request wins over an identity's saved proxy egress.
+    await createBrowserIdentity({ name: "proxied", egress }, registryEnv);
+    const offline = await resolveBrowserSessionConfig(
+      { projectDir: dir, identity: "proxied", isolation: "sandbox", sandboxNetwork: "none" },
+      registryEnv,
+    );
+    expect(offline.egress).toEqual({ mode: "offline" });
+    expect(offline.opts.sandboxNetwork).toBe("none");
+    await expect(
+      resolveBrowserSessionConfig({ projectDir: dir, egress, sandboxNetwork: "none" }, registryEnv),
+    ).rejects.toThrow(/cannot be combined with egress mode "proxy"/);
   });
 
   it("refuses --no-sandbox switches in sandbox isolation", async () => {

@@ -110,8 +110,38 @@ function isString(value) {
 function isNonEmptyString(value) {
   return typeof value === "string" && value !== "";
 }
+/**
+ * Proxy egress (#631): the identity of the session's egress bridge. Pasta
+ * splices the sandbox's proxy port to the bridge's host port; if the bridge
+ * dies, that port is free for anyone to bind. So the supervisor kills its
+ * whole group, the browser and pasta included, once the bridge is gone.
+ * @returns {{ pid: number, startTicks: number } | undefined}
+ */
+function readEgressBridge() {
+  const raw = process.env.PICKFORGE_EGRESS_BRIDGE;
+  delete process.env.PICKFORGE_EGRESS_BRIDGE;
+  if (raw === undefined || raw === "") return undefined;
+  const bridge = JSON.parse(raw);
+  if (!Number.isInteger(bridge?.pid) || bridge.pid <= 0 || !Number.isInteger(bridge.startTicks)) {
+    throw new Error("Invalid egress bridge identity");
+  }
+  return bridge;
+}
+
+/**
+ * Whether the egress bridge still runs. Unlike `identityIsAlive`, an
+ * unreadable `/proc/<pid>/stat` (such as under hidepid) counts as dead, so a
+ * reused PID owned by another user never keeps the sandbox up.
+ * @param {{ pid: number, startTicks: number }} bridge
+ */
+function egressBridgeAlive(bridge) {
+  const stat = readProcStat(bridge.pid);
+  return stat !== undefined && stat.state !== "Z" && stat.startTicks === bridge.startTicks;
+}
+
 const container = readContainerSpec();
 const sandbox = readSandboxSpec();
+const egressBridge = readEgressBridge();
 let containerLaunches = 0;
 
 /** Largest CDP message accepted from Chrome; the same limit as puppeteer. */
@@ -138,6 +168,8 @@ const PLAIN_START_GRACE_MS = 1_000;
 /** How long a relaunched CDP browser may take to answer Browser.getVersion. */
 const CDP_START_TIMEOUT_MS = testBudgetMs > 0 ? testBudgetMs : 45_000;
 const LEASE_POLL_MS = 1_000;
+/** How often proxy egress checks its bridge; bounds the window after a bridge death. */
+const EGRESS_BRIDGE_POLL_MS = 200;
 /** HUMAN_LEASE_FILE of @pickforge/lab-core, in the session directory. */
 const humanLeaseFile = path.join(path.dirname(endpointFile), "human.lease.json");
 
@@ -1330,6 +1362,13 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
   process.on(signal, () => {});
 }
 setInterval(checkHumanLease, LEASE_POLL_MS);
+if (egressBridge !== undefined) {
+  setInterval(() => {
+    if (egressBridgeAlive(egressBridge)) return;
+    process.stderr.write("browser supervisor: egress bridge is gone; stopping the sandbox\n");
+    process.kill(-process.pid, "SIGKILL");
+  }, EGRESS_BRIDGE_POLL_MS);
+}
 
 /** Exit once the browser is gone for good: not between relaunches, not while plain. */
 function readyToExit() {

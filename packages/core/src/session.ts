@@ -85,8 +85,10 @@ export interface BrowserSessionInfo {
   engine?: "chromium" | "camoufox";
   /** Persistent identity bound to this browser session, when created with `--identity`. */
   identity?: string;
-  /** Egress policy mode (`direct`, `offline`, `tailscale`, `wireguard`). */
-  egressMode?: "direct" | "offline" | "tailscale" | "wireguard";
+  /** Egress policy mode (`direct`, `offline`, `tailscale`, `wireguard`, `proxy`). */
+  egressMode?: "direct" | "offline" | "tailscale" | "wireguard" | "proxy";
+  /** Upstream proxy address for `proxy` egress. Credentials are never recorded. */
+  egressProxy?: { scheme: "http" | "https" | "socks5"; host: string; port: number };
 }
 
 export interface SessionRecord {

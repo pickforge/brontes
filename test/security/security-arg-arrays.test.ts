@@ -8,6 +8,7 @@
 // targeted by `$(touch ...)` style payloads is never created.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -19,7 +20,15 @@ import {
   tap,
   typeText,
 } from "../../packages/android/src/index.js";
-import { runCommand } from "../../packages/core/src/index.js";
+import { processIdentityMatches, runCommand, type ProxyEgressConfig } from "../../packages/core/src/index.js";
+import { createBrowserIdentity } from "../../packages/browser/src/index.js";
+import {
+  egressBridgePaths,
+  startEgressBridge,
+  stopEgressBridge,
+  writeEgressBridgeOwner,
+} from "../../packages/browser/src/egress-bridge.js";
+import { socksRequest, startFakeSocksProxy } from "../../packages/browser/test/fakes.js";
 import {
   buildClickArgs,
   buildDoubleClickArgs,
@@ -417,6 +426,18 @@ describe("behavioral: built CLI (spawned pickforge-lab binary)", () => {
     expect(fs.existsSync(canary)).toBe(false);
   });
 
+  it("never echoes proxy credentials typed into --egress", async () => {
+    for (const args of [
+      ["session", "create", "--type", "browser", "--egress", "proxy:http://alice:Pa55w0rdCanary@proxy.test:8080"],
+      ["identity", "create", "proxy-id", "--egress", "socks5://alice:Pa55w0rdCanary@proxy.test:1080"],
+    ]) {
+      const result = await runBuiltCli([...args, "--json"], env, dirs.projectDir);
+      expect(result.code).not.toBe(0);
+      expect(`${result.stdout}${result.stderr}`).toMatch(/credentials|Invalid --egress/);
+      expect(`${result.stdout}${result.stderr}`).not.toContain("Pa55w0rdCanary");
+    }
+  });
+
   it("passes hostile raw adb args through pickforge-lab android adb verbatim", async () => {
     const result = await runBuiltCli(
       [
@@ -438,5 +459,82 @@ describe("behavioral: built CLI (spawned pickforge-lab binary)", () => {
       ["-s", FAKE_SERIAL, "shell", "echo", `$(touch ${canary})`],
     ]);
     expect(fs.existsSync(canary)).toBe(false);
+  });
+});
+
+describe("behavioral: proxy egress credentials stay out of argv, state, and logs", () => {
+  const PASSWORD = "Pa55w0rdCanary";
+  let dir: string;
+
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "pickforge-proxy-egress-"));
+  });
+
+  afterAll(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function writeAuth(name: string, content: string): string {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, content, { mode: 0o600 });
+    fs.chmodSync(file, 0o600);
+    return file;
+  }
+
+  function assertNoPassword(): void {
+    for (const file of fs.readdirSync(dir)) {
+      if (file.startsWith("auth")) continue;
+      const full = path.join(dir, file);
+      if (!fs.statSync(full).isFile()) continue;
+      expect({ file, leaked: fs.readFileSync(full, "utf8").includes(PASSWORD) }).toEqual({ file, leaked: false });
+    }
+  }
+
+  it("runs the bridge with only the auth file path and fails closed on bad credentials", { timeout: 30_000 }, async () => {
+    const upstream = await startFakeSocksProxy(`alice:${PASSWORD}`);
+    const paths = egressBridgePaths(dir);
+    const proxy: ProxyEgressConfig = {
+      mode: "proxy",
+      scheme: "socks5",
+      host: "127.0.0.1",
+      port: upstream.port,
+      authFile: writeAuth("auth-good", `alice:${PASSWORD}\n`),
+    };
+    try {
+      const bridge = await startEgressBridge({ proxy, paths, logDir: dir, sourceEnv: process.env });
+      try {
+        const cmdline = fs.readFileSync(`/proc/${bridge.identity.pid}/cmdline`, "utf8");
+        expect(cmdline).toContain(proxy.authFile);
+        expect(cmdline).not.toContain(PASSWORD);
+        const tunnel = await socksRequest(bridge.port, 1, "example.test", 443);
+        expect(tunnel.reply).toBe(0);
+        tunnel.socket.destroy();
+        expect(upstream.auth).toContain(`alice:${PASSWORD}`);
+        const stored = await createBrowserIdentity({ name: "proxy-id", egress: proxy }, { PICKFORGE_HOME: dir });
+        expect(JSON.stringify(stored)).not.toContain(PASSWORD);
+      } finally {
+        expect(await stopEgressBridge(bridge.identity)).toBeUndefined();
+      }
+
+      const failure = startEgressBridge({
+        proxy: { ...proxy, authFile: writeAuth("auth-bad", `alice:wrong-${PASSWORD}\n`) },
+        paths,
+        logDir: dir,
+        sourceEnv: process.env,
+      });
+      await expect(failure).rejects.toThrow("Proxy egress preflight failed: upstream SOCKS5 proxy rejected the credentials");
+      await expect(failure).rejects.not.toThrow(PASSWORD);
+
+      // The bridge stops itself once its owner is gone.
+      const orphan = await startEgressBridge({ proxy, paths, logDir: dir, sourceEnv: process.env });
+      await writeEgressBridgeOwner(paths.ownerFile, { pid: orphan.identity.pid, startTicks: -1 });
+      await expect.poll(() => processIdentityMatches(orphan.identity), { timeout: 5_000 }).toBe(false);
+      await stopEgressBridge(orphan.identity);
+    } finally {
+      await upstream.close();
+    }
+    assertNoPassword();
+    const identityFile = path.join(dir, "identities", "proxy-id.json");
+    expect(fs.readFileSync(identityFile, "utf8")).not.toContain(PASSWORD);
   });
 });

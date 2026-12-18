@@ -30,3 +30,5 @@ paths:
   [PR #623](https://github.com/pickforge/brontes/pull/623) _Enforced:_ review
 - Write files into a session home through pinned `DirHandle`s and create them with `O_EXCL | O_NOFOLLOW` after removing the old entry. Setup such as the VNC start reruns on a live session, where an app can plant a symlink or hardlink.
   _Session review · 2026-12-18_ _Enforced:_ test
+- Give a daemon wait enough socket time to return its final sample. Reject late changes against the observation deadline. Check the abort signal before falling back to another capture after takeover.
+  _Session review · 2026-12-18_ _Enforced:_ review

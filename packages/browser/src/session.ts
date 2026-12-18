@@ -21,12 +21,14 @@ import {
   readProcessIdentity,
   readPickforgeEnv,
   requireSandboxBinaries,
+  SANDBOX_PROXY_PORT,
   sessionDataDir,
   startDaemon,
   stopOwnedDaemonGroup,
   stopProcessGroupVerified,
   updateSession,
   validateEgressConfig,
+  verifyProxyAuthFile,
   type BrowserSessionInfo,
   type DesktopSessionInfo,
   type EgressConfig,
@@ -90,9 +92,20 @@ import {
 import {
   buildCamoufoxSandboxCommand,
   requireCamoufoxBinary,
+  writeCamoufoxEgressPrefs,
   type BrowserEngine,
   type DetectedCamoufox,
 } from "./engines.js";
+import {
+  EGRESS_BRIDGE_META_KEY,
+  EgressBridgeStartError,
+  buildEgressGuardCommand,
+  egressBridgePaths,
+  recordedEgressBridge,
+  startEgressBridge,
+  stopEgressBridge,
+  writeEgressBridgeOwner,
+} from "./egress-bridge.js";
 import {
   buildCamoufoxConfigFromIdentity,
   getBrowserIdentity,
@@ -104,7 +117,7 @@ import {
   releaseBrowserProfile,
   validateBrowserProfileName,
 } from "./profiles.js";
-import { asError, sleep } from "./util.js";
+import { asError, readProfileFile, sleep, writeProfileFile } from "./util.js";
 
 // A cold Chrome can need more than 20 seconds under shared CI load. Keep the
 // budget bounded; failures print the redacted log tail and readiness state.
@@ -155,7 +168,7 @@ export interface CreateBrowserSessionOptions {
    * controllable through Xvfb / native viewer (`watch`), without a CDP/Juggler RPC channel.
    */
   engine?: BrowserEngine;
-  /** Per-session egress policy (`direct`, `offline`, `wireguard`, or `tailscale`). */
+  /** Per-session egress policy (`direct`, `offline`, `proxy`, `wireguard`, or `tailscale`). */
   egress?: EgressConfig;
   extraArgs?: string[];
   startUrl?: string;
@@ -179,7 +192,9 @@ export interface BrowserSessionStatus {
   xvfbAlive: boolean;
   displayAlive: boolean;
   browserAlive: boolean;
-  /** True only when both legs (Xvfb display and Chrome identity) are live. */
+  /** Set for proxy egress: whether the session's egress bridge still runs. */
+  egressBridgeAlive?: boolean;
+  /** True only when both legs (Xvfb display and Chrome identity) are live, and the egress bridge if any. */
   alive: boolean;
 }
 
@@ -460,6 +475,10 @@ interface BrowserCreationContext {
     detected: DetectedCamoufox;
     network: SandboxNetworkMode;
   };
+  /** Host port of the session's egress bridge, for `forward` sandbox networking. */
+  forwardPort?: number;
+  /** The running egress bridge, which the browser's sandbox must not outlive. */
+  egressBridge?: ProcessIdentity;
 }
 
 interface BrowserCreationState {
@@ -468,6 +487,8 @@ interface BrowserCreationState {
   xvfbIdentity?: ProcessIdentity;
   browserIdentity?: ProcessIdentity;
   browserDaemon?: OwnedDaemonHandle;
+  /** The egress bridge process, recorded as soon as it is known. */
+  egressBridge?: ProcessIdentity;
 }
 
 function browserIsolation(
@@ -480,7 +501,7 @@ function browserIsolation(
 
 function browserInfoFields(ctx: BrowserCreationContext): Pick<
   BrowserSessionInfo,
-  "binaryPath" | "profileMode" | "profileName" | "profileDir" | "isolation" | "engine" | "identity" | "egressMode"
+  "binaryPath" | "profileMode" | "profileName" | "profileDir" | "isolation" | "engine" | "identity" | "egressMode" | "egressProxy"
 > {
   const isolation = browserIsolation(ctx);
   return {
@@ -492,12 +513,35 @@ function browserInfoFields(ctx: BrowserCreationContext): Pick<
     engine: ctx.engine,
     ...(ctx.identity === undefined ? {} : { identity: ctx.identity.name }),
     ...(ctx.egress === undefined ? {} : { egressMode: ctx.egress.mode }),
+    ...(ctx.egress?.mode === "proxy"
+      ? { egressProxy: { scheme: ctx.egress.scheme, host: ctx.egress.host, port: ctx.egress.port } }
+      : {}),
+  };
+}
+
+/** A DNS forwarder config, which only full `pasta` networking uses. */
+function sandboxResolvConf(
+  layout: BrowserRuntimeLayout,
+  network: SandboxNetworkMode,
+): { resolvConf?: { hostPath: string } } {
+  if (network !== "pasta") return {};
+  return {
+    resolvConf: { hostPath: prepareSandboxResolvConf(path.join(layout.xdgRuntimeDir, "sandbox-resolv.conf")) },
+  };
+}
+
+/** The bridge port, and the proxy credentials file that the browser must never read. */
+function forwardPortOption(ctx: BrowserCreationContext): { forwardPort?: number; maskFiles?: string[] } {
+  const authFile = ctx.egress?.mode === "proxy" ? ctx.egress.authFile : undefined;
+  return {
+    ...(ctx.forwardPort === undefined ? {} : { forwardPort: ctx.forwardPort }),
+    ...(authFile === undefined ? {} : { maskFiles: [authFile] }),
   };
 }
 
 function inferExistingProfileEngine(profileDir: string): BrowserEngine | undefined {
   try {
-    const raw = fs.readFileSync(path.join(profileDir, PROFILE_ENGINE_MARKER), "utf8").trim();
+    const raw = (readProfileFile(profileDir, PROFILE_ENGINE_MARKER) ?? "").trim();
     if (raw === "chromium" || raw === "camoufox") return raw;
   } catch {
     // Fall back to layout sniffing for profiles created before this marker existed.
@@ -518,7 +562,8 @@ function assertAndMarkProfileEngine(profileDir: string, engine: BrowserEngine, l
       `Browser profile "${label}" belongs to engine "${existing}"; refusing to open it with "${engine}"`,
     );
   }
-  fs.writeFileSync(path.join(profileDir, PROFILE_ENGINE_MARKER), `${engine}\n`, { mode: 0o600 });
+  // The sandbox can write the profile; never write through a planted symlink.
+  writeProfileFile(profileDir, PROFILE_ENGINE_MARKER, `${engine}\n`);
 }
 
 async function waitForCamoufoxWindow(
@@ -567,14 +612,7 @@ function launchCamoufoxDaemon(
     layout: ctx.layout,
     sourceEnv: ctx.spawnEnv,
   });
-  const resolvConf =
-    camoufox.network === "none"
-      ? undefined
-      : {
-          hostPath: prepareSandboxResolvConf(
-            path.join(ctx.layout.xdgRuntimeDir, "sandbox-resolv.conf"),
-          ),
-        };
+  writeCamoufoxEgressPrefs(ctx.profileDir, camoufox.network === "forward" ? SANDBOX_PROXY_PORT : undefined);
   const camouConfig =
     ctx.identity !== undefined
       ? buildCamoufoxConfigFromIdentity({
@@ -591,12 +629,16 @@ function launchCamoufoxDaemon(
     profileDir: ctx.profileDir,
     camouConfig,
     network: camoufox.network,
-    dieWithParent: camoufox.network === "pasta",
+    // bwrap's parent is pasta unless the netns is fully offline.
+    dieWithParent: camoufox.network !== "none",
     sourceEnv: childEnv,
-    ...(resolvConf === undefined ? {} : { resolvConf }),
+    ...sandboxResolvConf(ctx.layout, camoufox.network),
+    ...forwardPortOption(ctx),
     ...(ctx.opts.startUrl === undefined ? {} : { startUrl: ctx.opts.startUrl }),
   });
-  return startDaemon(cmd.command, cmd.args, {
+  const bridge = ctx.egressBridge;
+  const launch = bridge === undefined ? cmd : buildEgressGuardCommand(bridge, cmd.command, cmd.args);
+  return startDaemon(launch.command, launch.args, {
     logDir: ctx.logDir,
     name: "camoufox",
     env: childEnv,
@@ -633,6 +675,7 @@ async function launchBrowserDaemon(
     ...(ctx.opts.startUrl === undefined
       ? {}
       : { startUrl: ctx.opts.startUrl }),
+    ...(ctx.sandbox?.network === "forward" ? { socksProxyPort: SANDBOX_PROXY_PORT } : {}),
   });
   const childEnv = buildBrowserEnv({
     display: xvfb.display,
@@ -652,14 +695,6 @@ async function launchBrowserDaemon(
     // The supervisor's own HOME is the session's, so pin the daemon explicitly.
     Object.assign(childEnv, dockerSelection(docker));
   } else if (ctx.sandbox !== undefined) {
-    const resolvConf =
-      ctx.sandbox.network === "none"
-        ? undefined
-        : {
-            hostPath: prepareSandboxResolvConf(
-              path.join(ctx.layout.xdgRuntimeDir, "sandbox-resolv.conf"),
-            ),
-          };
     const built = buildBrowserSandboxSpec({
       binaries: ctx.sandbox.binaries,
       sessionId: ctx.record.id,
@@ -670,10 +705,13 @@ async function launchBrowserDaemon(
       pipeShimPath: ctx.sandbox.pipeShimPath,
       network: ctx.sandbox.network,
       sourceEnv: childEnv,
-      ...(resolvConf === undefined ? {} : { resolvConf }),
+      ...sandboxResolvConf(ctx.layout, ctx.sandbox.network),
+      ...forwardPortOption(ctx),
     });
     launchBinary = built.binaryPath;
     childEnv.PICKFORGE_BROWSER_SANDBOX = JSON.stringify(built.spec);
+    // The supervisor kills its group, pasta included, if the bridge dies.
+    if (ctx.egressBridge !== undefined) childEnv.PICKFORGE_EGRESS_BRIDGE = JSON.stringify(ctx.egressBridge);
   }
   assertNotAborted(ctx.opts.signal);
   const supervised = buildSupervisedBrowserCommand(
@@ -727,6 +765,7 @@ async function finishBrowserStartup(
   await checkInput();
   const xvfb = state.xvfb;
   if (xvfb === undefined) throw new Error("Xvfb startup state is incomplete");
+  await startSessionEgressBridge(ctx, state);
   const browserDaemon = await launchBrowserDaemon(ctx, xvfb);
   state.browserDaemon = browserDaemon;
   const browserIdentity = await waitForOwnedIdentity(browserDaemon);
@@ -737,6 +776,10 @@ async function finishBrowserStartup(
     );
   }
   state.browserIdentity = browserIdentity;
+  if (state.egressBridge !== undefined) {
+    // From here the bridge lives exactly as long as the browser group leader.
+    await writeEgressBridgeOwner(egressBridgePaths(ctx.layout.xdgRuntimeDir).ownerFile, browserIdentity);
+  }
   const startingBrowser: BrowserSessionInfo = {
     browserPid: browserIdentity.pid,
     browserStartTimeTicks: browserIdentity.startTicks,
@@ -793,6 +836,52 @@ async function finishBrowserStartup(
   };
 }
 
+/**
+ * Start the proxy egress bridge before the browser and fail the create when
+ * its upstream preflight fails. Its identity goes into the session meta at
+ * once, so teardown and the reaper can stop it even after a crash.
+ */
+async function startSessionEgressBridge(
+  ctx: BrowserCreationContext,
+  state: BrowserCreationState,
+): Promise<void> {
+  if (ctx.egress?.mode !== "proxy") return;
+  assertNotAborted(ctx.opts.signal);
+  let bridge;
+  try {
+    bridge = await startEgressBridge({
+      proxy: ctx.egress,
+      paths: egressBridgePaths(ctx.layout.xdgRuntimeDir),
+      logDir: ctx.logDir,
+      sourceEnv: ctx.spawnEnv,
+      ...(ctx.opts.signal === undefined ? {} : { signal: ctx.opts.signal }),
+    });
+  } catch (error) {
+    // An unconfirmed stop keeps the bridge where cleanup and the reaper retry it.
+    if (error instanceof EgressBridgeStartError && error.bridge !== undefined) {
+      await recordEgressBridge(ctx, state, error.bridge);
+    }
+    throw error;
+  }
+  bridge.daemon.release();
+  await recordEgressBridge(ctx, state, bridge.identity);
+  ctx.forwardPort = bridge.port;
+  ctx.egressBridge = bridge.identity;
+}
+
+async function recordEgressBridge(
+  ctx: BrowserCreationContext,
+  state: BrowserCreationState,
+  identity: ProcessIdentity,
+): Promise<void> {
+  state.egressBridge = identity;
+  ctx.record.meta = {
+    ...ctx.record.meta,
+    [EGRESS_BRIDGE_META_KEY]: { pid: identity.pid, startTicks: identity.startTicks },
+  };
+  await updateSession(ctx.record.id, { meta: ctx.record.meta }, ctx.registryEnv);
+}
+
 async function stopFailedBrowser(
   state: BrowserCreationState,
 ): Promise<boolean> {
@@ -846,6 +935,23 @@ function failedBrowserInfo(
   };
 }
 
+/** Stop everything a failed create started. True only when all is confirmed gone. */
+async function stopFailedStartup(
+  ctx: BrowserCreationContext,
+  state: BrowserCreationState,
+): Promise<boolean> {
+  let browserGone = await stopFailedBrowser(state);
+  if (ctx.container !== undefined) {
+    browserGone = await removeBrowserContainers(ctx.record) === undefined && browserGone;
+  }
+  state.browserDaemon?.release();
+  const bridgeGone = (await stopEgressBridge(state.egressBridge)) === undefined;
+  const xvfbGone = await stopFailedXvfb(state, browserGone);
+  const runtimeFailures =
+    browserGone && xvfbGone ? await removeRuntimeData(ctx.layout) : [];
+  return browserGone && xvfbGone && bridgeGone && runtimeFailures.length === 0;
+}
+
 async function failBrowserCreation(
   ctx: BrowserCreationContext,
   state: BrowserCreationState,
@@ -863,20 +969,12 @@ async function failBrowserCreation(
     }, ctx.registryEnv).catch(() => {});
     throw new AggregateError([error, cleanup], `${asError(error).message}; ${asError(cleanup).message}`, { cause: error });
   }
-  let browserGone = await stopFailedBrowser(state);
-  if (ctx.container !== undefined) {
-    browserGone = await removeBrowserContainers(ctx.record) === undefined && browserGone;
-  }
-  state.browserDaemon?.release();
-  const xvfbGone = await stopFailedXvfb(state, browserGone);
-  const runtimeFailures =
-    browserGone && xvfbGone ? await removeRuntimeData(ctx.layout) : [];
-  const cleanupComplete =
-    browserGone && xvfbGone && runtimeFailures.length === 0;
+  const cleanupComplete = await stopFailedStartup(ctx, state);
   const desktop = failedDesktopInfo(state);
   const browser = failedBrowserInfo(ctx, state);
   const clearedMeta = { ...ctx.record.meta };
   delete clearedMeta[REAPER_CLEANUP_PENDING_META_KEY];
+  delete clearedMeta[EGRESS_BRIDGE_META_KEY];
   await updateSession(
     ctx.record.id,
     cleanupComplete
@@ -1028,9 +1126,12 @@ function validateSessionEgressPolicy(
         "refusing to fall back to direct host egress",
     );
   }
-  if (egress.mode === "offline") {
+  if (egress.mode === "proxy" && egress.authFile !== undefined) {
+    verifyProxyAuthFile(egress.authFile);
+  }
+  if (egress.mode === "offline" || egress.mode === "proxy") {
     if (isolation === "host" || isolation === "container") {
-      throw new Error('Egress mode "offline" requires --isolation sandbox');
+      throw new Error(`Egress mode "${egress.mode}" requires --isolation sandbox`);
     }
     return { isolation: "sandbox", sandboxNetwork: egressSandboxNetwork(egress) };
   }
@@ -1058,13 +1159,34 @@ async function loadOptionalIdentity(
   return identity;
 }
 
-async function resolveBrowserSessionConfig(
+/**
+ * The egress policy for one session. An explicit offline request wins over an
+ * identity's saved egress, so `--identity <proxy identity> --offline` runs with
+ * no network at all. An explicit egress policy that is not offline conflicts.
+ */
+function resolveSessionEgress(
+  raw: CreateBrowserSessionOptions,
+  identity: BrowserIdentity | undefined,
+): EgressConfig | undefined {
+  const offline = raw.sandboxNetwork === "none";
+  if (raw.egress !== undefined) {
+    if (offline && raw.egress.mode !== "offline") {
+      throw new Error(`Offline sandbox networking cannot be combined with egress mode "${raw.egress.mode}"`);
+    }
+    return raw.egress;
+  }
+  if (offline && identity !== undefined && identity.egress.mode !== "offline") return { mode: "offline" };
+  return identity?.egress;
+}
+
+/** @internal Exported for tests only. */
+export async function resolveBrowserSessionConfig(
   raw: CreateBrowserSessionOptions,
   registryEnv: EnvLike,
 ): Promise<ResolvedBrowserOptions> {
   const identity = await loadOptionalIdentity(raw.identity, registryEnv);
   const engine: BrowserEngine = raw.engine ?? identity?.engine ?? "chromium";
-  const egress = raw.egress ?? identity?.egress;
+  const egress = resolveSessionEgress(raw, identity);
   const egressPolicy = validateSessionEgressPolicy(egress, raw.isolation);
   const isolation = resolveEngineIsolation(engine, egressPolicy.isolation);
   const merged: CreateBrowserSessionOptions = {
@@ -1253,12 +1375,15 @@ export async function getBrowserSessionStatus(
       pid: browser.browserPid,
       startTicks: browser.browserStartTimeTicks,
     });
+  const bridge = recordedEgressBridge(record);
+  const egressBridgeAlive = bridge === undefined ? undefined : processIdentityMatches(bridge);
   return {
     record,
     xvfbAlive,
     displayAlive,
     browserAlive,
-    alive: xvfbAlive && displayAlive && browserAlive,
+    ...(egressBridgeAlive === undefined ? {} : { egressBridgeAlive }),
+    alive: xvfbAlive && displayAlive && browserAlive && egressBridgeAlive !== false,
   };
 }
 
@@ -1306,6 +1431,11 @@ async function stopBrowserDisplay(
   if (!stopped.gone) {
     failures.push(stopped.error ?? new Error(`Xvfb process group (pid ${pid}) could not be verified as gone`));
   }
+}
+
+async function stopRecordedEgressBridge(record: SessionRecord): Promise<Error[]> {
+  const error = await stopEgressBridge(recordedEgressBridge(record));
+  return error === undefined ? [] : [error];
 }
 
 async function requireBrowserSession(id: string, env: EnvLike): Promise<SessionRecord> {
@@ -1387,6 +1517,7 @@ export async function teardownBrowserSession(
         : undefined;
       if (containerError !== undefined) failures.push(containerError);
       const gone = groupGone && containerError === undefined;
+      failures.push(...await stopRecordedEgressBridge(record));
       failures.push(...await stopSessionViewer(id, record.desktop, registryEnv));
       await stopBrowserVnc(record, gone, registryEnv, failures);
       await stopBrowserDisplay(record, gone, failures);

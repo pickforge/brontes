@@ -93,6 +93,25 @@ afterEach(async () => {
 });
 
 describe("tool inventory", () => {
+  it.each(["desktop", "android"])("loads only the %s workflow and shared tools", async (profile) => {
+    const scoped = await connectLab({
+      projectDir: dirs.projectDir, env: { PICKFORGE_HOME: dirs.home, BRONTES_MCP_PROFILE: profile },
+    });
+    try {
+      const names = (await scoped.client.listTools()).tools.map(t => t.name);
+      expect(names).toContain("session_destroy");
+      expect(names).toContain(`${profile}_screenshot`);
+      expect(names).not.toContain(profile === "desktop" ? "android_tap" : "desktop_click");
+      expect(names).not.toContain("learn_start");
+      expect(names.includes("request_takeover")).toBe(profile === "desktop");
+      const prompts = (await scoped.client.listPrompts()).prompts.map(p => p.name);
+      expect(prompts.includes("debug-android-apk")).toBe(profile === "android");
+      expect(prompts.includes("preview-flutter-component")).toBe(profile === "desktop");
+    } finally {
+      await scoped.close();
+    }
+  });
+
   it("lists every Pickforge tool with an input schema and description", async () => {
     const { tools } = await lab.client.listTools();
     const names = tools.map((tool) => tool.name);

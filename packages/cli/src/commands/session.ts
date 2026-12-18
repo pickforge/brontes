@@ -57,6 +57,7 @@ export interface SessionCreateOptions extends BaseCliOptions {
   engine?: BrowserEngine;
   egress?: string;
   url?: string;
+  proxyAuthFile?: string;
   isolation?: "host" | "sandbox" | "container";
   offline?: boolean;
   width?: string;
@@ -99,7 +100,12 @@ function createRuntime(opts: SessionCreateOptions): LocalSessionCreateRuntime {
     browser: {
       create: () => {
         const egress: EgressConfig | undefined =
-          opts.egress === undefined ? undefined : parseEgressCliSpec(opts.egress);
+          opts.egress === undefined
+            ? undefined
+            : parseEgressCliSpec(
+                opts.egress,
+                opts.proxyAuthFile === undefined ? {} : { proxyAuthFile: opts.proxyAuthFile },
+              );
         return createBrowserSession({
           projectDir,
           profile: opts.profile,
@@ -184,6 +190,7 @@ const BROWSER_ONLY_KEYS: ReadonlyArray<[keyof SessionCreateOptions, string]> = [
   ["engine", "--engine"],
   ["egress", "--egress"],
   ["url", "--url"],
+  ["proxyAuthFile", "--proxy-auth-file"],
   ["isolation", "--isolation"],
 ];
 
@@ -210,6 +217,9 @@ function assertBrowserCreateFlags(opts: SessionCreateOptions): void {
   }
   if (opts.offline === true && egressTrimmed !== undefined && egressTrimmed !== "offline") {
     throw new Error("--offline cannot be combined with a non-offline --egress policy");
+  }
+  if (opts.proxyAuthFile !== undefined && egressTrimmed?.startsWith("proxy:") !== true) {
+    throw new Error("--proxy-auth-file requires --egress proxy:<scheme>://<host>:<port>");
   }
 }
 
@@ -302,6 +312,15 @@ function titleParts(entry: LocalSessionStatusEntry): string[] {
   return entry.title === undefined ? [] : [JSON.stringify(entry.title)];
 }
 
+function browserParts(browser: Record<string, unknown> | undefined): string[] {
+  if (browser === undefined) return [];
+  const parts = [`browser=${browser.browserAlive === true ? "alive" : "dead"}`];
+  if (browser.egressBridgeAlive !== undefined) {
+    parts.push(`egress-bridge=${browser.egressBridgeAlive === true ? "alive" : "dead"}`);
+  }
+  return parts;
+}
+
 function statusLine(entry: LocalSessionStatusEntry): string {
   const parts = [`${entry.id}  ${entry.type}  ${entry.status}`, ...titleParts(entry)];
   const desktop = entry.desktop as Record<string, unknown> | undefined;
@@ -315,10 +334,7 @@ function statusLine(entry: LocalSessionStatusEntry): string {
       parts.push(`vnc=${desktop.vncAlive === true ? "alive" : "dead"}`);
     }
   }
-  const browser = entry.browser as Record<string, unknown> | undefined;
-  if (browser !== undefined) {
-    parts.push(`browser=${browser.browserAlive === true ? "alive" : "dead"}`);
-  }
+  parts.push(...browserParts(entry.browser as Record<string, unknown> | undefined));
   const android = entry.android as Record<string, unknown> | undefined;
   if (android !== undefined) {
     parts.push(

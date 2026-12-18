@@ -28,6 +28,7 @@ import {
 import {
   buildSupervisedBrowserCommand,
 } from "../src/supervisor.js";
+import { buildChromeProxyArgs } from "../src/args.js";
 
 /** The supervisor's MAX_PENDING_COMMANDS. */
 const MAX_PENDING_COMMANDS = 1024;
@@ -596,7 +597,34 @@ async function startHandoffBridge(): Promise<Bridge> {
   return bridge;
 }
 
+describe("browser supervisor proxy egress", { timeout: 20_000 }, () => {
+  it("kills its whole group, browser included, once the egress bridge is gone", async () => {
+    const fakeBridge = spawn("sleep", ["30"], { stdio: "ignore" });
+    try {
+      await expect.poll(() => readProcessIdentity(fakeBridge.pid!)).toBeDefined();
+      const env = { ...process.env, PICKFORGE_EGRESS_BRIDGE: JSON.stringify(readProcessIdentity(fakeBridge.pid!)) };
+      const bridge = await startBridge(handoffArgs, env);
+      const browserPid = lastLaunch(bridge).pid;
+      fakeBridge.kill("SIGKILL");
+      await expect.poll(() => bridge.child.signalCode, { timeout: 5_000 }).toBe("SIGKILL");
+      await expect.poll(() => readProcessIdentity(browserPid), { timeout: 5_000 }).toBeUndefined();
+    } finally {
+      fakeBridge.kill("SIGKILL");
+    }
+  });
+});
+
 describe("browser supervisor plain handoff", { timeout: 20_000 }, () => {
+  it("keeps proxy egress switches when it reopens the profile for a human", async () => {
+    const proxy = buildChromeProxyArgs(1080);
+    const bridge = await startBridge((dir) => [...handoffArgs(dir).slice(0, -1), ...proxy, "about:blank"]);
+    holdHumanLease(bridge);
+    expect(await requestCdpSupervisorMode(bridge.endpoint.socketPath, "plain")).toBe("plain");
+    const plain = lastLaunch(bridge).argv;
+    expect(plain).toEqual(expect.arrayContaining(proxy));
+    expect(plain).not.toContain("--remote-debugging-pipe");
+  });
+
   it("reopens the profile without remote debugging and with its last session, then restores CDP", async () => {
     const bridge = await startHandoffBridge();
     expect(await publishedMode(bridge)).toBe("cdp");

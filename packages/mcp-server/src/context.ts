@@ -78,7 +78,7 @@ export function reportResult(report: ToolReport): CallToolResult {
   }
   body.errors = errors;
   const content: CallToolResult["content"] = [
-    { type: "text", text: JSON.stringify(body, null, 2) },
+    { type: "text", text: JSON.stringify(body) },
     ...(report.extraContent ?? []),
   ];
   return errors.length === 0 ? { content } : { content, isError: true };

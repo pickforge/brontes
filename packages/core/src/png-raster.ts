@@ -1,5 +1,5 @@
-import { deflateSync, inflateSync, crc32 } from "node:zlib";
-import { completePngSize, MAX_SHARE_IMAGE_BYTES, PNG_SIGNATURE } from "./evidence-png.js";
+import { deflateSync, crc32 } from "node:zlib";
+import { readPngScanlines, MAX_SHARE_IMAGE_BYTES, PNG_SIGNATURE } from "./evidence-png.js";
 import {
   GLYPH_COLOR,
   GLYPH_HALO_COLOR,
@@ -129,7 +129,6 @@ interface PngLayout {
   samples: number;
   palette?: Buffer;
   transparent?: Buffer;
-  compressed: Buffer[];
 }
 interface PngPass {
   x: number;
@@ -139,32 +138,6 @@ interface PngPass {
   width: number;
   height: number;
   stride: number;
-}
-
-function pngLayout(bytes: Buffer): PngLayout {
-  const color = bytes[25]!;
-  const layout: PngLayout = {
-    width: bytes.readUInt32BE(16),
-    height: bytes.readUInt32BE(20),
-    depth: bytes[24]!,
-    color,
-    samples: ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[color]!,
-    compressed: [],
-  };
-  for (let offset = 8; offset < bytes.length;) {
-    const length = bytes.readUInt32BE(offset);
-    const type = bytes.toString("ascii", offset + 4, offset + 8);
-    const data = bytes.subarray(offset + 8, offset + 8 + length);
-    if (type === "IDAT") {
-      layout.compressed.push(data);
-    } else if (type === "PLTE") {
-      layout.palette = data;
-    } else if (type === "tRNS") {
-      layout.transparent = data;
-    }
-    offset += 12 + length;
-  }
-  return layout;
 }
 
 function pngPasses(layout: PngLayout, interlaced: boolean): PngPass[] {
@@ -207,52 +180,67 @@ function sample(row: Buffer, index: number, depth: number): number {
   return (row[Math.floor(bit / 8)]! >> (8 - depth - (bit % 8))) & ((1 << depth) - 1);
 }
 
-function indexedPixel(index: number, layout: PngLayout): number[] {
+/** Expand a palette once, then copy one native word per pixel, including Adam7 passes. */
+function decodeIndexed(raw: Buffer, pass: PngPass, layout: PngLayout, pixels: Buffer): void {
   const palette = layout.palette;
-  if (palette === undefined || palette.length % 3 !== 0 || palette.length > 768) {
+  if (!palette || palette.length % 3 !== 0 || palette.length > 768) {
     throw new Error("Invalid PNG palette");
   }
-  if (index * 3 + 2 >= palette.length) {
-    throw new Error("PNG palette index out of range");
+  const colors = new Uint32Array(palette.length / 3);
+  const rgba = new Uint8Array(colors.buffer);
+  for (let i = 0; i < colors.length; i += 1) {
+    rgba[i * 4] = palette[i * 3]!;
+    rgba[i * 4 + 1] = palette[i * 3 + 1]!;
+    rgba[i * 4 + 2] = palette[i * 3 + 2]!;
+    rgba[i * 4 + 3] = layout.transparent?.[i] ?? 255;
   }
-  return [
-    palette[index * 3]!,
-    palette[index * 3 + 1]!,
-    palette[index * 3 + 2]!,
-    layout.transparent?.[index] ?? 255,
-  ];
+  const output = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length / 4);
+  for (let y = 0; y < pass.height; y += 1) {
+    const row = raw.subarray(y * (pass.stride + 1) + 1, (y + 1) * (pass.stride + 1));
+    let dest = (pass.y + y * pass.dy) * layout.width + pass.x;
+    for (let x = 0; x < pass.width; x += 1, dest += pass.dx) {
+      const index = layout.depth === 8 ? row[x]! : sample(row, x, layout.depth);
+      if (index >= colors.length) throw new Error("PNG palette index out of range");
+      output[dest] = colors[index]!;
+    }
+  }
 }
 
-function rgbaSample(values: number[], layout: PngLayout): number[] {
-  if (layout.color === 3) {
-    return indexedPixel(values[0]!, layout);
+// Compare tRNS against the original samples, before rounding them to bytes.
+function writePixel(
+  row: Buffer, start: number, layout: PngLayout, pixels: Buffer, dest: number,
+): void {
+  const { depth, color, transparent } = layout;
+  const gray = color === 0 || color === 4;
+  const r = sample(row, start, depth);
+  const g = gray ? r : sample(row, start + 1, depth);
+  const b = gray ? r : sample(row, start + 2, depth);
+  const max = (1 << depth) - 1;
+  pixels[dest] = Math.round((r * 255) / max);
+  pixels[dest + 1] = Math.round((g * 255) / max);
+  pixels[dest + 2] = Math.round((b * 255) / max);
+  if (color === 4 || color === 6) {
+    const alpha = sample(row, start + layout.samples - 1, depth);
+    pixels[dest + 3] = Math.round((alpha * 255) / max);
+    return;
   }
-  // Scale the full sample range, rounding 16-bit values to the nearest byte.
-  const maximum = 2 ** layout.depth - 1;
-  const scaled = values.map((value) => Math.round((value * 255) / maximum));
-  const gray = layout.color === 0 || layout.color === 4;
-  const rgb = gray ? [scaled[0]!, scaled[0]!, scaled[0]!] : scaled.slice(0, 3);
-  if (layout.color === 4 || layout.color === 6) {
-    return [...rgb, scaled.at(-1)!];
+  pixels[dest + 3] = 255;
+  if (transparent?.length !== (gray ? 2 : 6)) return;
+  if (r !== transparent.readUInt16BE(0)) return;
+  if (gray || (g === transparent.readUInt16BE(2) && b === transparent.readUInt16BE(4))) {
+    pixels[dest + 3] = 0;
   }
-  const transparent = layout.transparent;
-  const hidden =
-    transparent?.length === (gray ? 2 : 6) &&
-    values.every((value, i) => value === transparent.readUInt16BE(i * 2));
-  return [...rgb, hidden ? 0 : 255];
 }
 
 function decodePass(raw: Buffer, pass: PngPass, layout: PngLayout, pixels: Buffer): void {
   const bpp = Math.max(1, Math.ceil((layout.samples * layout.depth) / 8));
   const decoded = unfilter(raw, pass.stride, pass.height, bpp);
+  if (layout.color === 3) return decodeIndexed(decoded, pass, layout, pixels);
   for (let y = 0; y < pass.height; y += 1) {
     const row = decoded.subarray(y * (pass.stride + 1) + 1, (y + 1) * (pass.stride + 1));
     for (let x = 0; x < pass.width; x += 1) {
-      const values = Array.from({ length: layout.samples }, (_, i) =>
-        sample(row, x * layout.samples + i, layout.depth),
-      );
       const index = ((pass.y + y * pass.dy) * layout.width + pass.x + x * pass.dx) * 4;
-      pixels.set(rgbaSample(values, layout), index);
+      writePixel(row, x * layout.samples, layout, pixels, index);
     }
   }
 }
@@ -306,27 +294,16 @@ export function decodePng(bytes: Buffer): PngRaster {
   const width = bytes.readUInt32BE(16);
   const height = bytes.readUInt32BE(20);
   assertRasterSize(width, height);
-  if (completePngSize(bytes) === undefined) {
-    throw new Error("Invalid PNG");
-  }
-  const layout = pngLayout(bytes);
-  const interlaced = bytes[28] === 1;
-  const passes = pngPasses(layout, interlaced);
-  const length = passes.reduce((sum, pass) => sum + pass.height * (pass.stride + 1), 0);
-  if (length > 9 * MAX_RASTER_PIXELS) {
-    throw new Error("PNG exceeds scanline memory cap");
-  }
-  const raw = inflateSync(Buffer.concat(layout.compressed), { maxOutputLength: length });
-  if (raw.length !== length) {
-    throw new Error("Invalid PNG scanline length");
-  }
+  const layout = readPngScanlines(bytes, 9 * MAX_RASTER_PIXELS);
+  if (!layout) throw new Error("Invalid PNG");
+  const { raw, interlaced } = layout;
   const pixels = Buffer.alloc(width * height * 4);
   if (canCopyRgb8(layout, interlaced)) {
     decodeRgb8(raw, layout, pixels);
     return { width, height, pixels };
   }
   let offset = 0;
-  for (const pass of passes) {
+  for (const pass of pngPasses(layout, interlaced)) {
     const end = offset + pass.height * (pass.stride + 1);
     decodePass(raw.subarray(offset, end), pass, layout, pixels);
     offset = end;

@@ -991,6 +991,12 @@ combined, and auto-viewing is suppressed for `--vnc-control`.
 
 ## MCP surface
 
+Set `BRONTES_MCP_PROFILE=desktop` or `BRONTES_MCP_PROFILE=android` before starting
+the MCP server to load fewer tool schemas. Restart the server to switch profiles.
+Both keep session, artifact and user tools. Desktop includes takeover tools.
+Use the default `all` for mixed workflows or learning from demonstrations.
+Profiles reduce the catalog size. They do not restrict access to devices.
+
 `pickforge-lab mcp serve` exposes tools over stdio:
 
 - **Sessions:** `session_create` (optional `title`), `session_status`, `session_title`
@@ -1042,8 +1048,13 @@ combined, and auto-viewing is suppressed for `--vnc-control`.
   content only (see [Android accessibility heuristics](docs/android-accessibility.md)).
   Output stops at `maxChars` (default `20000`) and reports truncation; an empty dump
   reports `empty`. `raw: true` returns the redacted uiautomator XML (default limit
-  `200000` chars). CLI `android ui-tree` matches `android_get_ui_tree` with compact output
-  by default, `density`, truncation metadata, `--raw`, and `--max-chars`.
+  `200000` chars). Pass the previous `digest` as `known` to skip receiving the same
+  tree and accessibility report again. Each call reads the device and records evidence
+  as usual. When `unchanged` is true, reuse the previous redacted output. A match
+  covers only the returned view, so changes beyond a truncation limit can go unseen.
+  Omit `known` to receive the full response again. The digest is specific to MCP.
+  CLI `android ui-tree` also supports compact output by default, `density`,
+  truncation metadata, `--raw`, and `--max-chars`.
 - **Artifacts:** `artifact_list`, `artifact_report`.
 - **Takeover:** `request_takeover` (prompts the human via the native viewer),
   `takeover_status` (checks active human control), `takeover_wait` (waits for return and

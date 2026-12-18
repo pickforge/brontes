@@ -70,6 +70,21 @@ describe("buildChromeArgs", () => {
       ).toThrow(/reserved option/);
     }
   });
+
+  it("routes proxy egress through the sandbox SOCKS5 port with no local DNS or UDP WebRTC", () => {
+    const args = buildChromeArgs({ profileDir: "/p", socksProxyPort: 1080, startUrl: "https://example.com" });
+    expect(args).toEqual(expect.arrayContaining([
+      "--proxy-server=socks5://127.0.0.1:1080",
+      "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+      "--disable-quic",
+    ]));
+    expect(args.at(-1)).toBe("https://example.com");
+    expect(buildChromeArgs({ profileDir: "/p" }).some((arg) => arg.startsWith("--proxy-server"))).toBe(false);
+    for (const arg of ["--proxy-server=direct://", "--no-proxy-server", "--host-resolver-rules=MAP * 1.2.3.4", "--enable-quic"]) {
+      expect(() => buildChromeArgs({ profileDir: "/p", socksProxyPort: 1080, extraArgs: [arg] })).toThrow(/proxy egress/);
+    }
+  });
 });
 
 describe("buildBrowserContainerSpec", () => {
