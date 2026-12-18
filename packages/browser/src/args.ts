@@ -37,8 +37,12 @@ export function buildChromeProxyArgs(socksPort: number): string[] {
   ];
 }
 
-function assertSafeStartUrl(url: string): void {
-  if (url === "about:blank") return;
+/**
+ * Allow only `about:blank`, `http:` and `https:` start URLs. A local file or a
+ * value that reads as a flag never reaches the browser's argv.
+ */
+export function assertSafeStartUrl(url: string): string {
+  if (url === "about:blank") return url;
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -50,6 +54,7 @@ function assertSafeStartUrl(url: string): void {
       `Refusing browser start URL with unsupported protocol: ${parsed.protocol}`,
     );
   }
+  return url;
 }
 
 function assertSafeExtraArgs(args: string[], proxied: boolean): void {

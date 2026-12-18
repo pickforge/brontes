@@ -14,6 +14,7 @@ import {
   type SandboxResolvConf,
 } from "@pickforge/lab-core";
 import { SANDBOX_PROFILE_DIR } from "./sandbox.js";
+import { assertSafeStartUrl } from "./args.js";
 import { readProfileFile, writeProfileFile } from "./util.js";
 
 /**
@@ -142,8 +143,12 @@ export function chunkCamoufoxConfigEnv(
 
 const CAMOUFOX_USER_JS = "user.js";
 const CAMOUFOX_USER_JS_MARKER = "// Managed by Brontes proxy egress (#631). Rewritten at every launch.";
+/** The managed `user.js` keeps the profile's own values of the managed prefs here. */
+const SAVED_PREFS_PREFIX = "// brontes-saved-prefs: ";
+const PREF_LINE = /^user_pref\("([^"]+)",\s*(.+)\);\s*$/;
 
 type FirefoxPrefValue = string | number | boolean;
+type SavedPrefs = Record<string, FirefoxPrefValue>;
 
 /** Firefox prefs that send everything through the sandbox SOCKS5 port. */
 function camoufoxProxyPrefs(socksPort: number): Array<[string, FirefoxPrefValue]> {
@@ -155,6 +160,12 @@ function camoufoxProxyPrefs(socksPort: number): Array<[string, FirefoxPrefValue]
     ["network.proxy.socks_remote_dns", true],
     ["network.proxy.no_proxies_on", ""],
     ["network.proxy.failover_direct", false],
+    // Stale HTTP or SSL proxy prefs must not win over SOCKS under type 1.
+    ["network.proxy.share_proxy_settings", false],
+    ["network.proxy.http", ""],
+    ["network.proxy.http_port", 0],
+    ["network.proxy.ssl", ""],
+    ["network.proxy.ssl_port", 0],
     // No DNS over HTTPS or prefetch outside the proxy, and no QUIC (UDP).
     ["network.trr.mode", 5],
     ["network.dns.disablePrefetch", true],
@@ -166,44 +177,96 @@ function camoufoxProxyPrefs(socksPort: number): Array<[string, FirefoxPrefValue]
   ];
 }
 
-/**
- * Drop the proxy prefs Firefox copied from `user.js` into `prefs.js`, so the
- * profile's next direct launch uses Camoufox defaults again.
- */
-function clearSavedProxyPrefs(profileDir: string): void {
-  const content = readProfileFile(profileDir, "prefs.js");
-  if (content === undefined) return;
-  const keys = new Set(camoufoxProxyPrefs(0).map(([key]) => key));
-  const kept = content.split("\n").filter((line) => {
-    const match = /^user_pref\("([^"]+)"/.exec(line);
-    return match === null || !keys.has(match[1]!);
-  });
-  writeProfileFile(profileDir, "prefs.js", kept.join("\n"));
+const MANAGED_PREF_KEYS: ReadonlySet<string> = new Set(camoufoxProxyPrefs(0).map(([key]) => key));
+
+function isPrefValue(value: unknown): value is FirefoxPrefValue {
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+}
+
+/** A managed pref from one `prefs.js` line, or undefined for any other line. */
+function parseManagedPref(line: string): [string, FirefoxPrefValue] | undefined {
+  const match = PREF_LINE.exec(line);
+  if (match === null || !MANAGED_PREF_KEYS.has(match[1]!)) return undefined;
+  try {
+    const value: unknown = JSON.parse(match[2]!);
+    return isPrefValue(value) ? [match[1]!, value] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function prefLine(key: string, value: FirefoxPrefValue): string {
+  return `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`;
+}
+
+/** The profile's own values of the managed prefs, before any proxy launch. */
+function snapshotManagedPrefs(prefsJs: string | undefined): SavedPrefs {
+  const saved: SavedPrefs = {};
+  for (const line of (prefsJs ?? "").split("\n")) {
+    const pref = parseManagedPref(line);
+    if (pref !== undefined) saved[pref[0]] = pref[1];
+  }
+  return saved;
+}
+
+/** Saved values from a managed `user.js`. The sandbox can edit it, so keep managed keys only. */
+function readSavedPrefs(userJs: string): SavedPrefs {
+  const line = userJs.split("\n").find((entry) => entry.startsWith(SAVED_PREFS_PREFIX));
+  const saved: SavedPrefs = {};
+  if (line === undefined) return saved;
+  try {
+    const parsed: unknown = JSON.parse(line.slice(SAVED_PREFS_PREFIX.length));
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (MANAGED_PREF_KEYS.has(key) && isPrefValue(value)) saved[key] = value;
+    }
+  } catch {
+    // A damaged snapshot restores nothing; Camoufox defaults apply.
+  }
+  return saved;
 }
 
 /**
- * Write the profile's `user.js` for proxy egress. When a profile that once
- * used proxy egress launches direct, the managed `user.js` and the proxy prefs
- * Firefox saved into `prefs.js` are removed. A `user.js` that Brontes did not
- * write is never changed. The profile is claimed and its browser is stopped.
- * The sandbox can write the profile, so no entry here is ever followed as a symlink.
+ * Put the profile's own values of the managed prefs back into `prefs.js`,
+ * replacing the proxy values Firefox copied there from `user.js`.
+ */
+function restoreSavedPrefs(profileDir: string, saved: SavedPrefs): void {
+  const content = readProfileFile(profileDir, "prefs.js") ?? "";
+  const kept = content.split("\n").filter((line) => {
+    const match = PREF_LINE.exec(line);
+    return match === null || !MANAGED_PREF_KEYS.has(match[1]!);
+  });
+  while (kept.length > 0 && kept.at(-1) === "") kept.pop();
+  const restored = Object.entries(saved).map(([key, value]) => prefLine(key, value));
+  writeProfileFile(profileDir, "prefs.js", `${[...kept, ...restored].join("\n")}\n`);
+}
+
+/**
+ * Write the profile's `user.js` for proxy egress. The first proxy launch saves
+ * the profile's own values of the managed prefs in that file; the next direct
+ * launch restores them and removes the managed `user.js`. A `user.js` that
+ * Brontes did not write is never changed. The profile is claimed and its
+ * browser is stopped. The sandbox can write the profile, so no entry here is
+ * ever followed as a symlink.
  */
 export function writeCamoufoxEgressPrefs(profileDir: string, socksPort: number | undefined): void {
   const existing = readProfileFile(profileDir, CAMOUFOX_USER_JS);
   const managed = existing?.startsWith(CAMOUFOX_USER_JS_MARKER) === true;
   if (socksPort === undefined) {
     if (!managed) return;
-    clearSavedProxyPrefs(profileDir);
+    restoreSavedPrefs(profileDir, readSavedPrefs(existing!));
     fs.rmSync(path.join(profileDir, CAMOUFOX_USER_JS), { force: true });
     return;
   }
   if (existing !== undefined && !managed) {
     throw new Error(`Refusing proxy egress: profile ${profileDir} has its own user.js`);
   }
-  const lines = camoufoxProxyPrefs(socksPort).map(
-    ([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`,
+  const saved = managed ? readSavedPrefs(existing!) : snapshotManagedPrefs(readProfileFile(profileDir, "prefs.js"));
+  const lines = camoufoxProxyPrefs(socksPort).map(([key, value]) => prefLine(key, value));
+  writeProfileFile(
+    profileDir,
+    CAMOUFOX_USER_JS,
+    `${CAMOUFOX_USER_JS_MARKER}\n${SAVED_PREFS_PREFIX}${JSON.stringify(saved)}\n${lines.join("\n")}\n`,
   );
-  writeProfileFile(profileDir, CAMOUFOX_USER_JS, `${CAMOUFOX_USER_JS_MARKER}\n${lines.join("\n")}\n`);
 }
 
 export interface CamoufoxSandboxCommandOptions {
@@ -255,7 +318,7 @@ export function buildCamoufoxSandboxCommand(opts: CamoufoxSandboxCommandOptions)
     SANDBOX_PROFILE_DIR,
     "--no-remote",
     ...(opts.extraArgs ?? []),
-    ...(opts.startUrl === undefined ? [] : [opts.startUrl]),
+    ...(opts.startUrl === undefined ? [] : [assertSafeStartUrl(opts.startUrl)]),
   ];
   return buildSandboxCommand({
     binaries: opts.binaries,

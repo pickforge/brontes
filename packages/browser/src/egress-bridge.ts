@@ -35,6 +35,20 @@ export interface EgressBridgePaths {
   ownerFile: string;
 }
 
+/**
+ * Bridge startup failed and its process could not be confirmed stopped. The
+ * caller must keep `bridge` where teardown or the reaper can stop it later.
+ */
+export class EgressBridgeStartError extends Error {
+  constructor(
+    message: string,
+    readonly bridge: ProcessIdentity | undefined,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
 export interface StartedEgressBridge {
   daemon: OwnedDaemonHandle;
   identity: ProcessIdentity;
@@ -64,6 +78,32 @@ export function resolveEgressBridgeScript(moduleUrl: string = import.meta.url): 
     throw new Error(`Egress bridge script is missing: ${script}`);
   }
   return script;
+}
+
+/**
+ * Wrap a sandbox command so its whole process group dies with the bridge (see
+ * guard mode in `egress-bridge-main.js`). Camoufox has no supervisor of its
+ * own, so the guard leads its group; Chromium's supervisor watches the bridge.
+ */
+export function buildEgressGuardCommand(
+  bridge: ProcessIdentity,
+  command: string,
+  args: readonly string[],
+  scriptPath: string = resolveEgressBridgeScript(),
+): { command: string; args: string[] } {
+  return {
+    command: process.execPath,
+    args: [
+      ...runtimeExecArgs(),
+      scriptPath,
+      "guard",
+      String(bridge.pid),
+      String(bridge.startTicks),
+      "--",
+      command,
+      ...args,
+    ],
+  };
 }
 
 /** Bridge argv. It names the auth file path only, never its contents. */
@@ -138,6 +178,16 @@ async function waitForBridgeReady(daemon: OwnedDaemonHandle, file: string, signa
   }
 }
 
+async function waitForDaemonIdentity(daemon: OwnedDaemonHandle): Promise<ProcessIdentity | undefined> {
+  const deadline = Date.now() + 1_000;
+  for (;;) {
+    const identity = readProcessIdentity(daemon.pid);
+    if (identity !== undefined) return identity;
+    if (daemon.child.exitCode !== null || daemon.child.signalCode !== null || Date.now() >= deadline) return undefined;
+    await sleep(10);
+  }
+}
+
 /**
  * Start the bridge for one session and wait until its upstream preflight
  * passes. The calling process is the first owner; the caller hands ownership
@@ -157,14 +207,21 @@ export async function startEgressBridge(opts: StartEgressBridgeOptions): Promise
     cleanEnv: true,
     owned: true,
   });
+  const identity = await waitForDaemonIdentity(daemon);
   try {
     const port = await waitForBridgeReady(daemon, opts.paths.readyFile, opts.signal);
-    const identity = readProcessIdentity(daemon.pid);
-    if (identity === undefined) throw new Error("Proxy egress bridge exited right after startup");
+    if (identity === undefined || readProcessIdentity(daemon.pid)?.startTicks !== identity.startTicks) {
+      throw new Error("Proxy egress bridge exited right after startup");
+    }
     return { daemon, identity, port };
   } catch (error) {
-    await stopOwnedDaemonGroup(daemon);
-    throw error;
+    if (await stopOwnedDaemonGroup(daemon)) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    throw new EgressBridgeStartError(
+      `${message}; egress bridge process group (pid ${daemon.pid}) could not be confirmed stopped`,
+      identity,
+      { cause: error },
+    );
   }
 }
 

@@ -79,7 +79,6 @@ const PROXY_SCHEMES: ReadonlySet<string> = new Set(["http", "https", "socks5"]);
 const HOSTNAME_PATTERN =
   /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 const PROXY_SPEC_HELP = "expected proxy:<http|https|socks5>://<host>:<port>";
-const MAX_PROXY_CREDENTIAL_BYTES = 255;
 const MAX_PRIVATE_FILE_BYTES = 64 * 1024;
 
 function assertCleanAbsPath(value: string, label: string): string {
@@ -280,16 +279,17 @@ export function parseWireGuardConfigSummary(content: string): WireGuardConfigSum
 }
 
 /**
- * Read a private file through one `O_NOFOLLOW` descriptor so it cannot be
- * swapped between the permission check and the read (no TOCTOU). The file
- * must be a regular file owned by the current user with mode `0600` or `0400`.
- * Errors name the path and `label` but never the contents.
+ * Open a private file through one `O_NOFOLLOW | O_NONBLOCK` descriptor and
+ * check it: a regular file owned by the current user with mode exactly `0600`
+ * or `0400`. `O_NONBLOCK` keeps a FIFO in its place from blocking the open.
+ * Errors name the path and `label` but never the contents. The caller closes
+ * the returned descriptor.
  */
-export function readVerifiedPrivateFile(filePath: string, label: string): string {
+function openVerifiedPrivateFile(filePath: string, label: string): { fd: number; size: number } {
   assertCleanAbsPath(filePath, label);
   let fd: number;
   try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ELOOP") {
       throw new Error(`Refusing ${label} ${filePath}: must be a regular file`);
@@ -302,12 +302,24 @@ export function readVerifiedPrivateFile(filePath: string, label: string): string
       throw new Error(`Refusing ${label} ${filePath}: must be a regular file`);
     }
     const uid = process.getuid?.();
-    if ((uid !== undefined && stat.uid !== uid) || (stat.mode & 0o077) !== 0) {
+    const mode = stat.mode & 0o777;
+    if ((uid !== undefined && stat.uid !== uid) || (mode !== 0o600 && mode !== 0o400)) {
       throw new Error(
         `Refusing unsafe ${label} ${filePath}: must be owned by current user with mode 0600 or 0400`,
       );
     }
-    if (stat.size > MAX_PRIVATE_FILE_BYTES) {
+    return { fd, size: stat.size };
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+}
+
+/** Read a private file checked by `openVerifiedPrivateFile`, without a TOCTOU gap. */
+export function readVerifiedPrivateFile(filePath: string, label: string): string {
+  const { fd, size } = openVerifiedPrivateFile(filePath, label);
+  try {
+    if (size > MAX_PRIVATE_FILE_BYTES) {
       throw new Error(`Refusing ${label} ${filePath}: larger than ${MAX_PRIVATE_FILE_BYTES} bytes`);
     }
     return fs.readFileSync(fd, "utf8");
@@ -322,31 +334,12 @@ export function readVerifiedWireGuardConfigSummary(configPath: string): WireGuar
 }
 
 /**
- * Check that proxy auth file text is one `user:password` line. Returns only
- * whether it is valid, never the values, so callers cannot leak them.
- */
-export function isValidProxyCredentialText(content: string): boolean {
-  const line = content.replace(/\r?\n$/, "");
-  if (/[\r\n\0]/.test(line)) return false;
-  const colon = line.indexOf(":");
-  if (colon <= 0 || colon === line.length - 1) return false;
-  return (
-    Buffer.byteLength(line.slice(0, colon)) <= MAX_PROXY_CREDENTIAL_BYTES &&
-    Buffer.byteLength(line.slice(colon + 1)) <= MAX_PROXY_CREDENTIAL_BYTES
-  );
-}
-
-/**
- * Verify a proxy auth file's permissions and format without returning its
- * contents. The egress bridge reads the credentials itself at session start.
+ * Check a proxy auth file's metadata only, never its contents: credentials
+ * stay inside the egress bridge, which reads and parses the file itself. A
+ * malformed file fails the bridge preflight at session start.
  */
 export function verifyProxyAuthFile(authFile: string): void {
-  const content = readVerifiedPrivateFile(authFile, "proxy auth file");
-  if (!isValidProxyCredentialText(content)) {
-    throw new Error(
-      `Invalid proxy auth file ${authFile}: expected one line user:password (each 1-255 bytes)`,
-    );
-  }
+  fs.closeSync(openVerifiedPrivateFile(authFile, "proxy auth file").fd);
 }
 
 /** Build argv for an isolated, per-session userspace `tailscaled` daemon. */

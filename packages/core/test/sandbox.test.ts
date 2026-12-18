@@ -170,21 +170,18 @@ describe("buildSandboxCommand", () => {
       network: "none" as const,
       command: "/usr/bin/true",
     };
+    const masksOf = (args: string[]) =>
+      args.flatMap((arg, i) => (arg === "--ro-bind" && args[i + 1] === "/dev/null" ? [args[i + 2]] : []));
+    // Under tmpfs-masked /tmp the host path is already hidden; only the bind that re-exposes it is masked.
     const built = buildSandboxCommand({
       ...base,
-      binds: [{ source: realDir, target: "/opt/bundle", mode: "ro" }],
-      maskFiles: [path.join(root, "link", "proxy.auth")],
+      binds: [{ source: `${realDir}/`, target: "/opt/bundle", mode: "ro" }],
+      maskFiles: [path.join(root, "link", "proxy.auth"), "/opt/secrets/proxy.auth"],
     });
-    const masks = built.args.flatMap((arg, i) =>
-      arg === "--ro-bind" && built.args[i + 1] === "/dev/null" ? [built.args[i + 2]] : [],
-    );
-    expect(masks).toEqual([
-      path.join(root, "link", "proxy.auth"),
-      path.join(fs.realpathSync(realDir), "proxy.auth"),
-      "/opt/bundle/proxy.auth",
-    ]);
+    expect(masksOf(built.args)).toEqual(["/opt/bundle/proxy.auth", "/opt/secrets/proxy.auth"]);
     expect(built.args.lastIndexOf("/opt/bundle")).toBeLessThan(built.args.indexOf("/dev/null"));
     expect(built.args.indexOf("/dev/null")).toBeLessThan(built.args.indexOf("--clearenv"));
+    expect(masksOf(buildSandboxCommand({ ...base, maskFiles: ["/home/alice/.config/proxy.auth"] }).args)).toEqual([]);
     expect(() =>
       buildSandboxCommand({ ...base, maskFiles: [path.join(root, "home", "proxy.auth")] }),
     ).toThrow(/inside a directory the sandbox can write/);

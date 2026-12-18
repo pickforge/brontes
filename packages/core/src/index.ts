@@ -48,7 +48,6 @@ export {
   buildUserspaceTailscaledArgs,
   egressSandboxNetwork,
   formatProxyEgressSpec,
-  isValidProxyCredentialText,
   listTailscaleExitNodes,
   parseEgressCliSpec,
   parseWireGuardConfigSummary,

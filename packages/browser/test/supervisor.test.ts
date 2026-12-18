@@ -597,6 +597,23 @@ async function startHandoffBridge(): Promise<Bridge> {
   return bridge;
 }
 
+describe("browser supervisor proxy egress", { timeout: 20_000 }, () => {
+  it("kills its whole group, browser included, once the egress bridge is gone", async () => {
+    const fakeBridge = spawn("sleep", ["30"], { stdio: "ignore" });
+    try {
+      await expect.poll(() => readProcessIdentity(fakeBridge.pid!)).toBeDefined();
+      const env = { ...process.env, PICKFORGE_EGRESS_BRIDGE: JSON.stringify(readProcessIdentity(fakeBridge.pid!)) };
+      const bridge = await startBridge(handoffArgs, env);
+      const browserPid = lastLaunch(bridge).pid;
+      fakeBridge.kill("SIGKILL");
+      await expect.poll(() => bridge.child.signalCode, { timeout: 5_000 }).toBe("SIGKILL");
+      await expect.poll(() => readProcessIdentity(browserPid), { timeout: 5_000 }).toBeUndefined();
+    } finally {
+      fakeBridge.kill("SIGKILL");
+    }
+  });
+});
+
 describe("browser supervisor plain handoff", { timeout: 20_000 }, () => {
   it("keeps proxy egress switches when it reopens the profile for a human", async () => {
     const proxy = buildChromeProxyArgs(1080);

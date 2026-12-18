@@ -116,6 +116,21 @@ describe("browser engines and takeover quiescence", () => {
     expect(built.args).toContain("--profile");
     expect(built.args).toContain("/home/lab-profile");
     expect(built.args.at(-1)).toBe("https://example.com");
+    for (const startUrl of ["file:///etc/passwd", "--profile=/tmp/other"]) {
+      expect(() =>
+        buildCamoufoxSandboxCommand({
+          binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
+          camoufox: { binaryPath: bin, bundleDir },
+          sessionId: "browser-1",
+          display: ":210",
+          homeDir,
+          profileDir,
+          camouConfig: {},
+          resolvConf: { hostPath: resolv },
+          startUrl,
+        }),
+      ).toThrow(/start URL/);
+    }
   });
 
   it("routes Camoufox through the sandbox SOCKS5 port and clears the prefs on a later direct launch", () => {
@@ -125,27 +140,39 @@ describe("browser engines and takeover quiescence", () => {
     writeCamoufoxEgressPrefs(profileDir, undefined);
     expect(fs.existsSync(userJs)).toBe(false);
 
+    // The profile's own proxy and WebRTC prefs are saved before the first proxy launch.
+    const prefsJs = path.join(profileDir, "prefs.js");
+    fs.writeFileSync(
+      prefsJs,
+      'user_pref("browser.startup.page", 3);\nuser_pref("network.proxy.http", "corp.example");\nuser_pref("media.peerconnection.ice.no_host", false);\n',
+    );
     writeCamoufoxEgressPrefs(profileDir, 1080);
     const prefs = fs.readFileSync(userJs, "utf8");
     for (const line of [
       'user_pref("network.proxy.type", 1);',
       'user_pref("network.proxy.socks", "127.0.0.1");',
       'user_pref("network.proxy.socks_port", 1080);',
-      'user_pref("network.proxy.socks_version", 5);',
       'user_pref("network.proxy.socks_remote_dns", true);',
+      'user_pref("network.proxy.share_proxy_settings", false);',
+      'user_pref("network.proxy.http", "");',
+      'user_pref("network.proxy.ssl_port", 0);',
       'user_pref("network.trr.mode", 5);',
       'user_pref("media.peerconnection.ice.proxy_only", true);',
     ]) {
       expect(prefs).toContain(line);
     }
-    // Firefox copies user.js values into prefs.js; a direct launch drops them again.
+    // Firefox copies user.js values into prefs.js; the next proxy launch keeps the first snapshot.
     fs.writeFileSync(
-      path.join(profileDir, "prefs.js"),
-      'user_pref("network.proxy.type", 1);\nuser_pref("browser.startup.page", 3);\n',
+      prefsJs,
+      'user_pref("browser.startup.page", 3);\nuser_pref("network.proxy.http", "");\nuser_pref("network.proxy.type", 1);\n',
     );
+    writeCamoufoxEgressPrefs(profileDir, 1080);
+    // A direct launch restores the profile's own values and drops the rest.
     writeCamoufoxEgressPrefs(profileDir, undefined);
     expect(fs.existsSync(userJs)).toBe(false);
-    expect(fs.readFileSync(path.join(profileDir, "prefs.js"), "utf8")).toBe('user_pref("browser.startup.page", 3);\n');
+    expect(fs.readFileSync(prefsJs, "utf8")).toBe(
+      'user_pref("browser.startup.page", 3);\nuser_pref("network.proxy.http", "corp.example");\nuser_pref("media.peerconnection.ice.no_host", false);\n',
+    );
 
     // The sandbox can write the profile; planted symlinks are never followed.
     const hostFile = path.join(tmp, "authorized_keys");

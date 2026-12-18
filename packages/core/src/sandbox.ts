@@ -302,8 +302,10 @@ function realpathOrSelf(value: string): string {
 }
 
 function relativeInside(child: string, parent: string): string | undefined {
-  if (child === parent) return "";
-  return child.startsWith(`${parent}/`) ? child.slice(parent.length + 1) : undefined;
+  const c = path.resolve(child);
+  const p = path.resolve(parent);
+  if (c === p) return "";
+  return c.startsWith(`${p}/`) ? c.slice(p.length + 1) : undefined;
 }
 
 /** Sandbox paths where `file` appears through `bind`, or a refusal for writable dirs. */
@@ -320,15 +322,22 @@ function maskedBindTargets(file: string, bind: SandboxBind, label: string): stri
   return targets;
 }
 
+/**
+ * `--ro-bind /dev/null` over each place a masked file shows in the sandbox. A
+ * host path under a tmpfs-masked prefix (such as `/home`) is already hidden,
+ * so it gets no bind there: that would create the host path, and the user
+ * name in it, inside the sandbox. Binds that re-expose the file are masked at
+ * their sandbox path.
+ */
 function buildMaskArgs(
   maskFiles: readonly string[] | undefined,
   binds: readonly SandboxBind[],
 ): string[] {
   const targets = new Set<string>();
   for (const raw of maskFiles ?? []) {
-    const original = assertCleanPath(raw, "mask file");
+    const original = path.resolve(assertCleanPath(raw, "mask file"));
     for (const file of new Set([original, realpathOrSelf(original)])) {
-      targets.add(file);
+      if (!isUnderMaskedPrefix(file)) targets.add(file);
       for (const bind of binds) {
         for (const target of maskedBindTargets(file, bind, "sandbox mask file")) targets.add(target);
       }

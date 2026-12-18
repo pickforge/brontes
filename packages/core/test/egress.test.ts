@@ -11,6 +11,7 @@ import {
   parseEgressCliSpec,
   parseWireGuardConfigSummary,
   readVerifiedWireGuardConfigSummary,
+  runCommand,
   validateEgressConfig,
   verifyProxyAuthFile,
 } from "../src/index.js";
@@ -154,30 +155,27 @@ describe("per-session fail-closed egress", () => {
     }
   });
 
-  it("verifies private proxy auth files without exposing their contents", () => {
+  it("checks proxy auth file metadata only, never its contents", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-proxy-auth-"));
     tempDirs.push(dir);
     const auth = path.join(dir, "auth");
-    fs.writeFileSync(auth, "alice:Pa55w0rdCanary\n", { mode: 0o600 });
+    // Content is the bridge's business: a malformed file passes this check.
+    fs.writeFileSync(auth, "not-a-credential-line", { mode: 0o600 });
     fs.chmodSync(auth, 0o600);
     expect(() => verifyProxyAuthFile(auth)).not.toThrow();
-    fs.chmodSync(auth, 0o640);
-    expect(() => verifyProxyAuthFile(auth)).toThrow(/unsafe proxy auth file/);
+    for (const mode of [0o640, 0o700, 0o604]) {
+      fs.chmodSync(auth, mode);
+      expect(() => verifyProxyAuthFile(auth)).toThrow(/unsafe proxy auth file/);
+    }
     fs.chmodSync(auth, 0o400);
     expect(() => verifyProxyAuthFile(auth)).not.toThrow();
     const link = path.join(dir, "auth-link");
     fs.symlinkSync(auth, link);
     expect(() => verifyProxyAuthFile(link)).toThrow(/regular file/);
-    for (const content of ["no-colon-Pa55w0rdCanary", ":Pa55w0rdCanary", "alice:", "alice:Pa55w0rdCanary\nsecond:line"]) {
-      const file = path.join(dir, `bad-${content.length}`);
-      fs.writeFileSync(file, content, { mode: 0o600 });
-      fs.chmodSync(file, 0o600);
-      expect(() => verifyProxyAuthFile(file)).toThrow(/expected one line user:password/);
-      try {
-        verifyProxyAuthFile(file);
-      } catch (error) {
-        expect((error as Error).message).not.toContain("Pa55w0rdCanary");
-      }
+    // A FIFO must not block the open.
+    const fifo = path.join(dir, "auth-fifo");
+    if ((await runCommand("mkfifo", ["-m", "600", fifo], { timeoutMs: 5_000 })).ok) {
+      expect(() => verifyProxyAuthFile(fifo)).toThrow(/regular file/);
     }
   });
 });

@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   argvUsesBrowserProfile,
   buildBrowserSandboxSpec,
+  createBrowserIdentity,
   createBrowserSession,
   resolveBrowserPipeShim,
   SANDBOX_PIPE_SHIM_TARGET,
   SANDBOX_PROFILE_DIR,
 } from "../src/index.js";
+import { resolveBrowserSessionConfig } from "../src/session.js";
 
 const tempDirs: string[] = [];
 
@@ -91,6 +93,18 @@ describe("browser sandbox spec", () => {
     const failure = createBrowserSession({ projectDir: dir, egress: { ...egress, authFile }, registryEnv });
     await expect(failure).rejects.toThrow(/unsafe proxy auth file/);
     await expect(failure).rejects.not.toThrow(/Pa55w0rdCanary/);
+
+    // An explicit offline request wins over an identity's saved proxy egress.
+    await createBrowserIdentity({ name: "proxied", egress }, registryEnv);
+    const offline = await resolveBrowserSessionConfig(
+      { projectDir: dir, identity: "proxied", isolation: "sandbox", sandboxNetwork: "none" },
+      registryEnv,
+    );
+    expect(offline.egress).toEqual({ mode: "offline" });
+    expect(offline.opts.sandboxNetwork).toBe("none");
+    await expect(
+      resolveBrowserSessionConfig({ projectDir: dir, egress, sandboxNetwork: "none" }, registryEnv),
+    ).rejects.toThrow(/cannot be combined with egress mode "proxy"/);
   });
 
   it("refuses --no-sandbox switches in sandbox isolation", async () => {

@@ -17,12 +17,16 @@
  *   the auth file anyway, so other users are the boundary that matters.
  * - The bridge exits on its own once the owner process recorded in the owner
  *   file is gone, so it never outlives its session.
+ * - Guard mode runs a sandbox command and kills its whole process group once
+ *   the bridge is gone, so `pasta` never keeps forwarding to a freed port.
  *
  * This file runs as plain JavaScript under Node: the browser package starts it
  * from source in tests, and the CLI build copies it next to its bundle.
  *
  * argv: <ready file> <owner file> <scheme> <host> <port> [auth file]
+ *   or: guard <bridge pid> <bridge start ticks> -- <command> [args...]
  */
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -33,7 +37,11 @@ export const HANDSHAKE_TIMEOUT_MS = 10_000;
 const MAX_HANDSHAKE_BYTES = 16 * 1024;
 const MAX_CONNECTIONS = 512;
 const OWNER_POLL_MS = 500;
+/** How often a guard checks the bridge. Bounds the window after a bridge death. */
+export const BRIDGE_POLL_MS = 200;
 const CLOSE_GRACE_MS = 10_000;
+const REFUSE_GRACE_MS = 1_000;
+const PEER_TABLE_BATCH_MS = 2;
 const MAX_CREDENTIAL_BYTES = 255;
 const MAX_AUTH_FILE_BYTES = 64 * 1024;
 const SOCKS_VERSION = 5;
@@ -98,20 +106,25 @@ function toBridgeError(error) {
 }
 
 /**
- * Buffered handshake reader with a size cap. After the handshake, `detach`
- * pauses the socket and hands back any bytes that arrived early.
+ * Buffered handshake reader with a size cap. The read that a caller marks as
+ * last ends the handshake: the reader pauses the socket and lifts the cap, and
+ * `detach` hands back any payload that arrived with the handshake. A failure
+ * pauses the socket and drops its buffer, so a peer cannot grow it.
  *
  * @param {net.Socket} socket
  */
 export function createReader(socket) {
   let buffered = Buffer.alloc(0);
-  /** @type {{ need: (buf: Buffer) => number, resolve: (out: Buffer) => void, reject: (error: Error) => void } | undefined} */
+  let finished = false;
+  /** @type {{ need: (buf: Buffer) => number, last: boolean, resolve: (out: Buffer) => void, reject: (error: Error) => void } | undefined} */
   let waiter;
   /** @type {Error | undefined} */
   let failure;
   /** @param {Error} error */
   const fail = (error) => {
     failure ??= error;
+    buffered = Buffer.alloc(0);
+    socket.pause();
     const current = waiter;
     waiter = undefined;
     current?.reject(failure);
@@ -124,64 +137,83 @@ export function createReader(socket) {
     waiter = undefined;
     const out = buffered.subarray(0, count);
     buffered = buffered.subarray(count);
+    if (current.last) {
+      finished = true;
+      socket.pause();
+    }
     current.resolve(out);
+  };
+  // The cap counts bytes a pending handshake read still waits on, so a reply
+  // that arrives with early payload does not trip it before the next read.
+  const enforceCap = () => {
+    if (!finished && waiter !== undefined && buffered.length > MAX_HANDSHAKE_BYTES) {
+      fail(new BridgeError("handshake exceeded the size limit", REPLY.general));
+    }
   };
   /** @param {Buffer} chunk */
   const onData = (chunk) => {
+    if (failure !== undefined) return;
     buffered = Buffer.concat([buffered, chunk]);
-    if (buffered.length > MAX_HANDSHAKE_BYTES) {
-      fail(new BridgeError("handshake exceeded the size limit", REPLY.general));
-    } else {
-      pump();
-    }
+    pump();
+    enforceCap();
   };
   const onClose = () => fail(new BridgeError("peer closed the connection during the handshake", REPLY.general));
+  const detach = () => {
+    socket.pause();
+    socket.off("data", onData);
+    socket.off("end", onClose);
+    socket.off("close", onClose);
+    socket.off("error", onClose);
+    const rest = buffered;
+    buffered = Buffer.alloc(0);
+    return rest;
+  };
   socket.on("data", onData);
   socket.on("end", onClose);
   socket.on("close", onClose);
   socket.on("error", onClose);
+  // A socket that closed before the reader existed never emits again.
+  if (socket.destroyed) onClose();
   /**
    * @param {(buf: Buffer) => number} need Bytes to consume, or -1 for more.
+   * @param {boolean} last Whether this read ends the handshake.
    * @returns {Promise<Buffer>}
    */
-  const take = (need) =>
+  const take = (need, last) =>
     failure === undefined
       ? new Promise((resolve, reject) => {
-          waiter = { need, resolve, reject };
+          waiter = { need, last, resolve, reject };
           pump();
+          enforceCap();
         })
       : Promise.reject(failure);
   return {
-    /** @param {number} count */
-    read: (count) => take((buf) => (buf.length >= count ? count : -1)),
-    readHeaders: () =>
+    /** @param {number} count @param {boolean} [last] */
+    read: (count, last = false) => take((buf) => (buf.length >= count ? count : -1), last),
+    /** @param {boolean} [last] */
+    readHeaders: (last = false) =>
       take((buf) => {
         const end = buf.indexOf("\r\n\r\n");
         return end < 0 ? -1 : end + 4;
-      }),
-    detach: () => {
-      socket.pause();
-      socket.off("data", onData);
-      socket.off("end", onClose);
-      socket.off("close", onClose);
-      socket.off("error", onClose);
-      return buffered;
-    },
+      }, last),
+    detach,
   };
 }
 
 /** @typedef {ReturnType<typeof createReader>} Reader */
 
 /**
- * Run `work` and destroy `sockets` if it outlives `timeoutMs`.
+ * Run `work` and destroy `sockets` if it outlives `timeoutMs`. Every await in
+ * `work` settles when its socket closes, so the timeout always ends it.
  *
  * @template T
  * @param {net.Socket[]} sockets Filled in by `work` as it opens sockets.
  * @param {number} timeoutMs
+ * @param {string} label What timed out, for the error.
  * @param {() => Promise<T>} work
  * @returns {Promise<T>}
  */
-async function withDeadline(sockets, timeoutMs, work) {
+async function withDeadline(sockets, timeoutMs, label, work) {
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -190,7 +222,7 @@ async function withDeadline(sockets, timeoutMs, work) {
   try {
     return await work();
   } catch (error) {
-    if (timedOut) throw new BridgeError(`handshake timed out after ${timeoutMs}ms`, REPLY.ttlExpired);
+    if (timedOut) throw new BridgeError(`${label} timed out after ${timeoutMs}ms`, REPLY.ttlExpired);
     throw error;
   } finally {
     clearTimeout(timer);
@@ -254,7 +286,7 @@ async function readClientRequest(client, reader) {
   if (version !== SOCKS_VERSION) throw new BridgeError("client did not speak SOCKS5", NO_REPLY);
   const methods = await reader.read(count);
   if (!methods.includes(0)) {
-    client.end(Buffer.from([SOCKS_VERSION, 0xff]));
+    client.write(Buffer.from([SOCKS_VERSION, 0xff]));
     throw new BridgeError("client offered no supported authentication method", NO_REPLY);
   }
   client.write(Buffer.from([SOCKS_VERSION, 0]));
@@ -265,7 +297,7 @@ async function readClientRequest(client, reader) {
     throw new BridgeError(`${name} refused; only CONNECT is allowed`, REPLY.commandNotSupported);
   }
   const address = await readSocksAddress(reader, atyp);
-  const port = (await reader.read(2)).readUInt16BE(0);
+  const port = (await reader.read(2, true)).readUInt16BE(0);
   return { ...address, port };
 }
 
@@ -306,16 +338,20 @@ function connectToProxy(upstream, track) {
           ...upstream.tls,
           rejectUnauthorized: true,
         })
-      : net.connect({ host: upstream.host, port: upstream.port });
+      : net.connect({ host: upstream.host, port: upstream.port, allowHalfOpen: true });
     track.push(socket);
     /** @param {Error} error */
     const onError = (error) => {
       socket.destroy();
       reject(mapNetworkError(error));
     };
+    // A deadline destroys the socket without an error; only `close` follows.
+    const onClose = () => reject(new BridgeError("upstream proxy connection closed before it was ready", REPLY.general));
     socket.once("error", onError);
+    socket.once("close", onClose);
     socket.once(secure ? "secureConnect" : "connect", () => {
       socket.off("error", onError);
+      socket.off("close", onClose);
       socket.on("error", () => socket.destroy());
       socket.setNoDelay(true);
       resolve(socket);
@@ -361,8 +397,11 @@ async function socksUpstreamConnect(socket, reader, target) {
     const code = reply <= REPLY.addressNotSupported ? reply : REPLY.general;
     throw new BridgeError(`upstream SOCKS5 proxy refused the connection (reply ${reply})`, code);
   }
+  if (atyp !== 1 && atyp !== 3 && atyp !== 4) {
+    throw new BridgeError("upstream SOCKS5 reply has an unknown address type", REPLY.general);
+  }
   const addressLength = atyp === 1 ? 4 : atyp === 4 ? 16 : ((await reader.read(1))[0] ?? 0);
-  await reader.read(addressLength + 2);
+  await reader.read(addressLength + 2, true);
 }
 
 /** @param {number} status */
@@ -389,7 +428,7 @@ async function httpUpstreamConnect(socket, reader, credentials, target) {
     lines.push(`Proxy-Authorization: Basic ${token}`);
   }
   socket.write(`${lines.join("\r\n")}\r\n\r\n`);
-  const head = (await reader.readHeaders()).toString("latin1");
+  const head = (await reader.readHeaders(true)).toString("latin1");
   const match = /^HTTP\/1\.[01] ([0-9]{3})/.exec(head);
   if (match === null) throw new BridgeError("upstream HTTP proxy sent a malformed response", REPLY.general);
   const status = Number(match[1]);
@@ -408,7 +447,7 @@ export async function dialUpstream(upstream, target, timeoutMs = HANDSHAKE_TIMEO
   /** @type {net.Socket[]} */
   const track = [];
   try {
-    return await withDeadline(track, timeoutMs, async () => {
+    return await withDeadline(track, timeoutMs, "upstream proxy handshake", async () => {
       const socket = await connectToProxy(upstream, track);
       const reader = createReader(socket);
       if (upstream.scheme === "socks5") {
@@ -462,7 +501,7 @@ export async function preflightUpstream(upstream, timeoutMs = HANDSHAKE_TIMEOUT_
   /** @type {net.Socket[]} */
   const track = [];
   try {
-    await withDeadline(track, timeoutMs, async () => {
+    await withDeadline(track, timeoutMs, "upstream proxy preflight", async () => {
       const socket = await connectToProxy(upstream, track);
       const reader = createReader(socket);
       if (upstream.scheme === "socks5") {
@@ -485,6 +524,7 @@ export async function preflightUpstream(upstream, timeoutMs = HANDSHAKE_TIMEOUT_
 
 /**
  * Pipe two sockets both ways after a handshake, flushing early bytes first.
+ * Both sides allow half-open, so one direction ending does not cut the other.
  *
  * @param {net.Socket} client
  * @param {Buffer} clientLeftover
@@ -494,36 +534,51 @@ export async function preflightUpstream(upstream, timeoutMs = HANDSHAKE_TIMEOUT_
 function relay(client, clientLeftover, upstream, upstreamLeftover) {
   if (clientLeftover.length > 0) upstream.write(clientLeftover);
   if (upstreamLeftover.length > 0) client.write(upstreamLeftover);
+  /** @type {NodeJS.Timeout[]} */
+  const timers = [];
+  let closed = 0;
   const destroyBoth = () => {
     client.destroy();
     upstream.destroy();
   };
   /** @param {net.Socket} other */
-  const closeOther = (other) => () => {
+  const onClose = (other) => () => {
+    closed += 1;
+    if (closed === 2) {
+      for (const timer of timers) clearTimeout(timer);
+      return;
+    }
     other.end();
-    setTimeout(() => other.destroy(), CLOSE_GRACE_MS).unref();
+    timers.push(setTimeout(() => other.destroy(), CLOSE_GRACE_MS).unref());
   };
   client.on("error", destroyBoth);
   upstream.on("error", destroyBoth);
-  client.once("close", closeOther(upstream));
-  upstream.once("close", closeOther(client));
+  client.once("close", onClose(upstream));
+  upstream.once("close", onClose(client));
   client.pipe(upstream);
   upstream.pipe(client);
 }
 
 /**
+ * Answer a refused client and close it. The reader is detached first, so the
+ * client cannot grow a buffer, and the socket is destroyed once the reply
+ * flushes or after a short grace.
+ *
  * @param {net.Socket} client
+ * @param {Reader} reader
  * @param {unknown} error
  * @param {Log} log
  */
-function refuse(client, error, log) {
+function refuse(client, reader, error, log) {
+  reader.detach();
   const failure = toBridgeError(error);
   log(`connection refused: ${failure.message}`);
   if (failure.reply === NO_REPLY || client.destroyed) {
     client.destroy();
     return;
   }
-  client.end(replyBuffer(failure.reply));
+  setTimeout(() => client.destroy(), REFUSE_GRACE_MS).unref();
+  client.end(replyBuffer(failure.reply), () => client.destroy());
 }
 
 /**
@@ -536,10 +591,12 @@ async function handleClient(client, upstream, log) {
   let target;
   let dialed;
   try {
-    target = await withDeadline([client], HANDSHAKE_TIMEOUT_MS, () => readClientRequest(client, reader));
+    target = await withDeadline([client], HANDSHAKE_TIMEOUT_MS, "client handshake", () =>
+      readClientRequest(client, reader),
+    );
     dialed = await dialUpstream(upstream, target);
   } catch (error) {
-    refuse(client, error, log);
+    refuse(client, reader, error, log);
     return;
   }
   if (client.destroyed) {
@@ -564,30 +621,53 @@ function procNetEndpoint(address, port) {
 }
 
 /**
- * Whether the peer of an accepted IPv4 loopback socket belongs to this user,
- * found by its row in `/proc/net/tcp`. Unknown peers are refused.
+ * The `uid` column of the `/proc/net/tcp` row for `local` -> `remote`, found
+ * by substring before any split.
  *
- * @param {net.Socket} socket
- * @param {(file: string) => Promise<string>} [readTable]
+ * @param {string} table
+ * @param {string} local
+ * @param {string} remote
  */
-export async function peerIsSameUser(socket, readTable = (file) => fs.promises.readFile(file, "utf8")) {
-  const uid = process.getuid?.();
-  const { remoteAddress, remotePort, localAddress, localPort } = socket;
-  if (uid === undefined || remotePort === undefined || localPort === undefined) return false;
-  if (!net.isIPv4(remoteAddress ?? "") || !net.isIPv4(localAddress ?? "")) return false;
-  const peer = procNetEndpoint(/** @type {string} */ (remoteAddress), remotePort);
-  const self = procNetEndpoint(/** @type {string} */ (localAddress), localPort);
-  let table;
-  try {
-    table = await readTable("/proc/net/tcp");
-  } catch {
-    return false;
-  }
-  for (const line of table.split("\n")) {
-    const fields = line.trim().split(/\s+/);
-    if (fields[1] === peer && fields[2] === self) return Number(fields[7]) === uid;
-  }
-  return false;
+function procNetUid(table, local, remote) {
+  const at = table.indexOf(` ${local} ${remote} `);
+  if (at < 0) return undefined;
+  const end = table.indexOf("\n", at);
+  const fields = table.slice(at, end < 0 ? undefined : end).trim().split(/\s+/);
+  return Number(fields[6]);
+}
+
+/**
+ * A checker for whether the peer of an accepted IPv4 loopback socket belongs
+ * to this user, by its row in `/proc/net/tcp`. Unknown peers are refused.
+ * Checks that arrive together share one table read. The read starts after
+ * every waiting socket was accepted, so each socket's row is in it.
+ *
+ * @param {(file: string) => Promise<string>} [readTable]
+ * @returns {(socket: net.Socket) => Promise<boolean>}
+ */
+export function createPeerChecker(readTable = (file) => fs.promises.readFile(file, "utf8")) {
+  /** @type {Promise<string | undefined> | undefined} */
+  let batch;
+  const nextTable = () => {
+    batch ??= new Promise((resolve) => {
+      setTimeout(() => {
+        batch = undefined;
+        readTable("/proc/net/tcp").then(resolve, () => resolve(undefined));
+      }, PEER_TABLE_BATCH_MS);
+    });
+    return batch;
+  };
+  return async (socket) => {
+    const uid = process.getuid?.();
+    const { remoteAddress, remotePort, localAddress, localPort } = socket;
+    if (uid === undefined || remotePort === undefined || localPort === undefined) return false;
+    if (!net.isIPv4(remoteAddress ?? "") || !net.isIPv4(localAddress ?? "")) return false;
+    const table = await nextTable();
+    if (table === undefined) return false;
+    const peer = procNetEndpoint(/** @type {string} */ (remoteAddress), remotePort);
+    const self = procNetEndpoint(/** @type {string} */ (localAddress), localPort);
+    return procNetUid(table, peer, self) === uid;
+  };
 }
 
 /**
@@ -598,12 +678,14 @@ export async function peerIsSameUser(socket, readTable = (file) => fs.promises.r
  * @param {{ checkPeer?: (socket: net.Socket) => Promise<boolean> }} [options]
  */
 export function createBridgeServer(upstream, log, options = {}) {
-  const checkPeer = options.checkPeer ?? ((socket) => peerIsSameUser(socket));
-  const server = net.createServer((client) => {
+  const checkPeer = options.checkPeer ?? createPeerChecker();
+  const server = net.createServer({ allowHalfOpen: true }, (client) => {
     client.on("error", () => client.destroy());
     client.setNoDelay(true);
     void checkPeer(client).then(
       (allowed) => {
+        // The client may have reset while the check ran.
+        if (client.destroyed) return undefined;
         if (allowed) return handleClient(client, upstream, log);
         log("connection refused: peer is not owned by this user");
         client.destroy();
@@ -645,7 +727,8 @@ export function parseCredentials(content) {
 export function readCredentialsFile(file) {
   let fd;
   try {
-    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    // O_NONBLOCK: a FIFO in place of the file cannot block the open.
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   } catch (error) {
     const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "unknown";
     throw new Error(code === "ELOOP" ? "proxy auth file must be a regular file" : `cannot open proxy auth file (${code})`);
@@ -653,7 +736,8 @@ export function readCredentialsFile(file) {
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) throw new Error("proxy auth file must be a regular file");
-    if (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
+    const mode = stat.mode & 0o777;
+    if (stat.uid !== process.getuid?.() || (mode !== 0o600 && mode !== 0o400)) {
       throw new Error("proxy auth file must be owned by this user with mode 0600 or 0400");
     }
     if (stat.size > MAX_AUTH_FILE_BYTES) throw new Error("proxy auth file is too large");
@@ -678,7 +762,7 @@ function readOwner(file) {
 }
 
 /** @param {{ pid: number, startTicks: number }} owner */
-function ownerAlive(owner) {
+export function ownerAlive(owner) {
   let stat;
   try {
     stat = fs.readFileSync(`/proc/${owner.pid}/stat`, "utf8");
@@ -789,12 +873,53 @@ function invokedDirectly() {
   }
 }
 
-if (invokedDirectly()) {
-  for (const signal of /** @type {const} */ (["SIGTERM", "SIGINT", "SIGHUP"])) {
-    process.on(signal, () => process.exit(0));
+/**
+ * Guard mode: run one sandbox command in this process group and kill the
+ * whole group once the bridge is gone. Started detached, the guard leads the
+ * group, so the kill also reaches `pasta`, `bwrap` and the browser. Group
+ * signals from teardown reach the child directly; the guard only waits.
+ *
+ * @param {string[]} argv `<bridge pid> <bridge start ticks> -- <command> [args...]`
+ */
+function guard(argv) {
+  const [pidText, ticksText, separator, command, ...args] = argv;
+  const bridge = { pid: Number(pidText), startTicks: Number(ticksText) };
+  if (!Number.isInteger(bridge.pid) || !Number.isInteger(bridge.startTicks) || separator !== "--" || !command) {
+    log("usage: egress-bridge-main.js guard <bridge pid> <bridge start ticks> -- <command> [args...]");
+    process.exit(127);
   }
-  main(process.argv.slice(2)).catch((error) => {
-    log(`fatal: ${error instanceof Error ? error.message : "unknown error"}`);
-    process.exit(1);
-  });
+  /** @type {import("node:child_process").ChildProcess | undefined} */
+  let child;
+  const killGroup = () => {
+    log("egress bridge is gone; stopping the sandbox");
+    try {
+      process.kill(-process.pid, "SIGKILL");
+    } catch {
+      // Not a group leader (only when started by hand): stop the child at least.
+      child?.kill("SIGKILL");
+      process.exit(1);
+    }
+  };
+  if (!ownerAlive(bridge)) killGroup();
+  child = spawn(command, args, { stdio: "inherit", shell: false });
+  setInterval(() => {
+    if (!ownerAlive(bridge)) killGroup();
+  }, BRIDGE_POLL_MS);
+  for (const signal of /** @type {const} */ (["SIGTERM", "SIGINT", "SIGHUP"])) process.on(signal, () => {});
+  child.once("error", () => process.exit(127));
+  child.once("exit", (code, signal) => process.exit(code ?? (signal === null ? 1 : 128)));
+}
+
+if (invokedDirectly()) {
+  if (process.argv[2] === "guard") {
+    guard(process.argv.slice(3));
+  } else {
+    for (const signal of /** @type {const} */ (["SIGTERM", "SIGINT", "SIGHUP"])) {
+      process.on(signal, () => process.exit(0));
+    }
+    main(process.argv.slice(2)).catch((error) => {
+      log(`fatal: ${error instanceof Error ? error.message : "unknown error"}`);
+      process.exit(1);
+    });
+  }
 }

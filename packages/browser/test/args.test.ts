@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildBrowserContainerSpec } from "../src/container.js";
-import { buildChromeArgs, buildChromeProxyArgs } from "../src/args.js";
+import { buildChromeArgs } from "../src/args.js";
 
 describe("buildChromeArgs", () => {
   it("uses an ephemeral profile and CDP over a pipe, never a TCP port", () => {
@@ -84,7 +84,6 @@ describe("buildChromeArgs", () => {
     for (const arg of ["--proxy-server=direct://", "--no-proxy-server", "--host-resolver-rules=MAP * 1.2.3.4", "--enable-quic"]) {
       expect(() => buildChromeArgs({ profileDir: "/p", socksProxyPort: 1080, extraArgs: [arg] })).toThrow(/proxy egress/);
     }
-    expect(buildChromeProxyArgs(1080)).toHaveLength(4);
   });
 });
 
