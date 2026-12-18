@@ -124,6 +124,8 @@ describe("imageContent inline options", () => {
     expect(String(result.meta.inlineImageReason)).toContain(shotPath);
     // Disk artifact remains untouched.
     expect(fs.readFileSync(shotPath)).toEqual(valid4k);
+    // Without an explicit bound, a frame above the cap still inlines at full size.
+    expect((await imageContent(shotPath)).content).toHaveLength(1);
   });
 
   it("fits the default token budget and leaves out repeated pixels", async () => {

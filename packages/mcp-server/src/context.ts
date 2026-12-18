@@ -288,6 +288,13 @@ export async function imageContent(
   try {
     return buildInlinePreview(raw, opts, filePath);
   } catch (error) {
+    // Frames above the raster cap keep the old full-size inline path.
+    if (opts.maxInlineDimension === undefined && raw.length <= MAX_INLINE_IMAGE_BYTES) {
+      return {
+        content: [{ type: "image", data: raw.toString("base64"), mimeType: "image/png" }],
+        meta: { inlineImage: true },
+      };
+    }
     const detail = error instanceof Error ? error.message : String(error);
     const bound = opts.maxInlineDimension === undefined
       ? `the ${DEFAULT_INLINE_IMAGE_TOKENS} token budget`
