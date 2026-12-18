@@ -1,6 +1,8 @@
+import fs from "node:fs";
 import path from "node:path";
 import {
   buildContainedCommand,
+  buildSandboxCommand,
   ObservationTimeoutError,
   observationBudget,
   isProcessGroupAlive,
@@ -8,6 +10,7 @@ import {
   listProcessGroupMembers,
   readProcessGroupLeaderIdentity,
   readProcessIdentity,
+  requireSandboxBinaries,
   runCommand,
   startDaemon,
   stopProcessGroupVerified,
@@ -17,6 +20,8 @@ import {
   type ProcessIdentity,
   type RunCommandOptions,
   type RunCommandResult,
+  type SandboxBind,
+  type SandboxNetworkMode,
 } from "@pickforge/lab-core";
 import { parseDisplayNumber } from "./display.js";
 import { createIsolatedDesktopEnvironment } from "./environment.js";
@@ -40,6 +45,15 @@ const LAUNCH_POLL_INTERVAL_MS = 50;
  */
 const SUPERVISOR_SPAWN_TIMEOUT_MS = 10_000;
 
+export interface LaunchAppSandboxOptions {
+  /** Session id for deterministic sandbox hostname. Defaults to containment id or "desktop". */
+  sessionId?: string;
+  /** Network mode: `pasta` isolated netns (default) or air-gapped `none`. */
+  network?: SandboxNetworkMode;
+  /** Additional explicit host mounts inside the sandbox. */
+  binds?: readonly SandboxBind[];
+}
+
 export interface LaunchAppOptions {
   display: string;
   command: string;
@@ -58,6 +72,8 @@ export interface LaunchAppOptions {
    * leave.
    */
   containment?: ContainmentScope;
+  /** Run the desktop app inside the unified `bwrap` + `pasta` namespace sandbox (#631). */
+  sandbox?: LaunchAppSandboxOptions;
   /** @internal Override the supervisor-spawn wait bound in timeout tests. */
   supervisorSpawnTimeoutMs?: number;
 }
@@ -143,21 +159,44 @@ function containmentLabel(
  * the containment supervisor, which joins the scope *before* exec so no
  * descendant can be forked outside it.
  */
+function resolveSandboxWrap(
+  opts: LaunchAppOptions,
+  command: string,
+  args: string[],
+): { command: string; args: string[] } {
+  if (opts.sandbox === undefined) return { command, args };
+  const network = opts.sandbox.network ?? "pasta";
+  const binaries = requireSandboxBinaries({ ...process.env, ...opts.env }, network);
+  const homeDir = path.join(opts.logDir, "sandbox-home");
+  fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+  const sessionId = opts.sandbox.sessionId ?? opts.containment?.id ?? "desktop";
+  return buildSandboxCommand({
+    binaries,
+    sessionId,
+    display: opts.display,
+    homeDir,
+    network,
+    ...(opts.sandbox.binds === undefined ? {} : { binds: opts.sandbox.binds }),
+    command,
+    args,
+  });
+}
+
 function resolveSpawnTarget(opts: LaunchAppOptions): {
   command: string;
   args: string[];
   name: string;
 } {
-  const args = opts.args ?? [];
   const name = path.basename(opts.command);
+  const wrapped = resolveSandboxWrap(opts, opts.command, opts.args ?? []);
   if (opts.containment === undefined) {
-    return { command: opts.command, args, name };
+    return { command: wrapped.command, args: wrapped.args, name };
   }
   const contained = buildContainedCommand(
     process.execPath,
     opts.containment,
-    opts.command,
-    args,
+    wrapped.command,
+    wrapped.args,
   );
   return { command: contained.command, args: contained.args, name };
 }

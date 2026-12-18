@@ -21,6 +21,22 @@ export {
 } from "./path-lookup.js";
 
 export {
+  buildSandboxCommand,
+  detectSandboxBinaries,
+  requireSandboxBinaries,
+  SANDBOX_DISPLAY,
+  SANDBOX_HOME_DIR,
+  SANDBOX_RUNTIME_DIR,
+  SANDBOX_WAYLAND_UNAVAILABLE,
+  sandboxXDisplaySocket,
+  type BuildSandboxCommandOptions,
+  type SandboxBinaries,
+  type SandboxBind,
+  type SandboxCommand,
+  type SandboxNetworkMode,
+} from "./sandbox.js";
+
+export {
   buildContainedCommand,
   CONTAINMENT_TOKEN_ENV,
   containmentEnv,

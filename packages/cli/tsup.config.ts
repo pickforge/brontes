@@ -42,6 +42,10 @@ function copySupervisorScript(): void {
     path.join(packageDir, "..", "browser", "src", "supervisor-main.js"),
     path.join(packageDir, "dist", "supervisor-main.js"),
   );
+  fs.copyFileSync(
+    path.join(packageDir, "..", "browser", "src", "pickforge-pipe-shim"),
+    path.join(packageDir, "dist", "pickforge-pipe-shim"),
+  );
 }
 
 /**

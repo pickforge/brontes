@@ -81,6 +81,26 @@ function readContainerSpec() {
   return spec;
 }
 
+/**
+ * Sandbox isolation (#631): `binary` is `pasta` or `bwrap`, and each launch
+ * runs Chromium inside a private namespace sandbox. Stdin and stdout carry
+ * the DevTools pipe through the read-only pipe shim.
+ * @returns {{ cdpArgs: string[], plainArgs: string[] } | undefined}
+ */
+function readSandboxSpec() {
+  const raw = process.env.PICKFORGE_BROWSER_SANDBOX;
+  delete process.env.PICKFORGE_BROWSER_SANDBOX;
+  if (raw === undefined || raw === "") return undefined;
+  const spec = JSON.parse(raw);
+  if (!Array.isArray(spec?.cdpArgs) || !spec.cdpArgs.every(isString)) {
+    throw new Error("Invalid browser sandbox CDP args");
+  }
+  if (!Array.isArray(spec.plainArgs) || !spec.plainArgs.every(isString)) {
+    throw new Error("Invalid browser sandbox plain args");
+  }
+  return spec;
+}
+
 /** @param {unknown} value */
 function isString(value) {
   return typeof value === "string";
@@ -91,6 +111,7 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value !== "";
 }
 const container = readContainerSpec();
+const sandbox = readSandboxSpec();
 let containerLaunches = 0;
 
 /** Largest CDP message accepted from Chrome; the same limit as puppeteer. */
@@ -221,6 +242,39 @@ function forwardBrowserStderr(stream) {
 }
 
 /**
+ * Resolve spawn argv and stdio configuration for host, container, or sandbox mode.
+ * @param {string[]} argv
+ * @param {boolean} withPipe
+ * @param {string | undefined} containerName
+ */
+function resolveBrowserSpawn(argv, withPipe, containerName) {
+  if (containerName !== undefined) {
+    return {
+      args: [
+        "run",
+        "--rm",
+        ...(withPipe ? ["--interactive"] : []),
+        "--name",
+        containerName,
+        ...(/** @type {{ runArgs: string[] }} */ (container).runArgs),
+        ...argv,
+      ],
+      stdio: withPipe ? ["pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"],
+    };
+  }
+  if (sandbox !== undefined) {
+    return {
+      args: [...(withPipe ? sandbox.cdpArgs : sandbox.plainArgs), ...argv],
+      stdio: withPipe ? ["pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"],
+    };
+  }
+  return {
+    args: argv,
+    stdio: withPipe ? ["inherit", "inherit", "pipe", "pipe", "pipe"] : ["inherit", "inherit", "pipe"],
+  };
+}
+
+/**
  * Start a browser child. A CDP child gets the DevTools pipe on fds 3 and 4;
  * a plain one gets no pipe at all.
  * @param {string[]} argv
@@ -238,25 +292,12 @@ function spawnBrowser(argv, withPipe) {
     }
   }
   const containerName = container === undefined ? undefined : `${container.namePrefix}-${++containerLaunches}`;
-  const child = containerName === undefined
-    ? spawn(binary, argv, {
-      env: process.env,
-      shell: false,
-      stdio: withPipe ? ["inherit", "inherit", "pipe", "pipe", "pipe"] : ["inherit", "inherit", "pipe"],
-    })
-    : spawn(binary, [
-      "run",
-      "--rm",
-      ...(withPipe ? ["--interactive"] : []),
-      "--name",
-      containerName,
-      ...(/** @type {{ runArgs: string[] }} */ (container).runArgs),
-      ...argv,
-    ], {
-      env: process.env,
-      shell: false,
-      stdio: withPipe ? ["pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"],
-    });
+  const spec = resolveBrowserSpawn(argv, withPipe, containerName);
+  const child = spawn(binary, spec.args, {
+    env: process.env,
+    shell: false,
+    stdio: /** @type {any} */ (spec.stdio),
+  });
   /** @type {Browser} */
   const started = { process: child, pipe: undefined, exited: false, code: 1, exit: Promise.resolve(), containerName };
   started.exit = new Promise((resolve) => {
@@ -500,10 +541,11 @@ function frameReader() {
  * @returns {Pipe}
  */
 function openPipe(child) {
+  const usesStdio = container !== undefined || sandbox !== undefined;
   /** @type {Pipe} */
   const opened = {
-    toChrome: /** @type {Writable} */ (container === undefined ? child.stdio[3] : child.stdin),
-    fromChrome: /** @type {Readable} */ (container === undefined ? child.stdio[4] : child.stdout),
+    toChrome: /** @type {Writable} */ (usesStdio ? child.stdin : child.stdio[3]),
+    fromChrome: /** @type {Readable} */ (usesStdio ? child.stdout : child.stdio[4]),
   };
   // Chrome's own end of the pipe closing is reported on the read side.
   opened.toChrome.on("error", () => {});

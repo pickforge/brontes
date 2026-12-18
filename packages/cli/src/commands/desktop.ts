@@ -262,6 +262,24 @@ export interface DesktopLaunchOptions extends DesktopCommandOptions {
   cwd?: string;
   waitWindow?: string;
   windowTimeout?: string;
+  sandbox?: boolean;
+  offline?: boolean;
+}
+
+function desktopSandboxOption(
+  sessionId: string,
+  opts: { sandbox?: boolean; offline?: boolean },
+): { sandbox?: { sessionId: string; network: "pasta" | "none" } } {
+  if (opts.offline === true && opts.sandbox !== true) {
+    throw new Error("--offline requires --sandbox");
+  }
+  if (opts.sandbox !== true) return {};
+  return {
+    sandbox: {
+      sessionId,
+      network: opts.offline === true ? "none" : "pasta",
+    },
+  };
 }
 
 export async function runDesktopLaunch(
@@ -271,6 +289,7 @@ export async function runDesktopLaunch(
 ): Promise<number> {
   return runReported(opts, async () => {
     const { id, display } = await resolveDesktop(opts);
+    const sandboxOpt = desktopSandboxOption(id, opts);
     // A newly launched client on the shared display can grab input focus —
     // gated the same as direct input, so it can never land while a human
     // holds the takeover lease (pickforge/pickforge#21 P1-E).
@@ -283,6 +302,7 @@ export async function runDesktopLaunch(
         logDir: desktopSessionLogDir(id),
         cwd: opts.cwd,
         ...isolation,
+        ...sandboxOpt,
       });
     });
     const data: Record<string, unknown> = {
@@ -317,6 +337,8 @@ export async function runDesktopLaunch(
 export interface DesktopExecOptions extends DesktopCommandOptions {
   cwd?: string;
   windowTimeout?: string;
+  sandbox?: boolean;
+  offline?: boolean;
 }
 
 export async function runDesktopExec(
@@ -326,6 +348,7 @@ export async function runDesktopExec(
 ): Promise<number> {
   return runReported(opts, async () => {
     const { id, display } = await resolveDesktop(opts);
+    const sandboxOpt = desktopSandboxOption(id, opts);
     const windowTimeoutMs = parseBoundedMsOption(
       opts.windowTimeout,
       "--window-timeout",
@@ -341,6 +364,7 @@ export async function runDesktopExec(
         cwd: opts.cwd,
         windowTimeoutMs,
         ...isolation,
+        ...sandboxOpt,
       });
     });
     return {
