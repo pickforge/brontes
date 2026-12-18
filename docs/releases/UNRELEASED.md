@@ -4,6 +4,8 @@
 
 ## Changes
 
+- Host-isolation browser sessions now use the host GPU for WebGL, so map and 3D apps load
+  instead of failing. Sandbox and container sessions see no GPU and keep WebGL off. (#635)
 - `session create --type browser --isolation container` runs Chrome in a hardened Docker
   container with its own sandbox. The display, the native viewer, Take control and
   DevTools stay on the host. The first run builds the browser image. Named profiles are
