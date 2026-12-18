@@ -6,7 +6,9 @@
 
 - `desktop_screenshot` and `android_screenshot` inline a preview of about 1400 vision tokens
   instead of the full frame, which halves the cost of a 1080p desktop or phone screenshot.
-  An unchanged screen returns no image. The PNG on disk and input coordinates do not change.
+  An unchanged screen returns no image. The PNG on disk and input coordinates do not change. (#637)
+- Host-isolation browser sessions now use the host GPU for WebGL, so map and 3D apps load
+  instead of failing. Sandbox and container sessions see no GPU and keep WebGL off. (#635)
 - `session create --type browser --isolation container` runs Chrome in a hardened Docker
   container with its own sandbox. The display, the native viewer, Take control and
   DevTools stay on the host. The first run builds the browser image. Named profiles are
