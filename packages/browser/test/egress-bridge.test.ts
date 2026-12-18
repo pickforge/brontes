@@ -1,0 +1,128 @@
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { runCommand } from "@pickforge/lab-core";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  REPLY,
+  createBridgeServer,
+  parseCredentials,
+  preflightUpstream,
+} from "../src/egress-bridge-main.js";
+import { socksRequest, startFakeHttpProxy, startFakeSocksProxy, type FakeProxy } from "./fakes.js";
+
+const PASSWORD = "Pa55w0rdCanary";
+const closers: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
+
+async function startBridge(
+  upstream: Parameters<typeof createBridgeServer>[0],
+): Promise<{ port: number; logs: string[] }> {
+  const logs: string[] = [];
+  const server = createBridgeServer(upstream, (line) => logs.push(line));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  return { port: (server.address() as net.AddressInfo).port, logs };
+}
+
+async function fake(start: () => Promise<FakeProxy>): Promise<FakeProxy> {
+  const proxy = await start();
+  closers.push(() => proxy.close());
+  return proxy;
+}
+
+async function roundTrip(port: number): Promise<string> {
+  const tunnel = await socksRequest(port, 1, "example.test", 443);
+  expect(tunnel.reply).toBe(REPLY.ok);
+  tunnel.socket.write("ping");
+  const echoed = (await tunnel.read(4)).toString();
+  tunnel.socket.destroy();
+  return echoed;
+}
+
+describe("proxy egress bridge", () => {
+  it.each([
+    ["socks5", startFakeSocksProxy, "example.test:443"],
+    ["http", startFakeHttpProxy, "example.test:443"],
+  ] as const)("tunnels CONNECT through an authenticated %s upstream with remote DNS", async (scheme, start, target) => {
+    const upstream = await fake(() => start(`alice:${PASSWORD}`));
+    const credentials = { username: "alice", password: PASSWORD };
+    const bridge = await startBridge({ scheme, host: "127.0.0.1", port: upstream.port, credentials });
+    expect(await roundTrip(bridge.port)).toBe("ping");
+    // The hostname reaches the upstream unresolved, with the credentials.
+    expect(upstream.targets).toEqual([target]);
+    expect(upstream.auth).toEqual([`alice:${PASSWORD}`]);
+    await expect(preflightUpstream({ scheme, host: "127.0.0.1", port: upstream.port, credentials })).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ["socks5", startFakeSocksProxy, /rejected the credentials$/],
+    ["http", startFakeHttpProxy, /rejected the credentials \(HTTP 407\)/],
+  ] as const)("fails closed with a SOCKS5 refusal when a %s upstream rejects the credentials", async (scheme, start, message) => {
+    const upstream = await fake(() => start("alice:other"));
+    const credentials = { username: "alice", password: PASSWORD };
+    const bridge = await startBridge({ scheme, host: "127.0.0.1", port: upstream.port, credentials });
+    expect((await socksRequest(bridge.port, 1, "example.test", 443)).reply).toBe(REPLY.notAllowed);
+    const preflight = preflightUpstream({ scheme, host: "127.0.0.1", port: upstream.port, credentials });
+    await expect(preflight).rejects.toThrow(message);
+    expect(bridge.logs.join("\n")).toMatch(message);
+    expect(bridge.logs.join("\n")).not.toContain(PASSWORD);
+  });
+
+  it("refuses BIND and UDP ASSOCIATE so UDP never leaves the sandbox", async () => {
+    const upstream = await fake(() => startFakeSocksProxy(`alice:${PASSWORD}`));
+    const bridge = await startBridge({ scheme: "socks5", host: "127.0.0.1", port: upstream.port });
+    expect((await socksRequest(bridge.port, 2, "example.test", 443)).reply).toBe(REPLY.commandNotSupported);
+    expect((await socksRequest(bridge.port, 3, "example.test", 443)).reply).toBe(REPLY.commandNotSupported);
+    expect(upstream.targets).toEqual([]);
+    expect(bridge.logs).toEqual([
+      "connection refused: BIND refused; only CONNECT is allowed",
+      "connection refused: UDP ASSOCIATE refused; only CONNECT is allowed",
+    ]);
+  });
+
+  it("reports a dead upstream as unreachable instead of falling back to direct", async () => {
+    const closed = net.createServer();
+    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+    const port = (closed.address() as net.AddressInfo).port;
+    await new Promise<void>((resolve) => closed.close(() => resolve()));
+    const bridge = await startBridge({ scheme: "http", host: "127.0.0.1", port });
+    expect((await socksRequest(bridge.port, 1, "example.test", 443)).reply).toBe(REPLY.refused);
+    await expect(preflightUpstream({ scheme: "socks5", host: "127.0.0.1", port })).rejects.toThrow(
+      "upstream proxy unreachable (ECONNREFUSED)",
+    );
+  });
+
+  it("verifies the HTTPS upstream certificate before sending credentials", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-egress-tls-"));
+    closers.push(async () => fs.rmSync(dir, { recursive: true, force: true }));
+    const made = await runCommand("openssl", [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+      "-addext", "subjectAltName=IP:127.0.0.1",
+      "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "cert.pem"),
+    ], { timeoutMs: 20_000 }).catch(() => undefined);
+    if (made?.ok !== true) return;
+    const cert = fs.readFileSync(path.join(dir, "cert.pem"));
+    const upstream = await fake(() =>
+      startFakeHttpProxy(`alice:${PASSWORD}`, { cert, key: fs.readFileSync(path.join(dir, "key.pem")) }),
+    );
+    const credentials = { username: "alice", password: PASSWORD };
+    const untrusted = { scheme: "https" as const, host: "127.0.0.1", port: upstream.port, credentials };
+    await expect(preflightUpstream(untrusted)).rejects.toThrow(/TLS verification failed/);
+    expect(upstream.auth).toEqual([]);
+    const bridge = await startBridge({ ...untrusted, tls: { ca: cert } });
+    expect(await roundTrip(bridge.port)).toBe("ping");
+    expect(upstream.auth).toEqual([`alice:${PASSWORD}`]);
+  });
+
+  it("parses one user:password line and keeps colons in the password", () => {
+    expect(parseCredentials(`alice:${PASSWORD}:x\n`)).toEqual({ username: "alice", password: `${PASSWORD}:x` });
+    for (const bad of ["alice", ":pw", "alice:", "a:b\nc:d"]) {
+      expect(() => parseCredentials(bad)).toThrow(/one line user:password/);
+    }
+  });
+});

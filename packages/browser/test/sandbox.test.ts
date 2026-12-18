@@ -51,6 +51,44 @@ describe("browser sandbox spec", () => {
     expect(spec.cdpArgs[cdpHostIdx + 1]).toBe(spec.plainArgs[plainHostIdx + 1]);
   });
 
+  it("splices the egress bridge port into both CDP and plain commands for forward networking", () => {
+    const { binaryPath, spec } = buildBrowserSandboxSpec({
+      binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
+      sessionId: "brow-proxy1",
+      display: ":202",
+      homeDir: "/tmp/s-home",
+      profileDir: "/tmp/s-profile",
+      chromeBinary: "/usr/bin/chromium",
+      pipeShimPath: resolveBrowserPipeShim(),
+      network: "forward",
+      forwardPort: 40123,
+    });
+    expect(binaryPath).toBe("/usr/bin/pasta");
+    for (const args of [spec.cdpArgs, spec.plainArgs]) {
+      expect(args.slice(0, 1)).toEqual(["--splice-only"]);
+      expect(args.join(" ")).toContain("-T 1080:40123");
+      expect(args).not.toContain("--dns-forward");
+    }
+  });
+
+  it("refuses proxy egress outside sandbox isolation and unsafe auth files before starting", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pickforge-browser-proxy-"));
+    tempDirs.push(dir);
+    const registryEnv = { PICKFORGE_HOME: path.join(dir, "home") };
+    const egress = { mode: "proxy" as const, scheme: "socks5" as const, host: "127.0.0.1", port: 1080 };
+    for (const isolation of ["host", "container"] as const) {
+      await expect(createBrowserSession({ projectDir: dir, isolation, egress, registryEnv })).rejects.toThrow(
+        /"proxy" requires --isolation sandbox/,
+      );
+    }
+    const authFile = path.join(dir, "auth");
+    fs.writeFileSync(authFile, "alice:Pa55w0rdCanary\n", { mode: 0o644 });
+    fs.chmodSync(authFile, 0o644);
+    const failure = createBrowserSession({ projectDir: dir, egress: { ...egress, authFile }, registryEnv });
+    await expect(failure).rejects.toThrow(/unsafe proxy auth file/);
+    await expect(failure).rejects.not.toThrow(/Pa55w0rdCanary/);
+  });
+
   it("refuses --no-sandbox switches in sandbox isolation", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pickforge-browser-sbx-"));
     tempDirs.push(dir);

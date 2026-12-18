@@ -16,6 +16,7 @@ import {
   createChromiumCdpDriver,
   detectCamoufoxBinary,
   requireCamoufoxBinary,
+  writeCamoufoxEgressPrefs,
 } from "../src/engines.js";
 import { createBrowserSession, destroyBrowserSession, getBrowserSessionStatus } from "../src/session.js";
 import {
@@ -115,6 +116,41 @@ describe("browser engines and takeover quiescence", () => {
     expect(built.args).toContain("--profile");
     expect(built.args).toContain("/home/lab-profile");
     expect(built.args.at(-1)).toBe("https://example.com");
+  });
+
+  it("routes Camoufox through the sandbox SOCKS5 port and clears the prefs on a later direct launch", () => {
+    const profileDir = path.join(tmp, "camou-profile");
+    fs.mkdirSync(profileDir);
+    const userJs = path.join(profileDir, "user.js");
+    writeCamoufoxEgressPrefs(profileDir, undefined);
+    expect(fs.existsSync(userJs)).toBe(false);
+
+    writeCamoufoxEgressPrefs(profileDir, 1080);
+    const prefs = fs.readFileSync(userJs, "utf8");
+    for (const line of [
+      'user_pref("network.proxy.type", 1);',
+      'user_pref("network.proxy.socks", "127.0.0.1");',
+      'user_pref("network.proxy.socks_port", 1080);',
+      'user_pref("network.proxy.socks_version", 5);',
+      'user_pref("network.proxy.socks_remote_dns", true);',
+      'user_pref("network.trr.mode", 5);',
+      'user_pref("media.peerconnection.ice.proxy_only", true);',
+    ]) {
+      expect(prefs).toContain(line);
+    }
+    // Firefox copies user.js values into prefs.js; a direct launch drops them again.
+    fs.writeFileSync(
+      path.join(profileDir, "prefs.js"),
+      'user_pref("network.proxy.type", 1);\nuser_pref("browser.startup.page", 3);\n',
+    );
+    writeCamoufoxEgressPrefs(profileDir, undefined);
+    expect(fs.existsSync(userJs)).toBe(false);
+    expect(fs.readFileSync(path.join(profileDir, "prefs.js"), "utf8")).toBe('user_pref("browser.startup.page", 3);\n');
+
+    fs.writeFileSync(userJs, 'user_pref("custom", true);\n');
+    expect(() => writeCamoufoxEgressPrefs(profileDir, 1080)).toThrow(/has its own user.js/);
+    writeCamoufoxEgressPrefs(profileDir, undefined);
+    expect(fs.readFileSync(userJs, "utf8")).toBe('user_pref("custom", true);\n');
   });
 
   it("drives a protocol-neutral Chromium CDP session over Unix socket", async () => {

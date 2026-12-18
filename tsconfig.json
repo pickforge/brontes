@@ -6,6 +6,7 @@
   "include": [
     "packages/*/src/**/*.ts",
     "packages/browser/src/supervisor-main.js",
+    "packages/browser/src/egress-bridge-main.js",
     "packages/*/test/**/*.ts",
     "packages/*/tsup.config.ts",
     "test/**/*.ts",

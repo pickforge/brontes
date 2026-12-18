@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,6 +13,7 @@ import {
   SANDBOX_DISPLAY,
   SANDBOX_DNS_FORWARD_ADDR,
   SANDBOX_HOME_DIR,
+  SANDBOX_PROXY_PORT,
   SANDBOX_RUNTIME_DIR,
   SANDBOX_WAYLAND_UNAVAILABLE,
   sandboxCwdBind,
@@ -118,6 +120,42 @@ describe("buildSandboxCommand", () => {
     expect(sandboxExecutableBinds("/usr/bin/xterm", "/home/alice")).toEqual([]);
   });
 
+  it("builds a loopback-only forward netns with one spliced TCP port and no DNS", () => {
+    const built = buildSandboxCommand({
+      binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
+      sessionId: "brow-proxy1",
+      display: ":206",
+      homeDir: "/tmp/lab-home",
+      network: "forward",
+      forwardPort: 41234,
+      resolvConf: { hostPath: "/tmp/ignored-resolv.conf" },
+      command: "/usr/bin/chromium",
+    });
+    expect(built.command).toBe("/usr/bin/pasta");
+    const separator = built.args.indexOf("--");
+    expect(built.args.slice(0, separator)).toEqual([
+      "--splice-only", "--quiet", "--no-map-gw", "--map-host-loopback", "none",
+      "-t", "none", "-u", "none", "-U", "none", "-T", `${SANDBOX_PROXY_PORT}:41234`,
+    ]);
+    expect(built.args).not.toContain("--dns-forward");
+    expect(built.args).not.toContain("--config-net");
+    expect(built.args).not.toContain("--unshare-net");
+    expect(built.args).not.toContain("/tmp/ignored-resolv.conf");
+    for (const forwardPort of [undefined, 0, 70000]) {
+      expect(() =>
+        buildSandboxCommand({
+          binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
+          sessionId: "brow-proxy1",
+          display: ":206",
+          homeDir: "/tmp/lab-home",
+          network: "forward",
+          command: "/usr/bin/true",
+          ...(forwardPort === undefined ? {} : { forwardPort }),
+        }),
+      ).toThrow(/forwardPort/);
+    }
+  });
+
   it("rejects unsafe displays, session ids, missing resolvConf, reserved binds, and NUL bytes", () => {
     const base = {
       binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
@@ -204,5 +242,41 @@ describe("buildSandboxCommand", () => {
     expect(dnsResult.ok, dnsResult.stderr).toBe(true);
     expect(dnsResult.stdout).toContain(`nameserver ${SANDBOX_DNS_FORWARD_ADDR}`);
     if (hostDns.ok) expect(dnsResult.stdout).toMatch(/\d+\.\d+\.\d+\.\d+/);
+  });
+
+  it("reaches only the spliced host port from a live forward netns, with no DNS or route", async () => {
+    const found = detectSandboxBinaries(process.env);
+    if (found.bwrap === null || found.pasta === null || !fs.existsSync("/bin/bash")) return;
+    if (!(await canRunUsernsBwrap(found.bwrap))) return;
+    const server = net.createServer((socket) => socket.end("bridge-ok\n"));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const root = makeTempDir("pickforge-sandbox-forward-");
+      const homeDir = path.join(root, "home");
+      const fakeSocket = path.join(root, "fake-x-socket");
+      fs.mkdirSync(homeDir, { mode: 0o700 });
+      fs.writeFileSync(fakeSocket, "");
+      const built = buildSandboxCommand({
+        binaries: { bwrap: found.bwrap, pasta: found.pasta },
+        sessionId: "desk-fwd1",
+        display: ":997",
+        homeDir,
+        network: "forward",
+        forwardPort: (server.address() as net.AddressInfo).port,
+        command: "/bin/bash",
+        args: [
+          "-c",
+          `cat </dev/tcp/127.0.0.1/${SANDBOX_PROXY_PORT}; ` +
+            "(getent ahosts example.com >/dev/null && echo dns-leak) || echo no-dns; " +
+            "( exec 3<>/dev/tcp/1.1.1.1/80 ) 2>/dev/null && echo route-leak || echo no-route",
+        ],
+      });
+      built.args[built.args.indexOf("/tmp/.X11-unix/X997")] = fakeSocket;
+      const result = await runCommand(built.command, built.args, { timeoutMs: 15_000 });
+      expect(result.ok, result.stderr).toBe(true);
+      expect(result.stdout.trim().split("\n")).toEqual(["bridge-ok", "no-dns", "no-route"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

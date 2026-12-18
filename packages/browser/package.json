@@ -14,7 +14,7 @@
     }
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --clean && node -e \"require('node:fs').copyFileSync('src/supervisor-main.js','dist/supervisor-main.js');require('node:fs').copyFileSync('src/pickforge-pipe-shim','dist/pickforge-pipe-shim');require('node:fs').cpSync('src/browser-container','dist/browser-container',{recursive:true})\""
+    "build": "tsup src/index.ts --format esm --dts --clean && node -e \"require('node:fs').copyFileSync('src/supervisor-main.js','dist/supervisor-main.js');require('node:fs').copyFileSync('src/egress-bridge-main.js','dist/egress-bridge-main.js');require('node:fs').copyFileSync('src/pickforge-pipe-shim','dist/pickforge-pipe-shim');require('node:fs').cpSync('src/browser-container','dist/browser-container',{recursive:true})\""
   },
   "dependencies": {
     "@pickforge/lab-core": "*",

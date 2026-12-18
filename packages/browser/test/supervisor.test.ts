@@ -28,6 +28,7 @@ import {
 import {
   buildSupervisedBrowserCommand,
 } from "../src/supervisor.js";
+import { buildChromeProxyArgs } from "../src/args.js";
 
 /** The supervisor's MAX_PENDING_COMMANDS. */
 const MAX_PENDING_COMMANDS = 1024;
@@ -597,6 +598,16 @@ async function startHandoffBridge(): Promise<Bridge> {
 }
 
 describe("browser supervisor plain handoff", { timeout: 20_000 }, () => {
+  it("keeps proxy egress switches when it reopens the profile for a human", async () => {
+    const proxy = buildChromeProxyArgs(1080);
+    const bridge = await startBridge((dir) => [...handoffArgs(dir).slice(0, -1), ...proxy, "about:blank"]);
+    holdHumanLease(bridge);
+    expect(await requestCdpSupervisorMode(bridge.endpoint.socketPath, "plain")).toBe("plain");
+    const plain = lastLaunch(bridge).argv;
+    expect(plain).toEqual(expect.arrayContaining(proxy));
+    expect(plain).not.toContain("--remote-debugging-pipe");
+  });
+
   it("reopens the profile without remote debugging and with its last session, then restores CDP", async () => {
     const bridge = await startHandoffBridge();
     expect(await publishedMode(bridge)).toBe("cdp");

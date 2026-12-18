@@ -27,9 +27,13 @@ import { findOnPath } from "./path-lookup.js";
  *   while forwarding DNS cleanly even on systemd-resolved hosts. Host LAN and
  *   tailnet egress filtering arrives with per-session exit nodes; use
  *   `network: "none"` (`--unshare-net`) for full air-gapping today.
+ * - `network: "forward"` gives the sandbox a loopback-only netns
+ *   (`pasta --splice-only`): no tap device, no route, no DNS forwarder and no
+ *   resolv.conf. Its one TCP port, `127.0.0.1:1080`, splices to a host
+ *   loopback port (the session's egress bridge). UDP is never forwarded.
  */
 
-export type SandboxNetworkMode = "pasta" | "none";
+export type SandboxNetworkMode = "pasta" | "none" | "forward";
 
 export interface SandboxBind {
   source: string;
@@ -59,6 +63,8 @@ export interface BuildSandboxCommandOptions {
   network?: SandboxNetworkMode;
   /** Required when `network` is `"pasta"` so DNS works under `--tmpfs /run`. */
   resolvConf?: SandboxResolvConf;
+  /** Required when `network` is `"forward"`: host loopback port behind sandbox port 1080. */
+  forwardPort?: number;
   binds?: readonly SandboxBind[];
   /** Host environment from which only allowlisted variables are copied. */
   sourceEnv?: EnvLike;
@@ -85,6 +91,8 @@ export const SANDBOX_RUNTIME_DIR = "/tmp/runtime";
 export const SANDBOX_DISPLAY = ":0";
 export const SANDBOX_WAYLAND_UNAVAILABLE = "pickforge-unavailable";
 export const SANDBOX_DNS_FORWARD_ADDR = "169.254.1.1";
+/** Sandbox loopback port that `network: "forward"` splices to the host. */
+export const SANDBOX_PROXY_PORT = 1080;
 
 const DEFAULT_SANDBOX_PATH = "/usr/local/bin:/usr/bin:/bin";
 const RESERVED_BIND_TARGETS = new Set(["/", "/proc", "/dev", "/dev/shm", "/tmp/.X11-unix"]);
@@ -313,7 +321,8 @@ function resolveResolvMount(
   network: SandboxNetworkMode,
   resolvConf: SandboxResolvConf | undefined,
 ): { bindArgs: string[]; dnsForwardAddr?: string } {
-  if (network === "none") return { bindArgs: [] };
+  // Only full pasta networking has a DNS forwarder; other modes get no resolver.
+  if (network !== "pasta") return { bindArgs: [] };
   if (resolvConf === undefined) {
     throw new Error("Networked sandbox requires resolvConf.hostPath for pasta DNS forwarding");
   }
@@ -402,19 +411,39 @@ export function buildSandboxCommand(opts: BuildSandboxCommandOptions): SandboxCo
   if (opts.binaries.pasta === undefined || opts.binaries.pasta === "") {
     throw new Error("Networked sandbox requires pasta binary path");
   }
+  const netArgs =
+    network === "forward"
+      ? forwardPastaArgs(opts.forwardPort)
+      : ["--config-net", "--quiet", "--no-map-gw", "--map-host-loopback", "none", "--dns-forward", resolv.dnsForwardAddr!];
   return {
     command: opts.binaries.pasta,
-    args: [
-      "--config-net",
-      "--quiet",
-      "--no-map-gw",
-      "--map-host-loopback",
-      "none",
-      "--dns-forward",
-      resolv.dnsForwardAddr!,
-      "--",
-      opts.binaries.bwrap,
-      ...bwrapArgs,
-    ],
+    args: [...netArgs, "--", opts.binaries.bwrap, ...bwrapArgs],
   };
+}
+
+/**
+ * `pasta` options for a loopback-only netns. `--splice-only` creates no tap
+ * device, so the namespace has no route anywhere. `-T` splices sandbox
+ * `127.0.0.1:1080` to the host port; every other forward is off, and no UDP
+ * (so no DNS) ever leaves the namespace.
+ */
+function forwardPastaArgs(forwardPort: number | undefined): string[] {
+  if (forwardPort === undefined || !Number.isInteger(forwardPort) || forwardPort < 1 || forwardPort > 65535) {
+    throw new Error("Forward-mode sandbox requires a host forwardPort from 1 to 65535");
+  }
+  return [
+    "--splice-only",
+    "--quiet",
+    "--no-map-gw",
+    "--map-host-loopback",
+    "none",
+    "-t",
+    "none",
+    "-u",
+    "none",
+    "-U",
+    "none",
+    "-T",
+    `${SANDBOX_PROXY_PORT}:${forwardPort}`,
+  ];
 }

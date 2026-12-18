@@ -139,6 +139,89 @@ export function chunkCamoufoxConfigEnv(
   return env;
 }
 
+const CAMOUFOX_USER_JS = "user.js";
+const CAMOUFOX_USER_JS_MARKER = "// Managed by Brontes proxy egress (#631). Rewritten at every launch.";
+
+type FirefoxPrefValue = string | number | boolean;
+
+/** Firefox prefs that send everything through the sandbox SOCKS5 port. */
+function camoufoxProxyPrefs(socksPort: number): Array<[string, FirefoxPrefValue]> {
+  return [
+    ["network.proxy.type", 1],
+    ["network.proxy.socks", "127.0.0.1"],
+    ["network.proxy.socks_port", socksPort],
+    ["network.proxy.socks_version", 5],
+    ["network.proxy.socks_remote_dns", true],
+    ["network.proxy.no_proxies_on", ""],
+    ["network.proxy.failover_direct", false],
+    // No DNS over HTTPS or prefetch outside the proxy, and no QUIC (UDP).
+    ["network.trr.mode", 5],
+    ["network.dns.disablePrefetch", true],
+    ["network.http.http3.enable", false],
+    // WebRTC may use proxied TCP paths only and announces no host address.
+    ["media.peerconnection.ice.proxy_only", true],
+    ["media.peerconnection.ice.default_address_only", true],
+    ["media.peerconnection.ice.no_host", true],
+  ];
+}
+
+function readUserJs(file: string): string | undefined {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/**
+ * Drop the proxy prefs Firefox copied from `user.js` into `prefs.js`, so the
+ * profile's next direct launch uses Camoufox defaults again.
+ */
+function clearSavedProxyPrefs(profileDir: string): void {
+  const file = path.join(profileDir, "prefs.js");
+  let content: string;
+  try {
+    content = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  const keys = new Set(camoufoxProxyPrefs(0).map(([key]) => key));
+  const kept = content.split("\n").filter((line) => {
+    const match = /^user_pref\("([^"]+)"/.exec(line);
+    return match === null || !keys.has(match[1]!);
+  });
+  fs.writeFileSync(file, kept.join("\n"), { mode: 0o600 });
+}
+
+/**
+ * Write the profile's `user.js` for proxy egress. When a profile that once
+ * used proxy egress launches direct, the managed `user.js` and the proxy prefs
+ * Firefox saved into `prefs.js` are removed. A `user.js` that Brontes did not
+ * write is never changed. The profile is claimed and its browser is stopped.
+ */
+export function writeCamoufoxEgressPrefs(profileDir: string, socksPort: number | undefined): void {
+  const file = path.join(profileDir, CAMOUFOX_USER_JS);
+  const existing = readUserJs(file);
+  const managed = existing?.startsWith(CAMOUFOX_USER_JS_MARKER) === true;
+  if (socksPort === undefined) {
+    if (!managed) return;
+    clearSavedProxyPrefs(profileDir);
+    fs.rmSync(file, { force: true });
+    return;
+  }
+  if (existing !== undefined && !managed) {
+    throw new Error(`Refusing proxy egress: profile ${profileDir} has its own user.js`);
+  }
+  const lines = camoufoxProxyPrefs(socksPort).map(
+    ([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`,
+  );
+  const temp = `${file}.tmp`;
+  fs.writeFileSync(temp, `${CAMOUFOX_USER_JS_MARKER}\n${lines.join("\n")}\n`, { mode: 0o600 });
+  fs.renameSync(temp, file);
+}
+
 export interface CamoufoxSandboxCommandOptions {
   binaries: SandboxBinaries;
   camoufox: DetectedCamoufox;
@@ -149,6 +232,8 @@ export interface CamoufoxSandboxCommandOptions {
   camouConfig: Record<string, unknown>;
   network?: SandboxNetworkMode;
   resolvConf?: SandboxResolvConf;
+  /** Host port behind sandbox port 1080 when `network` is `"forward"`. */
+  forwardPort?: number;
   sourceEnv?: EnvLike;
   extraArgs?: readonly string[];
   startUrl?: string;
@@ -193,6 +278,7 @@ export function buildCamoufoxSandboxCommand(opts: CamoufoxSandboxCommandOptions)
     homeDir: opts.homeDir,
     ...(opts.network === undefined ? {} : { network: opts.network }),
     ...(opts.resolvConf === undefined ? {} : { resolvConf: opts.resolvConf }),
+    ...(opts.forwardPort === undefined ? {} : { forwardPort: opts.forwardPort }),
     ...(opts.sourceEnv === undefined ? {} : { sourceEnv: opts.sourceEnv }),
     ...(opts.uid === undefined ? {} : { uid: opts.uid }),
     ...(opts.gid === undefined ? {} : { gid: opts.gid }),

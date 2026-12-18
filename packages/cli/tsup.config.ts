@@ -35,12 +35,18 @@ function copyViewerAssets(): void {
 /**
  * Ship the browser supervisor next to the bundled entry (pickforge/pickforge#459).
  * It runs as its own Node process, so `resolveSupervisorScript()` finds it as
- * `dist/supervisor-main.js`. It imports only Node built-ins and `ws`.
+ * `dist/supervisor-main.js`. It imports only Node built-ins and `ws`. The proxy
+ * egress bridge (#631) ships the same way as `dist/egress-bridge-main.js` and
+ * imports only Node built-ins.
  */
 function copySupervisorScript(): void {
   fs.copyFileSync(
     path.join(packageDir, "..", "browser", "src", "supervisor-main.js"),
     path.join(packageDir, "dist", "supervisor-main.js"),
+  );
+  fs.copyFileSync(
+    path.join(packageDir, "..", "browser", "src", "egress-bridge-main.js"),
+    path.join(packageDir, "dist", "egress-bridge-main.js"),
   );
   fs.copyFileSync(
     path.join(packageDir, "..", "browser", "src", "pickforge-pipe-shim"),
