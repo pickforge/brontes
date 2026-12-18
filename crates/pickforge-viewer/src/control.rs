@@ -158,6 +158,12 @@ impl<S: Sink> Controller<S> {
         self.grant.as_ref().map(|grant| grant.id.as_str())
     }
 
+    /// When the grant started. A renewal keeps it, and any other grant,
+    /// such as one that comes after an expiry, starts anew.
+    pub fn grant_started(&self) -> Option<Instant> {
+        self.grant.as_ref().map(|grant| grant.started_at)
+    }
+
     /// Seconds held and the fraction of the fuse left. The host renews
     /// halfway through each grant, so only a late heartbeat burns the fuse.
     pub fn hold_display(&self, now: Instant) -> Option<(u64, f32)> {

@@ -414,8 +414,9 @@ struct App {
     paste_stop: Arc<PasteStop>,
     /// The latest read's thread. A read that never answered keeps it.
     paste_worker: Option<thread::JoinHandle<()>>,
-    /// The latest copy's thread. No second copy starts while it runs.
-    copy_worker: Option<thread::JoinHandle<()>>,
+    /// True from a copy's start until its result is handled. No second
+    /// copy starts meanwhile.
+    copy_running: bool,
     /// Set when the latest copy must offer nothing, such as after control ends.
     copy_stop: Arc<PasteStop>,
     /// A copy made while another ran. It starts when that one finishes.
@@ -424,8 +425,8 @@ struct App {
     copy_marker: Option<session_copy::Marker>,
     /// The latest grant mark. Only owner changes after it are copied.
     copy_epoch: u32,
-    /// The lease `copy_epoch` marks, while it is live.
-    copy_lease: Option<String>,
+    /// The start of the grant `copy_epoch` marks, while it is live.
+    copy_grant: Option<Instant>,
     /// The window's data device, on Wayland without data-control.
     data_device: Option<DataDevice>,
     /// True while the window has keyboard focus, as of the last window
@@ -519,12 +520,12 @@ impl App {
             paste_reads: 0,
             paste_stop: Arc::new(PasteStop::stopped()),
             paste_worker: None,
-            copy_worker: None,
+            copy_running: false,
             copy_stop: Arc::new(PasteStop::stopped()),
             copy_pending: None,
             copy_marker: None,
             copy_epoch: 0,
-            copy_lease: None,
+            copy_grant: None,
             data_device: None,
             focused: false,
             status: Some(StatusCode::Connecting),
@@ -1289,21 +1290,21 @@ impl App {
         self.relayout();
     }
 
-    /// Stops any copy when the lease changes, and marks a new lease for the
-    /// watch, so only owner changes made under it are copied.
+    /// Stops any copy when the grant changes or ends, and marks a new grant
+    /// for the watch, so only owner changes made under it are copied.
     fn mark_copy_grant(&mut self) {
-        let lease = self
+        let grant = self
             .controller
             .controlling()
-            .then(|| self.controller.lease_id().map(str::to_owned))
+            .then(|| self.controller.grant_started())
             .flatten();
-        if lease == self.copy_lease {
+        if grant == self.copy_grant {
             return;
         }
         self.copy_stop.stop();
         self.copy_pending = None;
-        self.copy_lease = lease;
-        if self.copy_lease.is_some() {
+        self.copy_grant = grant;
+        if self.copy_grant.is_some() {
             self.copy_epoch = self.copy_epoch.wrapping_add(1).max(1);
             if let Some(marker) = &self.copy_marker {
                 if !marker.mark(self.copy_epoch) {
@@ -1466,10 +1467,12 @@ impl App {
     /// clipboard. A copy made while another runs waits for it.
     fn start_copy(&mut self, owned: session_copy::Owned) {
         self.sync_control();
-        if self.copy_lease.is_none() || owned.epoch != self.copy_epoch {
+        // Control can end without `control_changed`, as at session end.
+        self.mark_copy_grant();
+        if self.copy_grant.is_none() || owned.epoch != self.copy_epoch {
             return;
         }
-        if self.copy_worker.as_ref().is_some_and(|w| !w.is_finished()) {
+        if self.copy_running {
             self.copy_pending = Some(owned);
             return;
         }
@@ -1479,19 +1482,18 @@ impl App {
         let stop = Arc::new(PasteStop::default());
         self.copy_stop = Arc::clone(&stop);
         let (display, backend) = (self.config.display, self.backend);
-        self.copy_worker = Some(thread::spawn(move || {
+        self.copy_running = true;
+        thread::spawn(move || {
             let result = session_copy::copy(display, backend, owned, &stop);
             let _ = proxy.send_event(UserEvent::Copied(result));
-        }));
+        });
     }
 
     /// Confirms a copy and starts the one that waited for it. A copy
     /// without text, such as an image, says nothing.
     fn on_copied(&mut self, result: Result<(), Refusal>) {
+        self.copy_running = false;
         if let Some(next) = self.copy_pending.take() {
-            if let Some(worker) = self.copy_worker.take() {
-                let _ = worker.join();
-            }
             self.start_copy(next);
         }
         let note = match result {
