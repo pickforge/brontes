@@ -209,6 +209,14 @@ describe("detectHyprland", () => {
     fakes.setState({ status: { configProvider: "lua" } });
     expect(await detectHyprland(env())).toStrictEqual({ hyprctl, instance: "abc_123", xdgRuntimeDir: path.join(root, "runtime") });
     expect(await detectHyprland(env({ HYPRLAND_INSTANCE_SIGNATURE: undefined }))).toBeUndefined();
+    // An agent shell can lose the signature; the live lock that owns WAYLAND_DISPLAY supplies it.
+    const lock = path.join(root, "runtime", "hypr", "abc_123");
+    fs.mkdirSync(lock, { recursive: true });
+    fs.writeFileSync(path.join(lock, "hyprland.lock"), `${process.pid}\nwayland-1\n`);
+    const unsigned = { HYPRLAND_INSTANCE_SIGNATURE: undefined, WAYLAND_DISPLAY: "wayland-1" };
+    expect(await detectHyprland(env(unsigned))).toStrictEqual(await detectHyprland(env()));
+    expect(await detectHyprland(env({ ...unsigned, WAYLAND_DISPLAY: "wayland-2" }))).toBeUndefined();
+    fs.rmSync(path.join(root, "runtime", "hypr"), { recursive: true });
     expect(await detectHyprland(env({ HYPRLAND_INSTANCE_SIGNATURE: "a/b" }))).toBeUndefined();
     expect(await detectHyprland(env({ XDG_RUNTIME_DIR: undefined }))).toBeUndefined();
     expect(await detectHyprland(env({ XDG_RUNTIME_DIR: "relative" }))).toBeUndefined();
