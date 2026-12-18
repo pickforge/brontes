@@ -426,13 +426,13 @@ describe("session title", () => {
 });
 
 describe("inline image content", () => {
-  it("reports a reason when the image is over the inline limit", async () => {
+  it("reports a reason when the image cannot be inlined", async () => {
     const big = path.join(dirs.root, "big.png");
     fs.writeFileSync(big, Buffer.alloc(2 * 1024 * 1024 + 1));
     const image = await imageContent(big);
     expect(image.content).toEqual([]);
     expect(image.meta.inlineImage).toBe(false);
-    expect(image.meta.inlineImageReason).toContain("inline limit");
+    expect(image.meta.inlineImageReason).toContain(`read it from ${big}`);
   });
 });
 

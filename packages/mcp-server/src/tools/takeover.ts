@@ -83,6 +83,8 @@ function registerWaitTool(server: McpServer, ctx: ServerContext): void {
         ? await captureDesktopScreenshot({
           ctx, id: record.id, display: requireDisplay(record), type: record.type,
           desktop: record.desktop, actionId, run,
+          // Takeover results cannot request a resend, so always inline.
+          inline: true,
         }) : undefined;
       return {
         data: { sessionId: record.id, outcome, heldMs: duration, ...relaunched(record.type, outcome, held),
@@ -176,7 +178,7 @@ function registerRequestTool(server: McpServer, ctx: ServerContext): void {
       const duration = heldMs(held);
       const capture = await checkHumanLeaseBusy(record.id, ctx.env) === undefined
         ? await captureDesktopScreenshot({ ctx, id: record.id, display: requireDisplay(record), type: record.type,
-          desktop: record.desktop, actionId, run }) : undefined;
+          desktop: record.desktop, actionId, run, inline: true }) : undefined;
       return { data: { sessionId: record.id, outcome, heldMs: duration, ...relaunched(record.type, outcome, held),
         screenshot: capture?.data ?? null },
         extraContent: capture?.extraContent,

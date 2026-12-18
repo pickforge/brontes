@@ -95,7 +95,7 @@ export function writeFakeAdbSdk(root: string, adbLog: string): string {
   const body = [
     `printf '%s\\n' "$*" >> "${adbLog}"`,
     'case "$*" in',
-    "  *\"screencap -p\"*) printf '\\211PNG\\r\\n\\032\\n' ;;",
+    "  *\"screencap -p\"*) printf '\\211\\120\\116\\107\\015\\012\\032\\012\\000\\000\\000\\015\\111\\110\\104\\122\\000\\000\\000\\001\\000\\000\\000\\001\\010\\002\\000\\000\\000\\220\\167\\123\\336\\000\\000\\000\\014\\111\\104\\101\\124\\170\\332\\143\\140\\140\\140\\000\\000\\000\\004\\000\\001\\310\\352\\353\\371\\000\\000\\000\\000\\111\\105\\116\\104\\256\\102\\140\\202' ;;",
     '  *"uiautomator dump"*) echo "UI hierchary dumped to: /sdcard/pickforge-lab-ui.xml" ;;',
     `  *"cat /sdcard/pickforge-lab-ui.xml"*) printf '<?xml version="1.0"?><hierarchy rotation="0"><node text="token=${PLANTED_TOKEN}" /></hierarchy>' ;;`,
     `  *"logcat -d"*) printf 'I/Auth( 123): authToken=${PLANTED_TOKEN}\\nI/App( 123): started\\n' ;;`,
