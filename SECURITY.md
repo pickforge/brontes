@@ -122,6 +122,19 @@ During control, **Paste** in the native viewer types host clipboard text into th
   its frame buffer holds the screen.
 - The VNC fallback does not support Paste.
 
+During control, a copy inside the session also reaches the host clipboard:
+
+- The viewer watches the session CLIPBOARD owner through XFixes. It reads the text only
+  when an app there takes the CLIPBOARD during a live grant, so copies the agent makes
+  without a human in control stay in the session.
+- Reads UTF-8 text only (up to 1 MiB within 1 s), rejecting INCR transfers and other
+  formats, and makes it the host clipboard: through data-control on Wayland, or by owning
+  `CLIPBOARD` on the host X11 display until another client takes it. Wayland compositors
+  without data-control (such as GNOME) show "Copy unavailable".
+- Never sends the text over the host channel or writes it to logs, errors, protocol events,
+  or evidence. The serving buffer is not zeroed, and host clipboard managers may keep the
+  text like any other copy.
+
 ## VNC binds to loopback (SEC-01, mitigated)
 
 `x11vnc` starts with `-localhost` (listening on `127.0.0.1` only) and `-nopw`, which is

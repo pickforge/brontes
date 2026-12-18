@@ -30,6 +30,9 @@ pub enum Note {
     NothingToPaste,
     PasteTooLong,
     PasteUnavailable,
+    Copied,
+    CopyTooLong,
+    CopyUnavailable,
 }
 
 impl Note {
@@ -40,6 +43,9 @@ impl Note {
             Note::NothingToPaste => "Nothing to paste",
             Note::PasteTooLong => "Too long to paste",
             Note::PasteUnavailable => "Paste unavailable",
+            Note::Copied => "Copied",
+            Note::CopyTooLong => "Too long to copy",
+            Note::CopyUnavailable => "Copy unavailable",
         }
     }
 }

@@ -33,6 +33,8 @@
   clipboard. (#366)
 - During human control, Ctrl+Shift+V and Shift+Insert paste like the native viewer's
   Paste button. The shortcut is not forwarded to the session.
+- During human control, text copied inside the session (such as with Ctrl+C) now reaches
+  the host clipboard, so it can be pasted outside the native viewer.
 - Desktop pointer input rejects out-of-bounds coordinates before sending events instead of
   letting X clamp or wrap values past 32767. (#424)
 - CLI `desktop move`, `scroll`, `double-click`, `key`, and `type` now record evidence

@@ -11,7 +11,8 @@
 //! the stop.
 //!
 //! The X11 reader connects to the caller's `DISPLAY` with normal
-//! authorization. The session display is never read or written here. On a
+//! authorization. The session display is never read or written for a
+//! paste; `session_copy` reuses the X11 reader there for copies. On a
 //! Wayland compositor without data-control, `data_device` asks the
 //! selection for a pipe after the click, and `read_pipe` reads it.
 
@@ -319,6 +320,24 @@ pub fn read_x11(
     timeout: Duration,
     stopped: &PasteStop,
 ) -> Result<Secret, Refusal> {
+    finish(&read_x11_bytes(
+        conn,
+        screen,
+        timeout,
+        MAX_PASTE_BYTES,
+        stopped,
+    )?)
+}
+
+/// Reads CLIPBOARD as UTF8_STRING bytes, at most `max` of them, without
+/// checking their encoding.
+pub fn read_x11_bytes(
+    conn: &RustConnection,
+    screen: usize,
+    timeout: Duration,
+    max: usize,
+    stopped: &PasteStop,
+) -> Result<Zeroizing<Vec<u8>>, Refusal> {
     let deadline = Instant::now() + timeout;
     let atoms = Atoms::intern(conn)?;
     let root = conn
@@ -342,7 +361,7 @@ pub fn read_x11(
         &CreateWindowAux::new(),
     )
     .map_err(unavailable)?;
-    let result = convert(conn, window, &atoms, deadline, stopped);
+    let result = convert(conn, window, &atoms, deadline, max, stopped);
     let _ = conn.destroy_window(window);
     let _ = conn.flush();
     result
@@ -353,8 +372,9 @@ fn convert(
     window: u32,
     atoms: &Atoms,
     deadline: Instant,
+    max: usize,
     stopped: &PasteStop,
-) -> Result<Secret, Refusal> {
+) -> Result<Zeroizing<Vec<u8>>, Refusal> {
     still_wanted(stopped)?;
     conn.convert_selection(
         window,
@@ -366,7 +386,7 @@ fn convert(
     .map_err(unavailable)?;
     conn.flush().map_err(unavailable)?;
     wait_notify(conn, window, deadline)?;
-    let long_length = (MAX_PASTE_BYTES / 4 + 1) as u32;
+    let long_length = (max / 4 + 1) as u32;
     // Read without deleting: deleting an INCR property would start the
     // transfer. The reply carries the text, so the request and its reply
     // are one step. A stop waits for that round trip to the X server the
@@ -386,13 +406,13 @@ fn convert(
     }
     conn.delete_property(window, atoms.property)
         .map_err(unavailable)?;
-    if reply.bytes_after > 0 {
+    if reply.bytes_after > 0 || value.len() > max {
         return Err(Refusal::TooLong);
     }
     if reply.type_ != atoms.utf8 || reply.format != 8 {
         return Err(Refusal::Empty);
     }
-    finish(&value)
+    Ok(value)
 }
 
 /// Waits for the owner's answer. A refused conversion is nothing to paste.

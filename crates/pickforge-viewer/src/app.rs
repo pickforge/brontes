@@ -14,6 +14,7 @@ use crate::protocol::{
 };
 use crate::pulse::Pulse;
 use crate::scale::Scaler;
+use crate::session_copy;
 use crate::ui::{
     self, cursor, palette, Banner, Bar, BarKind, Button, Canvas, Heading, Metrics, RequestCard,
     StripState, StripStatus, Text, TitleStrip,
@@ -142,6 +143,10 @@ enum UserEvent {
     },
     /// Type the next part of the paste.
     PasteStep,
+    /// An app in the session took the CLIPBOARD.
+    SessionCopied,
+    /// The copy to the host clipboard finished.
+    Copied(Result<(), Refusal>),
 }
 
 /// A paste in progress. Its text never leaves this process.
@@ -258,6 +263,20 @@ pub fn run(config: Config) -> i32 {
             None
         }
     };
+
+    // Only a human with control copies out, so a watch-only viewer skips it.
+    if injector.is_some() {
+        let proxy = event_loop.create_proxy();
+        let display = config.display;
+        thread::spawn(move || {
+            let copied = || {
+                let _ = proxy.send_event(UserEvent::SessionCopied);
+            };
+            if let Err(e) = session_copy::watch(display, copied) {
+                log(&format!("copying to the host stopped: {e}"));
+            }
+        });
+    }
 
     let mut app = App::new(config, session, shared, control, capture_pending, injector);
     app.proxy = Some(event_loop.create_proxy());
@@ -379,6 +398,8 @@ struct App {
     paste_stop: Arc<PasteStop>,
     /// The latest read's thread. A read that never answered keeps it.
     paste_worker: Option<thread::JoinHandle<()>>,
+    /// The latest copy's thread. No second copy starts while it runs.
+    copy_worker: Option<thread::JoinHandle<()>>,
     /// The window's data device, on Wayland without data-control.
     data_device: Option<DataDevice>,
     /// True while the window has keyboard focus, as of the last window
@@ -472,6 +493,7 @@ impl App {
             paste_reads: 0,
             paste_stop: Arc::new(PasteStop::stopped()),
             paste_worker: None,
+            copy_worker: None,
             data_device: None,
             focused: false,
             status: Some(StatusCode::Connecting),
@@ -1383,6 +1405,39 @@ impl App {
         }
     }
 
+    /// An app in the session took the CLIPBOARD. Under a live grant, a
+    /// worker thread copies its text to the host clipboard.
+    fn start_copy(&mut self) {
+        self.sync_control();
+        if !self.controller.controlling() {
+            return;
+        }
+        if self.copy_worker.as_ref().is_some_and(|w| !w.is_finished()) {
+            return;
+        }
+        let Some(proxy) = self.proxy.clone() else {
+            return;
+        };
+        let (display, backend) = (self.config.display, self.backend);
+        self.copy_worker = Some(thread::spawn(move || {
+            let result = session_copy::copy(display, backend);
+            let _ = proxy.send_event(UserEvent::Copied(result));
+        }));
+    }
+
+    /// Confirms a copy. A copy without text, such as an image, says nothing.
+    fn on_copied(&mut self, result: Result<(), Refusal>) {
+        let note = match result {
+            Ok(()) => Note::Copied,
+            Err(Refusal::Empty) => return,
+            Err(Refusal::TooLong) => Note::CopyTooLong,
+            Err(Refusal::Unavailable) => Note::CopyUnavailable,
+        };
+        if self.controller.controlling() {
+            self.show_note(note);
+        }
+    }
+
     fn show_note(&mut self, note: Note) {
         self.controller.show(note, Instant::now());
         self.damage_all();
@@ -2145,6 +2200,8 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::StdinClosed => self.quit(),
             UserEvent::Clipboard { id, result } => self.on_clipboard(id, result),
             UserEvent::PasteStep => self.paste_step(),
+            UserEvent::SessionCopied => self.start_copy(),
+            UserEvent::Copied(result) => self.on_copied(result),
         }
         if self.exit.is_some() {
             event_loop.exit();

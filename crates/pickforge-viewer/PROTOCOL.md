@@ -162,6 +162,13 @@ fails.
   if a click ends without focus, if the compositor supports neither method (with stderr
   naming the failed setup step), or while a read that never answered is still running.
   Clicks while pasting are ignored. Paste emits no event and never sends text over stdio.
+- **Copy:** during a live grant, a copy in the session (such as Ctrl+C) reaches the host
+  clipboard. The viewer watches the session `CLIPBOARD` owner through XFixes and, when an
+  app takes it, reads UTF-8 text (up to 1 MiB within 1 s, no INCR) and offers it on the
+  host through Wayland data-control or an X11 `CLIPBOARD` owner. Copies without a live
+  grant stay in the session. Shows `"Copied"`, `"Too long to copy"`, or
+  `"Copy unavailable"`; a copy without text, such as an image, shows nothing. Copy emits
+  no event and never sends text over stdio.
 - **Attention banner:** sits below the bar at the top of the image. Wraps up to three lines
   with an ellipsis if longer. Thumbnail mode omits the button because clicking the
   thumbnail expands it. Hidden while controlling.
@@ -178,7 +185,8 @@ fails.
 - **Status text:** bottom-left corner shows `"Connecting"`, `"Session ended"`, or
   `"Stopping"`. Transient 4 s notices (when no host status is active) show
   `"Control unavailable"` (revoke `"unavailable"`), `"Control ended"` (`"lease-lost"` or
-  expired grant), `"Nothing to paste"`, `"Too long to paste"`, and `"Paste unavailable"`.
+  expired grant), `"Nothing to paste"`, `"Too long to paste"`, `"Paste unavailable"`, `"Copied"`,
+  `"Too long to copy"`, and `"Copy unavailable"`.
 - **Focus:** viewer never steals keyboard focus; Esc works once the compositor focuses it,
   for example after a click.
 - **Capture pause:** pauses when occluded or minimized. Because Wayland does not report
