@@ -8,6 +8,7 @@ import {
   desktopRuntimeLayout,
   removeDesktopRuntimeDir,
 } from "../src/runtime.js";
+import { installCursorTheme } from "../src/cursor-theme.js";
 import {
   createIsolatedDesktopEnvironment,
   desktopEnvironmentRecipe,
@@ -40,6 +41,33 @@ describe("desktop runtime layout", () => {
     const layout = desktopRuntimeLayout(sessionDir("desk-perm"));
     await createDesktopRuntimeDir(layout);
     expect(fs.statSync(layout.runtimeDir).mode & 0o777).toBe(0o700);
+  });
+
+  it("installs the cursor theme once and reinstalls without following planted links", async () => {
+    const layout = desktopRuntimeLayout(sessionDir("desk-theme"));
+    await createDesktopRuntimeDir(layout);
+    const home = path.join(layout.runtimeDir, "home");
+    const cursors = path.join(home, ".icons", "pickforge-brontes", "cursors");
+    const outside = path.join(root, "outside-theme");
+    fs.writeFileSync(outside, "keep");
+    fs.rmSync(path.join(cursors, "xterm"));
+    fs.symlinkSync(outside, path.join(cursors, "xterm"));
+    fs.rmSync(path.join(cursors, "hand2"));
+    fs.linkSync(outside, path.join(cursors, "hand2"));
+    const settings = path.join(home, "config", "gtk-3.0", "settings.ini");
+    fs.writeFileSync(settings, "[Settings]\n");
+    await createDesktopRuntimeDir(layout);
+    expect(fs.lstatSync(path.join(cursors, "xterm")).isSymbolicLink()).toBe(true);
+    const dir = await DirHandle.open(home);
+    try {
+      await installCursorTheme(dir, "config");
+    } finally {
+      await dir.close();
+    }
+    expect(fs.readFileSync(outside, "utf8")).toBe("keep");
+    expect(fs.lstatSync(path.join(cursors, "xterm")).isFile()).toBe(true);
+    expect(fs.readFileSync(path.join(cursors, "xterm")).subarray(0, 4).toString()).toBe("Xcur");
+    expect(fs.readFileSync(settings, "utf8")).toBe("[Settings]\n");
   });
 
   it("re-tightens the permissions of an existing loose runtime dir", async () => {

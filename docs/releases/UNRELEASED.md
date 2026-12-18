@@ -15,6 +15,10 @@
   not supported in this mode yet. (#621)
 - The native viewer smooths pointer movement in PiP and expanded views. Desktop drags
   now follow a continuous path and release the button on interruption when the display verifies.
+- Lab desktop and browser sessions load a Brontes cursor theme. Text and crosshair have
+  their own shape, and links, busy, drag and blocked states add a small seal to the arrow.
+  The native viewer draws the same shapes, and its click ring now glows and softens as it
+  fades. (#636)
 - MCP supports live desktop regions, checked sequences of reversible actions and
   mid-run priority changes. Single clicks return without the extra 100 ms delay.
 

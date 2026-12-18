@@ -1,41 +1,10 @@
 import { performance } from "node:perf_hooks";
 import { request, X11Wire } from "./x11-wire.js";
+import { CURSOR_SIZE, cursorHotspot, cursorPixels } from "./cursor-theme.js";
 
-const SIZE = 48;
-// Move the bitmap and its hotspot together to pad the shadow on every side.
-const HOT = 12;
-
-// Same rounded kite as the native viewer, in logical pixels.
-function distance(x: number, y: number): number {
-  let d = Infinity;
-  let inside = false;
-  let a = 6;
-  let b = 19;
-  for (const [p, q] of [[3, 3], [18, 11], [10, 13], [6, 19]] as const) {
-    const dx = p - a;
-    const dy = q - b;
-    const u = x - a;
-    const v = y - b;
-    const t = Math.max(0, Math.min(1, (u * dx + v * dy) / (dx * dx + dy * dy)));
-    d = Math.min(d, Math.hypot(u - t * dx, v - t * dy));
-    if ((b > y) !== (q > y) && u < v * dx / dy) inside = !inside;
-    a = p;
-    b = q;
-  }
-  return (inside ? -d : d) - 3;
-}
-
-/** XRender uses premultiplied ARGB. The shadow and inset are both obsidian. */
-function kitePixel(x: number, y: number): number {
-  const d = distance(x, y);
-  const edge = Math.min(1, Math.max(0, 0.5 - d));
-  const marble = Math.min(edge, Math.max(0, d + 2.6));
-  const shadow = 0.36 * Math.max(0, 1 - Math.max(0, distance(x, y - 4)) / 9) ** 2;
-  const alpha = edge + (1 - edge) * shadow;
-  const channel = (dark: number, light: number) => Math.round(dark * (alpha - marble) + light * marble);
-  return ((Math.round(alpha * 255) << 24) | (channel(10, 233) << 16) |
-    (channel(10, 230) << 8) | channel(11, 223)) >>> 0;
-}
+const SIZE = CURSOR_SIZE;
+// The bitmap pads the shadow on every side.
+const HOT = cursorHotspot("arrow");
 
 async function renderFormat(wire: X11Wire): Promise<{ opcode: number; format: number }> {
   const query = request(98, 16); // QueryExtension
@@ -79,8 +48,9 @@ export function cursorImage(pixmap: number, msb: boolean): Buffer {
   image.writeUInt16LE(SIZE, 12);
   image.writeUInt16LE(SIZE, 14);
   image[21] = 32;
+  const pixels = cursorPixels("arrow");
   for (let i = 0; i < SIZE * SIZE; i++) {
-    const pixel = kitePixel(i % SIZE - HOT + 1.5, Math.floor(i / SIZE) - HOT + 1.5);
+    const pixel = pixels[i]!;
     if (msb) image.writeUInt32BE(pixel, 24 + i * 4);
     else image.writeUInt32LE(pixel, 24 + i * 4);
   }
