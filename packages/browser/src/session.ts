@@ -517,9 +517,11 @@ async function waitForCamoufoxWindow(
   browserIdentity: ProcessIdentity,
   display: string,
   logPath: string,
+  env: EnvLike,
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const deadline = Date.now() + DEFAULT_CAMOUFOX_READY_TIMEOUT_MS;
+  let lastError: string | undefined;
   for (;;) {
     assertNotAborted(signal);
     if (!processIdentityMatches(browserIdentity)) {
@@ -530,11 +532,17 @@ async function waitForCamoufoxWindow(
     if (!isDisplayAlive(display)) {
       throw new Error(`Display ${display} died while starting Camoufox`);
     }
-    const windows = await desktopWindows(display).catch(() => []);
-    if (windows.length > 0) return;
+    try {
+      const windows = await desktopWindows(display, env);
+      if (windows.length > 0) return;
+      lastError = undefined;
+    } catch (error) {
+      lastError = asError(error).message;
+    }
     if (Date.now() >= deadline) {
+      const detail = lastError === undefined ? "" : ` (last window probe error: ${lastError})`;
       throw new Error(
-        `Camoufox did not map a window on ${display} within ${DEFAULT_CAMOUFOX_READY_TIMEOUT_MS}ms; check the log at ${logPath}`,
+        `Camoufox did not map a window on ${display} within ${DEFAULT_CAMOUFOX_READY_TIMEOUT_MS}ms${detail}; check the log at ${logPath}`,
       );
     }
     await sleep(100, signal);
@@ -735,7 +743,7 @@ async function finishBrowserStartup(
 
   let browserVersion: string | undefined;
   if (ctx.camoufox !== undefined) {
-    await waitForCamoufoxWindow(browserIdentity, xvfb.display, browserDaemon.logPath, ctx.opts.signal);
+    await waitForCamoufoxWindow(browserIdentity, xvfb.display, browserDaemon.logPath, ctx.spawnEnv, ctx.opts.signal);
   } else {
     const endpoint = await waitForReadyEndpoint(ctx, state);
     if (!processIdentityMatches(browserIdentity)) {

@@ -108,7 +108,12 @@ class PermitGate implements DevtoolsPermitGate {
     if (this.closed || this.currentState() === "DRAINING" || this.currentState() === "RELEASING") {
       return this.currentState();
     }
-    const lease = await checkHumanLeaseBusy(this.sessionId, this.env).catch(() => undefined);
+    let lease: Awaited<ReturnType<typeof checkHumanLeaseBusy>>;
+    try {
+      lease = await checkHumanLeaseBusy(this.sessionId, this.env);
+    } catch {
+      return this.currentState();
+    }
     const current = this.currentState();
     if (!this.closed && current !== "DRAINING" && current !== "RELEASING") {
       this.setState(lease === undefined ? "AGENT" : "HUMAN");

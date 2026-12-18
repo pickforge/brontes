@@ -119,7 +119,7 @@ describe("browser identities", () => {
       "geolocation:longitude": -46.63,
     });
     expect([4, 8, 12]).toContain(cfg["navigator.hardwareConcurrency"]);
-    expect([4, 8]).toContain(cfg["navigator.deviceMemory"]);
+    expect("navigator.deviceMemory" in cfg).toBe(false);
     expect(buildCamoufoxConfigFromIdentity(id)).toEqual(cfg);
   });
 });

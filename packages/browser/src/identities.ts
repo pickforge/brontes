@@ -304,14 +304,12 @@ export async function deleteBrowserIdentity(
 }
 
 const SEED_CORES = [4, 8, 12] as const;
-const SEED_MEMORY_GB = [4, 8] as const;
 
 /**
  * Derive a coherent Camoufox `CAMOU_CONFIG_*` JSON object from a persistent
  * identity: keeps screen dimensions aligned with Xvfb, sets Linux platform,
- * locale, timezone, optional geolocation, and derives stable
- * `navigator.hardwareConcurrency` and `navigator.deviceMemory` from
- * `fingerprintSeed`.
+ * locale, timezone, optional geolocation, and derives a stable
+ * `navigator.hardwareConcurrency` from `fingerprintSeed`.
  */
 export function buildCamoufoxConfigFromIdentity(
   identity: BrowserIdentity,
@@ -320,7 +318,6 @@ export function buildCamoufoxConfigFromIdentity(
   const taskbarDelta = 32;
   const seedWord = Number.parseInt(identity.fingerprintSeed.slice(0, 8), 16) >>> 0;
   const cores = SEED_CORES[seedWord % SEED_CORES.length]!;
-  const memoryGb = SEED_MEMORY_GB[(seedWord >>> 4) % SEED_MEMORY_GB.length]!;
   const config: Record<string, string | number | boolean> = {
     "screen.width": identity.viewport.width,
     "screen.height": identity.viewport.height,
@@ -332,7 +329,6 @@ export function buildCamoufoxConfigFromIdentity(
     "locale:language": language ?? "en",
     "navigator.platform": "Linux x86_64",
     "navigator.hardwareConcurrency": cores,
-    "navigator.deviceMemory": memoryGb,
   };
   if (region !== undefined && region !== "") {
     config["locale:region"] = region.toUpperCase();
