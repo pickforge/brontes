@@ -300,8 +300,6 @@ export async function captureDesktopScreenshot(opts: {
   countWindows?: boolean;
   inline?: boolean;
   maxInlineDimension?: number;
-  /** Set only where the caller can resend with inline: true. */
-  repeatKey?: string;
   onCaptured?: (path: string) => void;
 }): Promise<{ data: Record<string, unknown>; extraContent: Awaited<ReturnType<typeof imageContent>>["content"] }> {
   await assertNoHumanLease(opts.ctx, opts.id);
@@ -370,7 +368,7 @@ export async function captureDesktopScreenshot(opts: {
   const image = await imageContent(outPath, {
     inline: opts.inline,
     maxInlineDimension: opts.maxInlineDimension,
-    repeatKey: opts.repeatKey,
+    repeatKey: `desktop:${opts.id}`,
   });
   Object.assign(data, image.meta);
   return { data, extraContent: image.content };
@@ -442,7 +440,6 @@ function registerScreenshotTool(server: McpServer, ctx: ServerContext): void {
               runSlug: args.runSlug,
               inline: args.inline,
               maxInlineDimension: args.maxInlineDimension,
-              repeatKey: `desktop:${id}`,
               countWindows: args.countWindows,
             }),
         );

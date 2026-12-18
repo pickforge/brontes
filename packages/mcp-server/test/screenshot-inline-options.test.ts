@@ -150,6 +150,11 @@ describe("imageContent inline options", () => {
     expect(repeat.content).toEqual([]);
     expect(repeat.meta).toMatchObject({ inlineImage: false, inlineImageUnchanged: true });
     expect((await imageContent(shotPath, { repeatKey: "desktop:a", inline: true })).content).toHaveLength(1);
+    // A forced image, as takeover sends, also becomes the frame to compare against.
+    const other = path.join(dir, "other.png");
+    fs.writeFileSync(other, makePatternPng(64, 64));
+    await imageContent(other, { repeatKey: "desktop:a", inline: true });
+    expect((await imageContent(shotPath, { repeatKey: "desktop:a" })).content).toHaveLength(1);
     expect((await imageContent(shotPath, { repeatKey: "desktop:b" })).content).toHaveLength(1);
     fs.writeFileSync(shotPath, makePatternPng(1400, 801));
     expect((await imageContent(shotPath, { repeatKey: "desktop:a" })).content).toHaveLength(1);
