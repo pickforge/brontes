@@ -85,7 +85,10 @@ export function buildChromeArgs(opts: BuildChromeArgsOptions): string[] {
     // Background networking is not a firewall. Disable independent vendor services
     // explicitly; see README's browser lab section for Chromium switch sources.
     "--disable-features=Translate,MediaRouter,AutofillServerCommunication,OptimizationHints,OptimizationTargetPrediction,OptimizationGuideModelExecution,NetworkTimeServiceQuerying,SafeBrowsingHashPrefixRealTimeLookups,AimEnabled,PreconnectToSearch",
-    "--disable-gpu",
+    // Xvfb has no hardware GLX, so the default GL path gives no WebGL. ANGLE on
+    // EGL uses the host GPU's render node, or llvmpipe when none is visible.
+    "--use-gl=angle",
+    "--use-angle=gl-egl",
     "--disable-dev-shm-usage",
     "--password-store=basic",
     "--use-mock-keychain",
