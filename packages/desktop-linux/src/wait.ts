@@ -10,6 +10,7 @@ import { sleep } from "./util.js";
 import { stopOnTakeover } from "./stop-on-takeover.js";
 import { WaitScratch } from "./wait-scratch.js";
 import { captureX11RgbDigest } from "./x11-capture.js";
+import { requestSessionX11Daemon } from "./x11-daemon.js";
 
 export const DEFAULT_DESKTOP_WAIT_TIMEOUT_MS = 10_000;
 export const MAX_DESKTOP_WAIT_TIMEOUT_MS = 300_000;
@@ -96,13 +97,27 @@ interface SampledDigest {
   source: "x11" | "screenshot";
 }
 
-/** Captures under the sample permit, preferring direct X11 GetImage when enabled and available. */
+/** Captures under the sample permit, preferring the resident X11 daemon, then direct X11 GetImage. */
 async function sampleDigest(
   opts: DesktopWaitOptions,
   samplePath: string,
   deadline: number,
   useX11 = true,
 ): Promise<SampledDigest> {
+  if (useX11 && opts.sessionId !== undefined) {
+    const fromDaemon = await withSamplePermit(opts, async (signal) => {
+      const timeoutMs = remainingMs(deadline);
+      observationBudget(deadline);
+      const reply = await requestSessionX11Daemon(
+        opts.sessionId!,
+        opts.env ?? process.env,
+        { op: "digest" },
+        { timeoutMs, signal },
+      );
+      return reply?.ok === true ? reply.digest : undefined;
+    });
+    if (fromDaemon !== undefined) return { digest: fromDaemon, source: "x11" };
+  }
   if (useX11) {
     const direct = await withSamplePermit(opts, (signal) => {
       const timeoutMs = remainingMs(deadline);
@@ -226,12 +241,56 @@ async function waitForChange(
   }
 }
 
+const DAEMON_STABLE_CHUNK_MS = 1_000;
+
+async function tryDaemonWaitStable(
+  opts: DesktopWaitOptions,
+  stableMs: number,
+  deadline: number,
+): Promise<DesktopWaitResult | undefined> {
+  if (opts.sessionId === undefined) return undefined;
+  let priorQuietMs = 0;
+  let priorDamageSeq: number | undefined;
+  let totalSamples = 0;
+  for (;;) {
+    const remaining = remainingMs(deadline);
+    if (remaining <= 0) return timeoutResult(totalSamples);
+    await opts.busyCheck?.();
+    const chunkMs = Math.min(remaining, DAEMON_STABLE_CHUNK_MS);
+    const reply = await withSamplePermit(opts, (signal) =>
+      requestSessionX11Daemon(
+        opts.sessionId!,
+        opts.env ?? process.env,
+        {
+          op: "waitStable",
+          stableMs,
+          timeoutMs: chunkMs,
+          priorQuietMs,
+          ...(priorDamageSeq === undefined ? {} : { priorDamageSeq }),
+        },
+        { timeoutMs: chunkMs + 2_000, signal },
+      ),
+    );
+    if (reply?.ok !== true || (reply.reason !== "stable" && reply.reason !== "timeout")) {
+      return undefined;
+    }
+    totalSamples += reply.samples ?? 1;
+    if (reply.reason === "stable") {
+      return { reason: "stable", elapsedMs: 0, samples: totalSamples, sampled: true };
+    }
+    priorQuietMs = reply.quietMs ?? 0;
+    priorDamageSeq = reply.damageSeq;
+  }
+}
+
 async function waitForStable(
   opts: DesktopWaitOptions & { mode: Extract<DesktopWaitMode, { type: "stable" }> },
   deadline: number,
   scratch: WaitScratch,
 ): Promise<DesktopWaitResult> {
   const stableMs = boundStableMs(opts.mode.stableMs);
+  const fromDaemon = await tryDaemonWaitStable(opts, stableMs, deadline);
+  if (fromDaemon !== undefined) return fromDaemon;
   const samplePath = await scratch.file("sample.png");
   let samples = 0;
   let lastDigest: string | undefined;
@@ -263,6 +322,28 @@ async function waitForStable(
   }
 }
 
+async function queryVisibleWindows(
+  opts: DesktopWaitOptions,
+  remaining: number,
+  signal: AbortSignal | undefined,
+): Promise<WindowInfo[]> {
+  if (opts.sessionId !== undefined) {
+    const reply = await requestSessionX11Daemon(
+      opts.sessionId,
+      opts.env ?? process.env,
+      { op: "windows" },
+      { timeoutMs: Math.min(WINDOW_QUERY_MS, remaining), signal },
+    );
+    if (reply?.ok === true && Array.isArray(reply.windows)) return reply.windows;
+  }
+  return listWindows(
+    opts.display,
+    opts.env,
+    Math.min(WINDOW_QUERY_MS, remaining),
+    { signal, killGraceMs: CANCEL_KILL_GRACE_MS },
+  );
+}
+
 async function waitForNamedWindow(
   opts: DesktopWaitOptions & { mode: Extract<DesktopWaitMode, { type: "window" }> },
   deadline: number,
@@ -275,12 +356,9 @@ async function waitForNamedWindow(
     let lastSeen: WindowInfo[];
     try {
       await opts.busyCheck?.();
-      lastSeen = await withSamplePermit(opts, (signal) => listWindows(
-        opts.display,
-        opts.env,
-        Math.min(WINDOW_QUERY_MS, remaining),
-        { signal, killGraceMs: CANCEL_KILL_GRACE_MS },
-      ));
+      lastSeen = await withSamplePermit(opts, (signal) =>
+        queryVisibleWindows(opts, remaining, signal),
+      );
     } catch (error) {
       if (timedOutError(error)) {
         if (remainingMs(deadline) <= 0) return timeoutResult(samples);

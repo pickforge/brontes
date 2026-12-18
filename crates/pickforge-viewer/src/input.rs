@@ -428,8 +428,12 @@ impl<C: Clock> Injector<C> {
     }
 
     pub fn button(&mut self, button: Button, pressed: bool) -> Result<(), InjectError> {
+        self.button_number(button.number(), pressed)
+    }
+
+    pub fn button_number(&mut self, button: u8, pressed: bool) -> Result<(), InjectError> {
         self.check()?;
-        self.send_button(button.number(), pressed)?;
+        self.send_button(button, pressed)?;
         self.conn.flush()?;
         Ok(())
     }
@@ -503,9 +507,23 @@ impl<C: Clock> Injector<C> {
     /// character gets the modifiers its level needs; held modifiers that
     /// conflict are released for that character and pressed again.
     pub fn type_text(&mut self, text: &str) -> Result<(), InjectError> {
+        self.type_text_cancellable(text, || false)
+    }
+
+    /// Like [`type_text`](Self::type_text), stopping between strokes once
+    /// `cancelled` returns `true` so a human takeover halts typing promptly.
+    pub fn type_text_cancellable(
+        &mut self,
+        text: &str,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(), InjectError> {
         let strokes = strokes(text)?;
         self.bind_strokes(&strokes)?;
         for stroke in strokes {
+            if cancelled() {
+                let _ = self.release_all();
+                return Err(InjectError::Request("typing cancelled".into()));
+            }
             self.check()?;
             self.type_stroke(stroke)?;
         }

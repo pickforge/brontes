@@ -33,12 +33,21 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonConfig {
+    pub display: u32,
+    pub xvfb_pid: u32,
+    pub xvfb_start_ticks: u64,
+    pub socket: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
     Version,
     ProtocolVersion,
     SelfTest,
     Help,
     Run(Config),
+    Daemon(DaemonConfig),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +62,7 @@ impl fmt::Display for ArgError {
 pub const USAGE: &str = "usage: pickforge-viewer --display :N --xvfb-pid P --xvfb-start-ticks T \
 --width W --height H --class NAME [--thumbnail-width 384] [--placement host|self] \
 [--label TEXT] [--title TEXT]
+       pickforge-viewer --daemon --display :N --xvfb-pid P --xvfb-start-ticks T --socket PATH
        pickforge-viewer --version
        pickforge-viewer --protocol-version
        pickforge-viewer --self-test";
@@ -89,6 +99,10 @@ where
             "--help" | "-h" => return Ok(Invocation::Help),
             _ => {}
         }
+    }
+
+    if items.first().map(String::as_str) == Some("--daemon") {
+        return parse_daemon(&items[1..]).map(Invocation::Daemon);
     }
 
     let mut display = None;
@@ -169,6 +183,59 @@ where
         title: title.as_deref().and_then(parse_title),
     };
     Ok(Invocation::Run(config))
+}
+
+fn parse_daemon(items: &[String]) -> Result<DaemonConfig, ArgError> {
+    let mut display = None;
+    let mut pid = None;
+    let mut ticks = None;
+    let mut socket = None;
+    let mut iter = items.iter().cloned();
+    while let Some(arg) = iter.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name.to_string(), Some(value.into())),
+            _ => (arg, None),
+        };
+        let slot: &mut Option<String> = match name.as_str() {
+            "--display" => &mut display,
+            "--xvfb-pid" => &mut pid,
+            "--xvfb-start-ticks" => &mut ticks,
+            "--socket" => &mut socket,
+            _ => return Err(err(format!("unknown daemon argument: {name}"))),
+        };
+        if slot.is_some() {
+            return Err(err(format!("{name} given twice")));
+        }
+        let value = match inline {
+            Some(value) => value,
+            None => iter
+                .next()
+                .ok_or_else(|| err(format!("{name} needs a value")))?,
+        };
+        *slot = Some(value);
+    }
+    let required =
+        |value: Option<String>, name: &str| value.ok_or_else(|| err(format!("missing {name}")));
+    let socket = required(socket, "--socket")?;
+    if !socket.starts_with('/') || socket.contains('\0') || socket.ends_with('/') {
+        return Err(err("--socket must be an absolute file path"));
+    }
+    Ok(DaemonConfig {
+        display: parse_display(&required(display, "--display")?)?,
+        xvfb_pid: parse_number(
+            &required(pid, "--xvfb-pid")?,
+            "--xvfb-pid",
+            1,
+            i32::MAX as u64,
+        )? as u32,
+        xvfb_start_ticks: parse_number(
+            &required(ticks, "--xvfb-start-ticks")?,
+            "--xvfb-start-ticks",
+            0,
+            u64::MAX,
+        )?,
+        socket,
+    })
 }
 
 fn parse_number(value: &str, name: &str, min: u64, max: u64) -> Result<u64, ArgError> {
@@ -471,5 +538,43 @@ mod tests {
         assert!(!is_own_display(Some(":5"), 6));
         assert!(!is_own_display(None, 5));
         assert!(!is_own_display(Some(""), 0));
+    }
+
+    #[test]
+    fn parses_daemon_arguments() {
+        let parsed = run(&[
+            "--daemon",
+            "--display",
+            ":205",
+            "--xvfb-pid",
+            "1234",
+            "--xvfb-start-ticks",
+            "56789",
+            "--socket",
+            "/tmp/test/x11-daemon.sock",
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Invocation::Daemon(DaemonConfig {
+                display: 205,
+                xvfb_pid: 1234,
+                xvfb_start_ticks: 56789,
+                socket: "/tmp/test/x11-daemon.sock".into(),
+            })
+        );
+        assert!(run(&["--daemon", "--display", ":205"]).is_err());
+        assert!(run(&[
+            "--daemon",
+            "--display",
+            ":205",
+            "--xvfb-pid",
+            "12",
+            "--xvfb-start-ticks",
+            "34",
+            "--socket",
+            "relative.sock",
+        ])
+        .is_err());
     }
 }

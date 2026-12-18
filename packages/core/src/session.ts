@@ -27,6 +27,9 @@ export interface DesktopSessionInfo {
   containment?: ContainmentScope;
   xvfbPid?: number;
   xvfbStartTimeTicks?: number;
+  /** Persistent per-session Rust X11 daemon (`brontes-viewer --daemon`, #631). */
+  daemonPid?: number;
+  daemonStartTimeTicks?: number;
   vncPid?: number;
   vncStartTimeTicks?: number;
   vncPort?: number;
