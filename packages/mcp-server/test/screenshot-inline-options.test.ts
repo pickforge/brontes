@@ -131,12 +131,12 @@ describe("imageContent inline options", () => {
   it("fits the default token budget and leaves out repeated pixels", async () => {
     const dir = makeTmpDir();
     const shotPath = path.join(dir, "frame.png");
-    fs.writeFileSync(shotPath, makePatternPng(1600, 900));
+    fs.writeFileSync(shotPath, makePatternPng(1400, 800));
 
     const fitted = await imageContent(shotPath);
     const size = fitted.meta.inlineImageSize as { width: number; height: number };
     expect(Math.ceil(size.width / 28) * Math.ceil(size.height / 28)).toBeLessThanOrEqual(DEFAULT_INLINE_IMAGE_TOKENS);
-    expect(size.width / size.height).toBeCloseTo(1600 / 900, 2);
+    expect(size.width / size.height).toBeCloseTo(1400 / 800, 2);
 
     const first = await imageContent(shotPath, { repeatKey: "desktop:a" });
     expect(first.content).toHaveLength(1);
@@ -145,7 +145,7 @@ describe("imageContent inline options", () => {
     expect(repeat.meta).toMatchObject({ inlineImage: false, inlineImageUnchanged: true });
     expect((await imageContent(shotPath, { repeatKey: "desktop:a", inline: true })).content).toHaveLength(1);
     expect((await imageContent(shotPath, { repeatKey: "desktop:b" })).content).toHaveLength(1);
-    fs.writeFileSync(shotPath, makePatternPng(1600, 901));
+    fs.writeFileSync(shotPath, makePatternPng(1400, 801));
     expect((await imageContent(shotPath, { repeatKey: "desktop:a" })).content).toHaveLength(1);
   });
 
