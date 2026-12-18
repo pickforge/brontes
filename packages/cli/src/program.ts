@@ -317,6 +317,8 @@ function registerWatchAndBrowserCommands(program: Command): void {
     .requiredOption("--session <id>", "session id")
     .requiredOption("--binary <path>", "native viewer binary")
     .requiredOption("--viewer-version <version>", "expected viewer version")
+    .option("--resume-watch <id>", "continue an open viewer after a nightly switch")
+    .option("--skip-nightly <version>", "do not retry a failed viewer build")
     .option("--control", "take control when the viewer is ready")
     .action(lazy(() => import("./commands/viewer-host.js").then((m) => m.runViewerHost)));
 

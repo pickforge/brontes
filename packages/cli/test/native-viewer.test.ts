@@ -86,6 +86,65 @@ function rawRequest(value: unknown): Promise<unknown> {
 }
 
 describe.skipIf(!available)("native viewer host", () => {
+  it("follows an atomic nightly switch after pending takeover work without restarting the lab", async () => {
+    const active = path.join(root, ".local/lib/brontes");
+    fs.mkdirSync(path.dirname(active), { recursive: true });
+    const bundle = (digit: string, broken = false) => {
+      const version = `0.8.1-nightly.${digit.repeat(8)}`;
+      const dir = path.join(root, ".local/share/devloop/pickforge", `${digit.repeat(40)}.12345678/lib/brontes`);
+      for (const sub of ["runtime", "app", "bin"]) fs.mkdirSync(path.join(dir, sub), { recursive: true });
+      const fake = createViewerFakes(dir);
+      const script = fake.installViewer({ version, readyVersion: broken ? "wrong" : version });
+      fs.writeFileSync(path.join(dir, "bin/brontes-viewer"), fs.readFileSync(script, "utf8").replace("pickforge-viewer ", "brontes-viewer "), { mode: 0o755 });
+      fs.copyFileSync(process.execPath, path.join(dir, "runtime/node"));
+      fs.cpSync(path.dirname(cliEntry), path.join(dir, "app/dist"), { recursive: true });
+      fs.chmodSync(path.join(dir, "app/dist/pickforge-lab.js"), 0o755);
+      fs.chmodSync(path.join(dir, "runtime/node"), 0o755);
+      fs.symlinkSync(path.resolve(cliEntry, "../../node_modules"), path.join(dir, "app/node_modules"));
+      fs.writeFileSync(path.join(dir, "app/package.json"), JSON.stringify({ type: "module", version }));
+      fs.writeFileSync(path.join(dir, "brontes-bundle.json"), JSON.stringify({ format: 1, name: "brontes-bundle", target: "linux-x86_64", version }));
+      fs.writeFileSync(path.join(dir, ".devloop-package"), "");
+      fs.symlinkSync(dir, active + ".new");
+      fs.renameSync(active + ".new", active);
+      return { dir, version };
+    };
+    const first = bundle("a");
+    env.PATH = `${active}/bin:${env.PATH}`;
+    const watch = execFileAsync(path.join(first.dir, "runtime/node"), [
+      path.join(first.dir, "app/dist/pickforge-lab.js"), "watch", "--session", sessionId, "--json",
+    ], { env, cwd: root, timeout: 35_000 });
+    const done = watch.then(() => true, () => true);
+    const viewer = () => findNativeViewerHost(sessionId, env);
+    await expect.poll(viewer, { timeout: 7_000 }).toMatchObject({ version: first.version });
+    const original = (await viewer())!;
+    const req = await requestNativeViewerHost(original, { op: "requestTakeover", message: "help", timeoutMs: 30_000 });
+    if (!req.ok || !req.requestId) throw new Error("Missing takeover");
+    const next = bundle("b");
+    await updateSession(sessionId, { title: "pending" }, env);
+    await sleep(500);
+    expect(await viewer()).toEqual(original);
+    await requestNativeViewerHost(original, { op: "cancelRequest", requestId: req.requestId });
+    await requestNativeViewerHost(original, { op: "hide" });
+    await updateSession(sessionId, { title: "hidden" }, env);
+    await sleep(500);
+    expect(await viewer()).toEqual(original);
+    await requestNativeViewerHost(original, { op: "show" });
+    await requestNativeViewerHost(original, { op: "expand" });
+    await updateSession(sessionId, { title: "resume" }, env);
+    await expect.poll(viewer, { timeout: 10_000 }).toMatchObject({ version: next.version, resumeWatch: original.launchId });
+    await eventually(() => !processIdentityMatches(original));
+    expect(processIdentityMatches({ pid: display.pid, startTicks: display.startTimeTicks })).toBe(true);
+    const successor = (await viewer())!;
+    expect(await requestNativeViewerHost(successor, { op: "status" })).toMatchObject({ mode: "expanded" });
+    bundle("c", true);
+    await updateSession(sessionId, { title: "rollback" }, env);
+    await expect.poll(async () => (await viewer())?.pid, { timeout: 12_000 }).toSatisfy((pid: number | undefined) => !!pid && pid !== successor.pid);
+    expect(await viewer()).toMatchObject({ version: next.version, resumeWatch: original.launchId });
+    expect(await Promise.race([done, sleep(250).then(() => false)])).toBe(false);
+    await stopNativeViewerHost(sessionId, env);
+    expect((await watch).stdout).toContain(sessionId);
+  }, 40_000);
+
   it("launches detached, verifies readiness, passes the caller env and exact capture flags, and reuses the host", async () => {
     const found = await start();
     expect(await findNativeViewerHost(sessionId, env)).toEqual(found);

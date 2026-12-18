@@ -29,6 +29,7 @@ export function validNativeViewerHost(value: unknown, sessionId: string, env: En
   if (typeof value !== "object" || value === null) return false;
   const host = value as NativeViewerHostIdentity;
   if (typeof host.version !== "string" || !/^[0-9A-Za-z.+-]+$/.test(host.version)) return false;
+  if (host.resumeWatch !== undefined && (typeof host.resumeWatch !== "string" || !/^[a-f0-9]{32}$/.test(host.resumeWatch))) return false;
   if (host.sessionId !== sessionId || !/^[a-f0-9]{32}$/.test(host.launchId)) return false;
   if (![host.pid, host.startTicks, host.viewerPid, host.viewerStartTicks, host.socketIno].every(positive)) return false;
   if (host.socketCtimeNs !== undefined && (typeof host.socketCtimeNs !== "string" || !/^[0-9]+$/.test(host.socketCtimeNs))) return false;
@@ -37,7 +38,7 @@ export function validNativeViewerHost(value: unknown, sessionId: string, env: En
 
 function sameHost(actual: NativeViewerHostIdentity, expected: NativeViewerHostIdentity): boolean {
   if (typeof actual !== "object" || actual === null) return false;
-  const keys: (keyof NativeViewerHostIdentity)[] = ["version", "sessionId", "launchId", "pid", "startTicks", "viewerPid", "viewerStartTicks", "socket", "socketIno", "socketDev", "socketCtimeNs"];
+  const keys: (keyof NativeViewerHostIdentity)[] = ["version", "sessionId", "launchId", "resumeWatch", "pid", "startTicks", "viewerPid", "viewerStartTicks", "socket", "socketIno", "socketDev", "socketCtimeNs"];
   return keys.every((key) => actual[key] === expected[key]);
 }
 
@@ -525,10 +526,13 @@ async function prepareHostReplacementLocked(
   return { replacing: previous ?? await liveViewerHostLocked(sessionId, env) };
 }
 
-/** Start one detached host per session, using the caller's graphical environment. */
-export async function startNativeViewerHost(options: {
+interface ViewerLaunch {
   sessionId: string; cliEntry: string; binary: string; version: string;
   env?: NodeJS.ProcessEnv; readyMs?: number; control?: boolean;
+}
+
+/** Start one detached host per session, using the caller's graphical environment. */
+export async function startNativeViewerHost(options: ViewerLaunch & {
   beforeStaleRelease?: (sessionId: string) => Promise<void>;
 }): Promise<NativeViewerHostIdentity> {
   const env = options.env ?? process.env;
@@ -543,30 +547,74 @@ export async function startNativeViewerHost(options: {
       clearStaleViewerFilesLocked(options.sessionId, env),
       options.beforeStaleRelease,
     );
-    const daemon = await startDaemon(process.execPath, [...runtimeExecArgs(), options.cliEntry, "internal", "viewer-host",
-      "--session", options.sessionId, "--binary", options.binary, "--viewer-version", options.version,
-      ...(options.control === true ? ["--control"] : [])], {
-      logDir: sessionDataDir(options.sessionId, env), name: "viewer-host", env, cleanEnv: true, owned: true,
-    });
-    const started = Date.now();
-    const budget = options.readyMs ?? 12_000;
-    const wallCap = Math.min(budget * 8, SESSION_VNC_LOCK_TIMEOUT_MS - 20_000);
-    try {
-      while (Date.now() - started < wallCap && Date.now() - started - cpuWaitMs(daemon.pid) < budget) {
-        const identity = readProcessIdentity(daemon.pid);
-        if (identity === undefined) throw new Error("Native viewer host exited during startup");
-        const host = await findNativeViewerHost(options.sessionId, env);
-        if (host !== undefined) {
-          assertStartedHost(host, identity, options.version);
-          daemon.release();
-          return host;
-        }
-        await sleep(25);
-      }
-      throw new Error(`Native viewer host did not report readiness; see ${daemon.logPath}`);
-    } catch (error) {
-      if (!await stopOwnedDaemonGroup(daemon)) throw new Error("Native viewer startup cleanup failed");
-      throw error;
-    }
+    return launchViewerLocked(options, env);
   });
+}
+
+/** The outgoing host alone can retire itself. A later watch or closure wins. */
+export async function resumeNativeViewerHost(options: ViewerLaunch & {
+  host: NativeViewerHostIdentity; runtime: string; signal: AbortSignal;
+  retire: () => Promise<void>;
+}): Promise<NativeViewerHostIdentity> {
+  const { host, sessionId } = options;
+  const env = options.env ?? process.env;
+  return withSessionVncLock(sessionId, env, async () => {
+    await requireViewerDisplay(sessionId, env);
+    const current = await readNativeViewerHost(sessionId, env);
+    if (host.pid !== process.pid || current === undefined || !sameHost(current, host)) {
+      throw new Error("Nightly viewer ownership changed");
+    }
+    await options.retire();
+    if (processIdentityMatches({ pid: host.viewerPid, startTicks: host.viewerStartTicks })) {
+      throw new Error("Previous nightly viewer is still running");
+    }
+    await withViewerDir(sessionId, env, false, (directory) => removeDeadViewerReadiness(directory, { ...host }));
+    const watchId = host.resumeWatch ?? host.launchId;
+    try {
+      return await launchViewerLocked(options, env, options.runtime, watchId);
+    } catch (error) {
+      if (error instanceof ViewerCleanupFailed) throw error;
+      // Roll back just the viewer. Never relaunch the session or retry a broken build in a loop.
+      await requireViewerDisplay(sessionId, env);
+      await clearStaleViewerFilesLocked(sessionId, env);
+      return launchViewerLocked({
+        sessionId, cliEntry: process.argv[1]!, version: host.version,
+        binary: path.resolve(process.execPath, "../../bin/brontes-viewer"),
+      }, env, process.execPath, watchId, options.version);
+    }
+  }, { signal: options.signal });
+}
+
+class ViewerCleanupFailed extends Error {}
+
+async function launchViewerLocked(
+  options: ViewerLaunch, env: NodeJS.ProcessEnv, runtime = process.execPath, watchId?: string, skipNightly?: string,
+): Promise<NativeViewerHostIdentity> {
+  const daemon = await startDaemon(runtime, [...runtimeExecArgs(), options.cliEntry, "internal", "viewer-host",
+    ...(watchId === undefined ? [] : ["--resume-watch", watchId]),
+    ...(skipNightly === undefined ? [] : ["--skip-nightly", skipNightly]),
+    "--session", options.sessionId, "--binary", options.binary, "--viewer-version", options.version,
+    ...(options.control === true ? ["--control"] : [])], {
+    logDir: sessionDataDir(options.sessionId, env), name: "viewer-host", env, cleanEnv: true, owned: true,
+  });
+  const started = Date.now();
+  const budget = options.readyMs ?? 12_000;
+  const wallCap = Math.min(budget * 8, SESSION_VNC_LOCK_TIMEOUT_MS - 20_000);
+  try {
+    while (Date.now() - started < wallCap && Date.now() - started - cpuWaitMs(daemon.pid) < budget) {
+      const identity = readProcessIdentity(daemon.pid);
+      if (identity === undefined) throw new Error("Native viewer host exited during startup");
+      const host = await findNativeViewerHost(options.sessionId, env);
+      if (host !== undefined) {
+        assertStartedHost(host, identity, options.version);
+        daemon.release();
+        return host;
+      }
+      await sleep(25);
+    }
+    throw new Error(`Native viewer host did not report readiness; see ${daemon.logPath}`);
+  } catch (error) {
+    if (!await stopOwnedDaemonGroup(daemon)) throw new ViewerCleanupFailed("Native viewer startup cleanup failed");
+    throw error;
+  }
 }

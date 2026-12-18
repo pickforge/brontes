@@ -8,7 +8,7 @@ import { getSession, sessionDataDir, readProcessIdentity, processIdentityMatches
 import {
   prepareViewerLaunch, writeViewerLaunchRecord, verifyOwnedDisplayTarget,
   withViewerDir, writeViewerPrivateFile, sessionViewerDir, withSessionVncLock, lstatViewerSocket, viewerSocketIdentity,
-  ensureSessionVnc,
+  ensureSessionVnc, resumeNativeViewerHost, requestNativeViewerHost,
   VIEWER_MESSAGE_MAX_BYTES, validTakeoverMessage, validTakeoverTimeout,
   type StartHumanTakeoverOptions,
   type NativeViewerCommand, type NativeViewerHostIdentity, type NativeViewerLaunchRecord,
@@ -17,6 +17,7 @@ import {
 import { restoreCdpBrowser } from "@pickforge/lab-browser";
 import { ensureViewerBridge } from "./bridge-daemon.js";
 import { NativeControl } from "./native-control.js";
+import { nextNightly, probeNightly } from "./nightly.js";
 import { NativeRequests } from "./native-requests.js";
 import type { SpawnWatchdogFn } from "../commands/takeover-hold.js";
 import { detectViewerBrowser, launchViewerWindow, viewerWindowSizes, viewerWindowClass } from "./launch.js";
@@ -133,6 +134,7 @@ class NativeHost {
   private server?: net.Server;
   private readonly sockets = new Set<net.Socket>();
   private host?: NativeViewerHostIdentity;
+  private switching?: Promise<void>;
   private stopping?: Promise<void>;
   private actions = Promise.resolve();
   private readyResolve!: () => void;
@@ -836,6 +838,7 @@ class NativeHost {
       if (socket === undefined || !socket.isSocket()) throw new Error("Viewer socket unavailable");
       this.host = {
         sessionId: this.record.sessionId, launchId: this.record.launchId, version: this.version,
+        resumeWatch: this.options.resumeWatch,
         pid: this.record.hostPid, startTicks: this.record.hostStartTicks,
         viewerPid: this.record.viewerPid, viewerStartTicks: this.record.viewerStartTicks,
         socket: path.join(sessionViewerDir(this.record.sessionId, this.env), "host.sock"),
@@ -852,6 +855,31 @@ class NativeHost {
     void this.control.end("session-ended", true).then(() => this.requests.close()).catch(() => { void this.stop(); });
   }
 
+  private canSwitch(): boolean {
+    if (this.stopped || this.ended || this.exited) return false;
+    if (this.control.busy || !this.requests.idle() || this.learnLaunchInFlight || this.sockets.size > 0) return false;
+    return !this.userHidden && !this.windowHidden && this.mode !== "fullscreen";
+  }
+
+  private async switchNightly(): Promise<void> {
+    const host = this.host;
+    if (!host || !this.canSwitch()) return;
+    const next = nextNightly(this.version, this.options.skipNightly);
+    if (!next || !await probeNightly(next)) return;
+    let expanded = false;
+    const replacement = await resumeNativeViewerHost({
+      ...next, sessionId: host.sessionId, host, signal: this.sessionMonitor.signal,
+      retire: () => this.queued(async () => {
+        if (!this.canSwitch() || nextNightly(this.version)?.runtime !== next.runtime) {
+          throw new Error("Viewer changed during nightly activation");
+        }
+        expanded = this.mode === "expanded";
+        await this.stop();
+      }),
+    });
+    if (expanded) await requestNativeViewerHost(replacement, { op: "expand" });
+  }
+
   private monitorSession(): void {
     let polling = false;
     let pending = false;
@@ -862,7 +890,13 @@ class NativeHost {
       const read = (): ReturnType<typeof getSession> => getSession(this.record.sessionId, this.env);
       void withSessionVncLock(this.record.sessionId, this.env, read, { signal: this.sessionMonitor.signal }).catch(read).then((current) => {
         if (!this.stopped && current?.status !== "running") { this.endSession(); return; }
-        if (!this.stopped) this.syncTitle(current?.title);
+        if (!this.stopped) {
+          this.syncTitle(current?.title);
+          this.switching = this.switchNightly().catch(() => {
+            if (this.stopped) console.error("Native viewer nightly switch failed");
+          });
+          return this.switching;
+        }
       }).catch(() => {}).finally(() => {
         polling = false;
         if (pending && !this.ended && !this.stopped) { pending = false; check(); }
@@ -954,6 +988,7 @@ class NativeHost {
       this.control.viewerReady();
       this.monitorSession();
       await this.exit;
+      await this.switching;
       return this.child.exitCode === 0 || this.stopped ? 0 : 1;
     } finally {
       await this.stop();
@@ -965,6 +1000,7 @@ class NativeHost {
 
 export interface NativeHostOptions {
   session: string; binary: string; viewerVersion: string; control?: boolean;
+  resumeWatch?: string; skipNightly?: string;
   /** Test hooks use real isolated displays without spawning a CLI watchdog. */
   _takeoverOptions?: StartHumanTakeoverOptions;
   _spawnWatchdog?: SpawnWatchdogFn;
