@@ -179,13 +179,40 @@ function isScriptShim(binaryPath: string): boolean {
   }
 }
 
+/**
+ * The instance that serves `WAYLAND_DISPLAY`, for an agent shell that kept the
+ * Wayland socket but lost `HYPRLAND_INSTANCE_SIGNATURE`. Without a Wayland
+ * display there is no compositor to guess.
+ */
+async function instanceForWaylandDisplay(hyprctl: string, xdgRuntimeDir: string, env: EnvLike): Promise<string | undefined> {
+  if (env.WAYLAND_DISPLAY === undefined || env.WAYLAND_DISPLAY === "") return undefined;
+  const display = path.basename(env.WAYLAND_DISPLAY);
+  const result = await runCommand(hyprctl, ["-j", "instances"], {
+    env: { XDG_RUNTIME_DIR: xdgRuntimeDir },
+    timeoutMs: HYPRCTL_TIMEOUT_MS,
+    maxOutputBytes: HYPRCTL_MAX_OUTPUT,
+  });
+  if (!result.ok || result.stdoutTruncated) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const matches = parsed.filter((entry): entry is { instance: string } =>
+    isRecord(entry) && typeof entry.instance === "string" && INSTANCE_PATTERN.test(entry.instance) &&
+    entry.wl_socket === display);
+  return matches.length === 1 ? matches[0].instance : undefined;
+}
+
 export async function detectHyprland(env: EnvLike = process.env): Promise<HyprlandContext | undefined> {
-  const instance = env.HYPRLAND_INSTANCE_SIGNATURE;
   const xdgRuntimeDir = env.XDG_RUNTIME_DIR;
-  if (instance === undefined || !INSTANCE_PATTERN.test(instance)) return undefined;
   if (xdgRuntimeDir === undefined || !path.isAbsolute(xdgRuntimeDir)) return undefined;
   const hyprctl = findOnPath("hyprctl", env);
   if (hyprctl === null || !path.isAbsolute(hyprctl)) return undefined;
+  const instance = env.HYPRLAND_INSTANCE_SIGNATURE ?? await instanceForWaylandDisplay(hyprctl, xdgRuntimeDir, env);
+  if (instance === undefined || !INSTANCE_PATTERN.test(instance)) return undefined;
   const forceSubprocess =
     readPickforgeEnv(env, "HYPRLAND_TRANSPORT") === "subprocess" ||
     (fs.existsSync(hyprlandSocketPath({ instance, xdgRuntimeDir })) && isScriptShim(hyprctl));

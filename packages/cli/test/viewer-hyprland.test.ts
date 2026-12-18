@@ -221,6 +221,20 @@ describe("detectHyprland", () => {
     });
   });
 
+  it("finds the instance of WAYLAND_DISPLAY when an agent shell lost the signature", async () => {
+    const instances = [
+      { instance: "abc_123", wl_socket: "wayland-1" },
+      { instance: "def_456", wl_socket: "wayland-2" },
+    ];
+    fakes.setState({ status: { configProvider: "lua" }, instances });
+    const lost = { HYPRLAND_INSTANCE_SIGNATURE: undefined };
+    const found = { hyprctl, instance: "abc_123", xdgRuntimeDir: path.join(root, "runtime") };
+    expect(await detectHyprland(env({ ...lost, WAYLAND_DISPLAY: "wayland-1" }))).toStrictEqual(found);
+    expect(await detectHyprland(env({ ...lost, WAYLAND_DISPLAY: "wayland-9" }))).toBeUndefined();
+    fakes.setState({ status: { configProvider: "lua" }, instances: instances.slice(0, 1) });
+    expect(await detectHyprland(env(lost))).toBeUndefined();
+  });
+
   it("applies to a hyprlang config, and to 0.53 and 0.54, which lack the status request", async () => {
     fakes.setState({ status: { configProvider: "hyprlang" } });
     expect(await detectHyprland(env())).toEqual(ctx("hyprlang"));

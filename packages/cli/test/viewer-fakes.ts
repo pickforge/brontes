@@ -16,6 +16,7 @@ export interface FakeHyprlandState {
   status?: unknown;
   version?: unknown;
   monitors?: unknown;
+  instances?: unknown;
   /** Substring of a Lua chunk that makes `eval` fail like Hyprland does. */
   evalFailOn?: string;
   /** Each eval waits this long, so compositor placements overlap. */
