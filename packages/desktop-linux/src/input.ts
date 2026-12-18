@@ -10,7 +10,11 @@ import {
 import { captureX11RgbDigest, type CaptureRegion } from "./x11-capture.js";
 import { stopOnTakeover } from "./stop-on-takeover.js";
 import { pulseNativeViewer } from "./viewer-host.js";
-import { callSessionX11Daemon, type X11DaemonRequest } from "./x11-daemon.js";
+import {
+  callSessionX11Daemon,
+  hasLiveSessionX11Daemon,
+  type X11DaemonRequest,
+} from "./x11-daemon.js";
 
 const TYPE_DELAY_MS = 50;
 const SCROLL_STEP_DELAY_MS = 25;
@@ -632,7 +636,7 @@ async function tryDaemonTypeText(
   env: EnvLike,
   deadline: number,
 ): Promise<boolean> {
-  if (opts.text === "") return false;
+  if (opts.text === "" || !(await hasLiveSessionX11Daemon(opts.sessionId, env))) return false;
   const target = await verifyOwnedPointerTarget(opts.sessionId, opts.display, env, false);
   if (target === undefined) return false;
   const result = await stopOnTakeover(

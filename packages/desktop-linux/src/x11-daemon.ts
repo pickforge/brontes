@@ -324,6 +324,25 @@ export async function stopSessionX11Daemon(
   return result === undefined || result.outcome === "terminated" || result.outcome === "already-dead";
 }
 
+/** Resolve the session's live daemon socket directory, or undefined when disabled/absent/dead. */
+async function liveSessionDaemonDir(sessionId: string, env: EnvLike): Promise<string | undefined> {
+  if (isX11DaemonDisabled(env)) return undefined;
+  const record = await getSession(sessionId, env).catch(() => undefined);
+  const desktop = record?.desktop;
+  if (desktop?.daemonPid === undefined || desktop.daemonStartTimeTicks === undefined) {
+    return undefined;
+  }
+  if (!processIdentityMatches({ pid: desktop.daemonPid, startTicks: desktop.daemonStartTimeTicks })) {
+    return undefined;
+  }
+  return desktop.runtimeDir ?? desktopRuntimeLayout(sessionDataDir(sessionId, env)).runtimeDir;
+}
+
+/** True when `sessionId` has a live, enabled Rust X11 daemon recorded. */
+export async function hasLiveSessionX11Daemon(sessionId: string, env: EnvLike): Promise<boolean> {
+  return (await liveSessionDaemonDir(sessionId, env)) !== undefined;
+}
+
 /** Send one RPC to the session's resident Rust X11 daemon, distinguishing pre-write vs post-write failures. */
 export async function callSessionX11Daemon(
   sessionId: string,
@@ -331,17 +350,8 @@ export async function callSessionX11Daemon(
   request: X11DaemonRequest,
   opts: X11DaemonRequestOptions = {},
 ): Promise<X11DaemonCallResult> {
-  if (isX11DaemonDisabled(env)) return { status: "unavailable" };
-  const record = await getSession(sessionId, env).catch(() => undefined);
-  const desktop = record?.desktop;
-  if (desktop?.daemonPid === undefined || desktop.daemonStartTimeTicks === undefined) {
-    return { status: "unavailable" };
-  }
-  if (!processIdentityMatches({ pid: desktop.daemonPid, startTicks: desktop.daemonStartTimeTicks })) {
-    return { status: "unavailable" };
-  }
-  const socketDir =
-    desktop.runtimeDir ?? desktopRuntimeLayout(sessionDataDir(sessionId, env)).runtimeDir;
+  const socketDir = await liveSessionDaemonDir(sessionId, env);
+  if (socketDir === undefined) return { status: "unavailable" };
   return callX11DaemonSocket(socketDir, request, opts);
 }
 
