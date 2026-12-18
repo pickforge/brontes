@@ -5,12 +5,15 @@ use crate::geometry::{self, Rect};
 use std::time::{Duration, Instant};
 
 /// How long one pulse lasts.
-pub const DURATION: Duration = Duration::from_millis(460);
+pub const DURATION: Duration = Duration::from_millis(520);
 /// The redraw interval while a pulse runs.
 pub const FRAME: Duration = Duration::from_millis(16);
 /// Ring radius at the start and the end, in logical pixels.
-const START_RADIUS: f64 = 4.0;
-const END_RADIUS: f64 = 20.0;
+const START_RADIUS: f64 = 3.0;
+const END_RADIUS: f64 = 23.0;
+/// The glow reach and the blur at the end, in logical pixels.
+const GLOW: f64 = 6.0;
+const END_BLUR: f64 = 4.0;
 /// Ring stroke, in logical pixels.
 const STROKE: f64 = 2.0;
 
@@ -20,6 +23,9 @@ pub struct Ring {
     pub center: (f64, f64),
     pub radius: f64,
     pub width: f64,
+    /// The soft edge width. It grows as the ring fades.
+    pub blur: f64,
+    pub glow: f64,
     pub alpha: u8,
 }
 
@@ -86,6 +92,8 @@ impl Pulse {
             center: self.center(image, session),
             radius: (START_RADIUS + (END_RADIUS - START_RADIUS) * eased) * scale,
             width: STROKE * scale,
+            blur: END_BLUR * t * scale,
+            glow: GLOW * scale,
             alpha: (255.0 * (1.0 - t)).round() as u8,
         })
     }
@@ -96,7 +104,7 @@ impl Pulse {
             return Rect::default();
         }
         let (cx, cy) = self.center(image, session);
-        let reach = (END_RADIUS * scale + 1.0).ceil();
+        let reach = ((END_RADIUS + END_BLUR + GLOW) * scale + 1.0).ceil();
         let x0 = (cx - reach).floor() as i32;
         let y0 = (cy - reach).floor() as i32;
         let x1 = (cx + reach).ceil() as i32;

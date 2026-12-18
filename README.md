@@ -1006,7 +1006,10 @@ combined, and auto-viewing is suppressed for `--vnc-control`.
   window; `desktop_launch` accepts `windowTimeoutMs` (`0-300000` ms, same bounds as
   `desktop_exec`) with `waitWindow`. `desktop_screenshot` reports display size, image
   size, scale `1`, image-pixel coordinates, and client-window count (warning when `0` or
-  unavailable because `xdotool` is missing). `desktop_wait` polls until pixels differ from
+  unavailable because `xdotool` is missing). Its inline preview, like `android_screenshot`'s,
+  fits about 1400 vision tokens and reports `inlineImageScale`. When the pixels match the
+  previous inline image of the session, the image is left out and `inlineImageUnchanged` is
+  `true`; pass `inline: true` to resend it. `desktop_wait` polls until pixels differ from
   a baseline PNG, sampled pixels stay unchanged for N ms, or a window name substring
   appears, recording journal status `ok` or `timeout`. Pixel change and stability require
   ImageMagick `convert` or `magick` and compare 8-bit RGB plus dimensions, ignoring PNG

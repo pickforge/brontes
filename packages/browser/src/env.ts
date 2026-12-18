@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type { EnvLike } from "@pickforge/lab-core";
+import { CURSOR_THEME_ENV } from "@pickforge/lab-desktop-linux";
 
 /**
  * Filesystem layout for a browser session's isolated runtime. Storage stays
@@ -104,6 +105,7 @@ export function buildBrowserEnv(
     // window on the user's real desktop. Point WAYLAND_DISPLAY at a socket that
     // cannot exist so libwayland falls back to the isolated X11 display.
     WAYLAND_DISPLAY: "pickforge-no-wayland",
+    ...CURSOR_THEME_ENV,
   };
   for (const key of LOCALE_PASSTHROUGH) {
     const value = source[key];

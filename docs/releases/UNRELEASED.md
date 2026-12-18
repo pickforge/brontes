@@ -4,12 +4,21 @@
 
 ## Changes
 
+- `desktop_screenshot` and `android_screenshot` inline a preview of about 1400 vision tokens
+  instead of the full frame, which halves the cost of a 1080p desktop or phone screenshot.
+  An unchanged screen returns no image. The PNG on disk and input coordinates do not change. (#637)
+- Host-isolation browser sessions now use the host GPU for WebGL, so map and 3D apps load
+  instead of failing. Sandbox and container sessions see no GPU and keep WebGL off. (#635)
 - `session create --type browser --isolation container` runs Chrome in a hardened Docker
   container with its own sandbox. The display, the native viewer, Take control and
   DevTools stay on the host. The first run builds the browser image. Named profiles are
   not supported in this mode yet. (#621)
 - The native viewer smooths pointer movement in PiP and expanded views. Desktop drags
   now follow a continuous path and release the button on interruption when the display verifies.
+- Lab desktop and browser sessions load a Brontes cursor theme. Text and crosshair have
+  their own shape, and links, busy, drag and blocked states add a small seal to the arrow.
+  The native viewer draws the same shapes, and its click ring now glows and softens as it
+  fades. (#636)
 - MCP supports live desktop regions, checked sequences of reversible actions and
   mid-run priority changes. Single clicks return without the extra 100 ms delay.
 

@@ -211,7 +211,7 @@ async function snapshotWithCursorAt(
 it("leaves every edge of the root cursor transparent", () => {
   const image = cursorImage(1, false);
   const size = image.readUInt16LE(12);
-  expect(size).toBe(48);
+  expect(size).toBe(56);
   expect(image.readUInt16LE(14)).toBe(size);
   const alpha = (x: number, y: number) => image[24 + 4 * (y * size + x) + 3];
   for (let i = 0; i < size; i++) {
@@ -265,7 +265,7 @@ xlib.XCloseDisplay(connection)
     { stdio: ["pipe", "pipe", "inherit"] },
   );
   const [ready] = await once(client.stdout!, "data");
-  expect(ready.toString().trim()).toBe("48 48 12 12 True True");
+  expect(ready.toString().trim()).toBe("56 56 12 12 True True");
   return client;
 }
 

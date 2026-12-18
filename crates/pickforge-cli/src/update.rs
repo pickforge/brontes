@@ -579,16 +579,31 @@ fn probe_installed_version(binary: &Path) -> Option<String> {
     parse_reported_version(&stdout).map(str::to_string)
 }
 
+/// Run `--version` on a file written moments ago. A child forked by another
+/// thread can still hold the file open for writing, so ETXTBSY is retried.
+fn run_version(binary: &Path) -> io::Result<std::process::Output> {
+    let mut attempt = 0;
+    loop {
+        match Command::new(binary)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+        {
+            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 20 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
+
 fn probe_staged_version(staged: &Path, expected_version: &str) -> Result<(), UpdateError> {
-    let output = Command::new(staged)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| {
-            UpdateError::Message(format!(
-                "the downloaded binary did not run --version: {err}"
-            ))
-        })?;
+    let output = run_version(staged).map_err(|err| {
+        UpdateError::Message(format!(
+            "the downloaded binary did not run --version: {err}"
+        ))
+    })?;
     if !output.status.success() {
         return Err(UpdateError::Message(format!(
             "the downloaded binary exited with {} during --version",

@@ -368,6 +368,7 @@ export async function captureDesktopScreenshot(opts: {
   const image = await imageContent(outPath, {
     inline: opts.inline,
     maxInlineDimension: opts.maxInlineDimension,
+    repeatKey: `desktop:${opts.id}`,
   });
   Object.assign(data, image.meta);
   return { data, extraContent: image.content };
@@ -381,8 +382,8 @@ function registerScreenshotTool(server: McpServer, ctx: ServerContext): void {
       description:
         "Capture the desktop display as PNG. By default the image joins the " +
         "session's active evidence run, or creates a one-shot run when evidence " +
-        "is disabled or no session is selected. Small images return inline. " +
-        "Input tools always use displaySize/imageSize coordinates, even when maxInlineDimension scales the inline preview. Fails with busy during human control. " +
+        "is disabled or no session is selected. The inline preview fits about 1400 vision tokens. " +
+        "Input tools always use displaySize/imageSize coordinates: divide a preview point by inlineImageScale. Read small text with desktop_region at full resolution. Fails with busy during human control. " +
         "If the capture shows a CAPTCHA or anti-bot challenge, do not hand it to a human: pass it yourself per docs/captcha-handling.md (CAPTCHA_GUIDELINE), and only fall back to GLM 5.3 Flash via opencode run after two failed rounds.",
       inputSchema: {
         ...sessionArg,
@@ -399,14 +400,16 @@ function registerScreenshotTool(server: McpServer, ctx: ServerContext): void {
         inline: z
           .boolean()
           .optional()
-          .describe("Include the PNG inline as base64 image content (default true). Set false to save vision tokens when only the file path is needed."),
+          .describe(
+            "Include the screenshot inline as base64 image content (default true). Set false to save vision tokens when only the file path is needed. When the pixels match the previous inline image of this session, the image is left out and inlineImageUnchanged is true; set true to resend it.",
+          ),
         maxInlineDimension: z
           .number()
           .int()
           .min(64)
           .max(4096)
           .optional()
-          .describe("Downscale only the inline preview so its longest side fits within this pixel bound (64-4096); the full-resolution PNG on disk and displaySize/imageSize click coordinates are unchanged."),
+          .describe("Bound the inline preview's longest side to this many pixels (64-4096) instead of the default budget of about 1400 vision tokens; the full-resolution PNG on disk and displaySize/imageSize click coordinates are unchanged."),
         countWindows: z
           .boolean()
           .optional()
