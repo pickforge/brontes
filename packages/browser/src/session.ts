@@ -41,6 +41,7 @@ import {
 import {
   XvfbStartError,
   desktopWindows,
+  installCursorTheme,
   isDisplayAlive,
   startXvfb,
   stopOwnedSessionVnc,
@@ -331,6 +332,7 @@ async function makeRuntimeDirs(layout: BrowserRuntimeLayout): Promise<void> {
     // directory, so enforce private permissions explicitly on every level.
     await fs.promises.chmod(dir, 0o700);
   }
+  await installCursorTheme(layout.homeDir, layout.xdgConfigHome);
   await ensureChromeTmpAlias(layout);
 }
 

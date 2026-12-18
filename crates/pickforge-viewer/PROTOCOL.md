@@ -171,9 +171,13 @@ fails.
   never adds input to the session or delays a command. To disable cursor motion
   effects and click pulses, set `PICKFORGE_VIEWER_REDUCED_MOTION=1` before launching
   the viewer.
-- **Click pulse:** ember ring expanding from 4 to 20 logical pixels and fading over 460 ms,
-  mapped through scale and letterbox and clipped to the image. Shown in all modes; a new
-  pulse replaces the active one.
+- **Click pulse:** ember ring expanding from 3 to 23 logical pixels and fading over 520 ms,
+  with a soft glow and an edge blur that grows as it fades. It is mapped through scale and
+  letterbox and clipped to the image. Shown in all modes; a new pulse replaces the active one.
+- **Cursor shape:** the overlay follows the session cursor. Lab sessions load the Brontes
+  cursor theme, whose images carry a shape mark. The viewer draws text and crosshair as
+  their own shapes, and link, pressed, busy, grab, grabbing and blocked as a small seal on
+  the arrow. Any other image shows the arrow. Reduced motion keeps the busy seal still.
 - **Fullscreen:** handled by the viewer and reported via `mode`. Esc or Fullscreen exits it.
 - **Status text:** bottom-left corner shows `"Connecting"`, `"Session ended"`, or
   `"Stopping"`. Transient 4 s notices (when no host status is active) show

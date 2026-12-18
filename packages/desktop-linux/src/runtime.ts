@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DirHandle, isPathConfined } from "@pickforge/lab-core";
+import { installCursorTheme } from "./cursor-theme.js";
 
 /**
  * Per-session runtime layout for desktop sessions (pickforge/pickforge#86).
@@ -85,6 +86,8 @@ async function createPrivateRuntime(session: DirHandle, name: string): Promise<v
           await child.close();
         }
       }
+      // The private home policy points apps here. An inherited home is never written.
+      await installCursorTheme(home.resolve(), home.resolve("config"));
     } finally {
       await home.close();
     }

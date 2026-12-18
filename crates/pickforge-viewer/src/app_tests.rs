@@ -51,12 +51,12 @@ fn same_geometry_cursor_updates_damage_old_and_new_rows() {
         shared.cursor_changed = true;
     }
     app.on_capture();
-    assert_eq!(app.damage.take(), Some((21, 77)));
+    assert_eq!(app.damage.take(), Some((9, 77)));
 
     app.shared.lock().unwrap().cursor_pos = (20, 50);
     app.shared.lock().unwrap().cursor_changed = true;
     app.on_capture();
-    assert_eq!(app.damage.take(), Some((30, 97)));
+    assert_eq!(app.damage.take(), Some((29, 97)));
 
     app.shared.lock().unwrap().cursor = None;
     app.shared.lock().unwrap().cursor_changed = true;
@@ -255,12 +255,12 @@ fn pulse_damages_only_its_rows_and_draws_inside_the_image() {
     app.start_pulse(50, 50, start);
     let (y0, y1) = app.damage.take().expect("pulse damage");
     assert!(
-        (32..=62).contains(&y0) && y1 >= 103 && y1 - y0 <= 46,
+        (32..=62).contains(&y0) && y1 >= 103 && y1 - y0 <= 70,
         "{y0}..{y1}"
     );
 
     app.compose(0, 132, None);
-    // The ring starts at a 4 pixel radius around the pixel center (50.5, 82.5).
+    // The ring starts at a 3 pixel radius around the pixel center (50.5, 82.5).
     let ember = app.canvas[82 * 100 + 53];
     assert!((ember >> 16) & 0xff > 0xc0, "{ember:06x}");
     assert!(app.canvas[82 * 100 + 50] >> 16 < 0x40, "subtle tint");

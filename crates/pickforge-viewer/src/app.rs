@@ -58,6 +58,8 @@ const PASTE_READ_LIMIT: Duration = Duration::from_secs(2);
 const HOVER_ANIM_DURATION: Duration = Duration::from_millis(140);
 /// Frame interval while the hover highlight is animating (~60 fps, #535).
 const HOVER_ANIM_FRAME: Duration = Duration::from_millis(16);
+/// The busy mark's redraw interval.
+const SPIN_FRAME: Duration = Duration::from_millis(33);
 /// How long a thumbnail's activity dot stays lit after a live frame arrives (#535).
 const ACTIVITY_WINDOW: Duration = Duration::from_secs(2);
 
@@ -340,6 +342,11 @@ struct App {
     snap_next_cursor: bool,
     cursor_drawn: Option<Rect>,
     cursor_moved: Option<Instant>,
+    /// A button was held at the latest capture sample.
+    button_held: bool,
+    /// When the busy mark is next redrawn, and its turn origin.
+    next_spin: Instant,
+    spin_epoch: Instant,
     host_cursor_hidden: bool,
     next_badge: Instant,
     next_step: Instant,
@@ -449,6 +456,9 @@ impl App {
             snap_next_cursor: false,
             cursor_drawn: None,
             cursor_moved: None,
+            button_held: false,
+            next_spin: Instant::now(),
+            spin_epoch: Instant::now(),
             host_cursor_hidden: false,
             next_badge: Instant::now(),
             next_step: Instant::now(),
@@ -1738,6 +1748,10 @@ impl App {
         }
         if done {
             self.pulse = None;
+            // The pressed mark ends with the pulse.
+            if let Some(r) = self.cursor_rect() {
+                self.damage_rows(r.y, r.bottom());
+            }
         }
         self.pulse.as_ref().map(Pulse::next_frame)
     }
@@ -1771,6 +1785,7 @@ impl App {
             self.request_redraw();
         }
         if let Some((image, pos, dragging)) = cursor {
+            self.button_held = dragging;
             // A drag already contains a sampled trajectory. Keep the tip
             // aligned with the object even across dropped capture frames.
             if dragging {
@@ -1857,6 +1872,33 @@ impl App {
             y.round() as i32,
             self.metrics,
         ))
+    }
+
+    /// The shape the session cursor shows. A link is pressed while a button
+    /// is held or a click pulse runs at the pointer.
+    fn cursor_shape(&self) -> cursor::Shape {
+        let shape = self.cursor.as_ref().map_or(cursor::Shape::Arrow, |c| {
+            cursor::Shape::of(&c.pixels, c.width)
+        });
+        let pressed = self.button_held || self.pulse.is_some_and(|p| p.at(self.cursor_pos));
+        if shape == cursor::Shape::Link && pressed {
+            cursor::Shape::Pressed
+        } else {
+            shape
+        }
+    }
+
+    /// Turns the busy mark once a second. Reduced motion keeps it still.
+    fn tick_spin(&mut self, now: Instant) -> Option<Instant> {
+        if self.reduced_motion || self.cursor_shape() != cursor::Shape::Busy {
+            return None;
+        }
+        let rect = self.cursor_rect()?;
+        if now >= self.next_spin {
+            self.damage_rows(rect.y, rect.bottom());
+            self.next_spin = now + SPIN_FRAME;
+        }
+        Some(self.next_spin)
     }
 
     fn tick_badge(&mut self, now: Instant) -> Option<Instant> {
@@ -1999,6 +2041,15 @@ impl App {
         let border_status = self.thumbnail_border();
         let hover_t = self.hover_anim.value;
         let m = self.metrics;
+        let shape = self.cursor_shape();
+        let spin = if self.reduced_motion {
+            0.0
+        } else {
+            now.saturating_duration_since(self.spin_epoch)
+                .as_secs_f32()
+                .fract()
+                * std::f32::consts::TAU
+        };
         let gutter = self.control_gutter();
         let hold = gutter.and_then(|_| self.controller.hold_display(now));
         let mut canvas = Canvas::new(&mut self.canvas, w, h, clip);
@@ -2030,6 +2081,7 @@ impl App {
                     rect,
                     self.image,
                     (!self.controller.controlling()).then_some(age),
+                    (shape, spin),
                 );
             }
         }
@@ -2253,6 +2305,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.tick_activity(now),
             self.tick_presence(now),
             self.tick_badge(now),
+            self.tick_spin(now),
         ]
         .into_iter()
         .flatten()
