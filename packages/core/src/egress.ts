@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import type { EnvLike } from "./paths.js";
 import { findOnPath } from "./path-lookup.js";
@@ -16,13 +17,33 @@ import type { SandboxNetworkMode } from "./sandbox.js";
  *   in return values or errors, and enforces private file permissions (`0600`/`0400`).
  * - Tunnelled egress fails closed: if the tunnel stops, the sandbox has no
  *   direct host network fallback.
+ * - Proxy egress never carries credentials in the URL. The optional auth file
+ *   holds `user:password`, must be private (`0600`/`0400`), and only its path
+ *   is stored or passed on; its contents never appear in errors.
  */
 
 export type EgressConfig =
   | { mode: "direct" }
   | { mode: "offline" }
   | { mode: "wireguard"; configPath: string }
-  | { mode: "tailscale"; exitNode: string; authKeyEnv?: string };
+  | { mode: "tailscale"; exitNode: string; authKeyEnv?: string }
+  | ProxyEgressConfig;
+
+export type ProxyScheme = "http" | "https" | "socks5";
+
+/** Upstream proxy egress. `authFile` names a private `user:password` file. */
+export interface ProxyEgressConfig {
+  mode: "proxy";
+  scheme: ProxyScheme;
+  host: string;
+  port: number;
+  authFile?: string;
+}
+
+export interface ParseEgressCliOptions {
+  /** `--proxy-auth-file`; only valid with a `proxy:` egress. */
+  proxyAuthFile?: string;
+}
 
 export interface TailscaleExitNodeInfo {
   id: string;
@@ -54,6 +75,11 @@ export interface TailscaleUpOptions {
 
 const EXIT_NODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const PROXY_SCHEMES: ReadonlySet<string> = new Set(["http", "https", "socks5"]);
+const HOSTNAME_PATTERN =
+  /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+const PROXY_SPEC_HELP = "expected proxy:<http|https|socks5>://<host>:<port>";
+const MAX_PRIVATE_FILE_BYTES = 64 * 1024;
 
 function assertCleanAbsPath(value: string, label: string): string {
   if (!path.isAbsolute(value) || value.includes("\0")) {
@@ -62,9 +88,33 @@ function assertCleanAbsPath(value: string, label: string): string {
   return value;
 }
 
+function isValidProxyHost(host: string): boolean {
+  if (net.isIP(host) !== 0) return true;
+  // A dotted number that is not a valid IPv4 address is never a hostname here.
+  if (/^[0-9.]+$/.test(host)) return false;
+  return HOSTNAME_PATTERN.test(host);
+}
+
+function validateProxyEgress(egress: ProxyEgressConfig): void {
+  if (!PROXY_SCHEMES.has(egress.scheme)) {
+    throw new Error(`Invalid proxy scheme: ${PROXY_SPEC_HELP}`);
+  }
+  if (typeof egress.host !== "string" || !isValidProxyHost(egress.host)) {
+    throw new Error("Invalid proxy host: expected a hostname, IPv4 address, or bracketed IPv6 address");
+  }
+  if (!Number.isInteger(egress.port) || egress.port < 1 || egress.port > 65535) {
+    throw new Error("Invalid proxy port: expected an integer from 1 to 65535");
+  }
+  if (egress.authFile !== undefined) assertCleanAbsPath(egress.authFile, "proxy authFile");
+}
+
 /** Validate an `EgressConfig` object before storing or launching with it. */
 export function validateEgressConfig(egress: EgressConfig): void {
   if (egress.mode === "direct" || egress.mode === "offline") return;
+  if (egress.mode === "proxy") {
+    validateProxyEgress(egress);
+    return;
+  }
   if (egress.mode === "wireguard") {
     assertCleanAbsPath(egress.configPath, "WireGuard configPath");
     return;
@@ -81,9 +131,50 @@ export function validateEgressConfig(egress: EgressConfig): void {
   throw new Error(`Unsupported egress mode: ${String((egress as { mode?: unknown }).mode)}`);
 }
 
-/** Parse CLI `--egress` shorthand: `direct`, `offline`, `tailscale:<node>`, or `wireguard:<path>`. */
-export function parseEgressCliSpec(raw: string): EgressConfig {
+/**
+ * Parse `<scheme>://<host>:<port>` for proxy egress. Errors never echo the
+ * input, so a mistyped URL with credentials cannot leak them into logs.
+ */
+function parseProxyEgressSpec(spec: string, authFile: string | undefined): ProxyEgressConfig {
+  const match = /^([a-z0-9]+):\/\/(.*)$/i.exec(spec);
+  if (match === null) throw new Error(`Invalid --egress proxy: ${PROXY_SPEC_HELP}`);
+  const scheme = match[1]!.toLowerCase();
+  const rest = match[2]!;
+  if (rest.includes("@")) {
+    throw new Error(
+      "Refusing --egress proxy URL with embedded credentials; put user:password in a private file and pass --proxy-auth-file",
+    );
+  }
+  if (!PROXY_SCHEMES.has(scheme)) throw new Error(`Invalid --egress proxy scheme: ${PROXY_SPEC_HELP}`);
+  const hostPort = /^(?:\[([^\]]+)\]|([^:/?#[\]]+)):([0-9]{1,5})\/?$/.exec(rest);
+  if (hostPort === null) throw new Error(`Invalid --egress proxy address: ${PROXY_SPEC_HELP}`);
+  const bracketed = hostPort[1];
+  if (bracketed !== undefined && !net.isIPv6(bracketed)) {
+    throw new Error("Invalid proxy host: brackets must hold an IPv6 address");
+  }
+  const config: ProxyEgressConfig = {
+    mode: "proxy",
+    scheme: scheme as ProxyScheme,
+    host: bracketed ?? hostPort[2]!,
+    port: Number(hostPort[3]),
+    ...(authFile === undefined ? {} : { authFile: path.resolve(authFile) }),
+  };
+  validateEgressConfig(config);
+  return config;
+}
+
+/**
+ * Parse CLI `--egress` shorthand: `direct`, `offline`, `tailscale:<node>`,
+ * `wireguard:<path>`, or `proxy:<scheme>://<host>:<port>`.
+ */
+export function parseEgressCliSpec(raw: string, options: ParseEgressCliOptions = {}): EgressConfig {
   const trimmed = raw.trim();
+  if (trimmed.startsWith("proxy:")) {
+    return parseProxyEgressSpec(trimmed.slice("proxy:".length), options.proxyAuthFile);
+  }
+  if (options.proxyAuthFile !== undefined) {
+    throw new Error("--proxy-auth-file requires --egress proxy:<scheme>://<host>:<port>");
+  }
   if (trimmed === "direct") return { mode: "direct" };
   if (trimmed === "offline") return { mode: "offline" };
   if (trimmed.startsWith("tailscale:")) {
@@ -98,18 +189,28 @@ export function parseEgressCliSpec(raw: string): EgressConfig {
     validateEgressConfig(config);
     return config;
   }
+  // A URL with userinfo typed without the `proxy:` prefix must not be echoed.
+  const shown = trimmed.includes("@") ? "value" : `"${raw}"`;
   throw new Error(
-    `Invalid --egress "${raw}": expected direct, offline, tailscale:<exit-node>, or wireguard:<config-path>`,
+    `Invalid --egress ${shown}: expected direct, offline, tailscale:<exit-node>, wireguard:<config-path>, or proxy:<scheme>://<host>:<port>`,
   );
+}
+
+/** Format a proxy egress as its CLI spec, without the auth file contents. */
+export function formatProxyEgressSpec(egress: ProxyEgressConfig): string {
+  const host = net.isIPv6(egress.host) ? `[${egress.host}]` : egress.host;
+  return `proxy:${egress.scheme}://${host}:${egress.port}`;
 }
 
 /**
  * Underlying sandbox network mode for an egress policy. Tunnelled modes keep
  * the sandbox netns air-gapped (`none`) so traffic cannot leak directly to the
- * host WAN or LAN if the tunnel drops.
+ * host WAN or LAN if the tunnel drops. Proxy egress gets a loopback-only netns
+ * (`forward`) whose one forwarded port reaches the session's egress bridge.
  */
 export function egressSandboxNetwork(egress: EgressConfig): SandboxNetworkMode {
-  return egress.mode === "direct" ? "pasta" : "none";
+  if (egress.mode === "direct") return "pasta";
+  return egress.mode === "proxy" ? "forward" : "none";
 }
 
 interface WireGuardMutableState {
@@ -178,35 +279,67 @@ export function parseWireGuardConfigSummary(content: string): WireGuardConfigSum
 }
 
 /**
- * Validate a WireGuard config file on disk using one `O_NOFOLLOW` descriptor
- * so the file cannot be swapped between permission check and read (no TOCTOU).
+ * Open a private file through one `O_NOFOLLOW | O_NONBLOCK` descriptor and
+ * check it: a regular file owned by the current user with mode exactly `0600`
+ * or `0400`. `O_NONBLOCK` keeps a FIFO in its place from blocking the open.
+ * Errors name the path and `label` but never the contents. The caller closes
+ * the returned descriptor.
  */
-export function readVerifiedWireGuardConfigSummary(configPath: string): WireGuardConfigSummary {
-  assertCleanAbsPath(configPath, "WireGuard configPath");
+function openVerifiedPrivateFile(filePath: string, label: string): { fd: number; size: number } {
+  assertCleanAbsPath(filePath, label);
   let fd: number;
   try {
-    fd = fs.openSync(configPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ELOOP") {
-      throw new Error(`Refusing WireGuard config ${configPath}: must be a regular file`);
+      throw new Error(`Refusing ${label} ${filePath}: must be a regular file`);
     }
     throw error;
   }
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) {
-      throw new Error(`Refusing WireGuard config ${configPath}: must be a regular file`);
+      throw new Error(`Refusing ${label} ${filePath}: must be a regular file`);
     }
     const uid = process.getuid?.();
-    if ((uid !== undefined && stat.uid !== uid) || (stat.mode & 0o077) !== 0) {
+    const mode = stat.mode & 0o777;
+    if ((uid !== undefined && stat.uid !== uid) || (mode !== 0o600 && mode !== 0o400)) {
       throw new Error(
-        `Refusing unsafe WireGuard config ${configPath}: must be owned by current user with mode 0600 or 0400`,
+        `Refusing unsafe ${label} ${filePath}: must be owned by current user with mode 0600 or 0400`,
       );
     }
-    return parseWireGuardConfigSummary(fs.readFileSync(fd, "utf8"));
+    return { fd, size: stat.size };
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+}
+
+/** Read a private file checked by `openVerifiedPrivateFile`, without a TOCTOU gap. */
+export function readVerifiedPrivateFile(filePath: string, label: string): string {
+  const { fd, size } = openVerifiedPrivateFile(filePath, label);
+  try {
+    if (size > MAX_PRIVATE_FILE_BYTES) {
+      throw new Error(`Refusing ${label} ${filePath}: larger than ${MAX_PRIVATE_FILE_BYTES} bytes`);
+    }
+    return fs.readFileSync(fd, "utf8");
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/** Validate a WireGuard config file on disk; see `readVerifiedPrivateFile`. */
+export function readVerifiedWireGuardConfigSummary(configPath: string): WireGuardConfigSummary {
+  return parseWireGuardConfigSummary(readVerifiedPrivateFile(configPath, "WireGuard config"));
+}
+
+/**
+ * Check a proxy auth file's metadata only, never its contents: credentials
+ * stay inside the egress bridge, which reads and parses the file itself. A
+ * malformed file fails the bridge preflight at session start.
+ */
+export function verifyProxyAuthFile(authFile: string): void {
+  fs.closeSync(openVerifiedPrivateFile(authFile, "proxy auth file").fd);
 }
 
 /** Build argv for an isolated, per-session userspace `tailscaled` daemon. */

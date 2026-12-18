@@ -153,7 +153,8 @@ function registerSessionCommands(program: Command): void {
           new Option("--engine <engine>", "browser: chromium (CDP, default) or camoufox (lazy shared RO stealth)")
             .choices(["chromium", "camoufox"]),
         )
-        .option("--egress <spec>", "browser: direct, offline, tailscale:<node>, or wireguard:<path>")
+        .option("--egress <spec>", "browser: direct, offline, proxy:<http|https|socks5>://<host>:<port>, tailscale:<node>, or wireguard:<path>")
+        .option("--proxy-auth-file <path>", "browser: private 0600 file with one user:password line for --egress proxy:")
         .option("--url <url>", "browser: http(s) URL to open instead of about:blank")
         .addOption(
           new Option(
@@ -246,7 +247,8 @@ function registerIdentityCommands(program: Command): void {
       .option("--height <pixels>", "viewport height")
       .option("--locale <locale>", "BCP-47 locale, e.g. pt-BR or en-US")
       .option("--timezone <tz>", "IANA timezone, e.g. America/Sao_Paulo")
-      .option("--egress <spec>", "direct, offline, tailscale:<node>, or wireguard:<path>"),
+      .option("--egress <spec>", "direct, offline, proxy:<http|https|socks5>://<host>:<port>, tailscale:<node>, or wireguard:<path>")
+      .option("--proxy-auth-file <path>", "private 0600 file with one user:password line for --egress proxy:"),
   ).action(lazy(() => import("./commands/identity.js").then((m) => m.runIdentityCreate)));
 
   withJson(identity.command("list").description("List stored browser identities"))
@@ -317,6 +319,8 @@ function registerWatchAndBrowserCommands(program: Command): void {
     .requiredOption("--session <id>", "session id")
     .requiredOption("--binary <path>", "native viewer binary")
     .requiredOption("--viewer-version <version>", "expected viewer version")
+    .option("--resume-watch <id>", "continue an open viewer after a nightly switch")
+    .option("--skip-nightly <version>", "do not retry a failed viewer build")
     .option("--control", "take control when the viewer is ready")
     .action(lazy(() => import("./commands/viewer-host.js").then((m) => m.runViewerHost)));
 

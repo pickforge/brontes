@@ -5,12 +5,13 @@ import { ensureCliBuilt } from "./build-once.js";
 const dist = new URL("../dist/", import.meta.url);
 // Copied from sibling packages as is, not bundled by tsup.
 const SUPERVISOR = "supervisor-main.js";
+const EGRESS_BRIDGE = "egress-bridge-main.js";
 const VNC_GATE = "vnc-gate-main.js";
 
 beforeAll(ensureCliBuilt, 300_000);
 
 it("emits ESM bundles and linked sourcemaps for every CLI chunk", () => {
-  const files = readdirSync(dist).filter((file) => file.endsWith(".js") && file !== SUPERVISOR && file !== VNC_GATE);
+  const files = readdirSync(dist).filter((file) => file.endsWith(".js") && ![SUPERVISOR, EGRESS_BRIDGE, VNC_GATE].includes(file));
   expect(files).toEqual(expect.arrayContaining(["pickforge-lab.js", "pickforge-mcp.js"]));
   for (const file of files) {
     const code = readFileSync(new URL(file, dist), "utf8");
@@ -24,9 +25,11 @@ it("emits ESM bundles and linked sourcemaps for every CLI chunk", () => {
   }
 });
 
-it("ships the browser supervisor script unchanged next to the entrypoints", () => {
-  const source = new URL("../../browser/src/supervisor-main.js", import.meta.url);
-  expect(readFileSync(new URL(SUPERVISOR, dist), "utf8")).toBe(readFileSync(source, "utf8"));
+it("ships the browser supervisor and egress bridge scripts unchanged next to the entrypoints", () => {
+  for (const script of [SUPERVISOR, EGRESS_BRIDGE]) {
+    const source = new URL(`../../browser/src/${script}`, import.meta.url);
+    expect(readFileSync(new URL(script, dist), "utf8")).toBe(readFileSync(source, "utf8"));
+  }
 });
 
 it("ships the writable VNC gate script unchanged next to the entrypoints", () => {

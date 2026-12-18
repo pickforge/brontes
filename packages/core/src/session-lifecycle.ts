@@ -68,6 +68,8 @@ export interface BrowserLiveStatus {
   xvfbAlive: boolean;
   displayAlive: boolean;
   browserAlive: boolean;
+  /** Set for proxy egress: whether the session's egress bridge still runs. */
+  egressBridgeAlive?: boolean;
 }
 
 export interface LocalSessionCreateRuntime {
@@ -276,6 +278,25 @@ export async function createLocalSessions(
   return sessions;
 }
 
+function vncViewerEntry(
+  desktop: SessionRecord["desktop"],
+  ready: boolean,
+): LocalSessionStatusEntry["viewer"] {
+  return {
+    endpoint: desktop?.vncPort === undefined ? null : `vnc://127.0.0.1:${desktop.vncPort}`,
+    ready,
+    readOnly: desktop?.vncViewOnly === true,
+  };
+}
+
+function browserStatusEntry(record: SessionRecord, status: BrowserLiveStatus): Record<string, unknown> {
+  return {
+    ...withoutLegacyCdpPort(record.browser),
+    browserAlive: status.browserAlive,
+    ...(status.egressBridgeAlive === undefined ? {} : { egressBridgeAlive: status.egressBridgeAlive }),
+  };
+}
+
 export async function localSessionStatusEntry(
   record: SessionRecord,
   runtime: LocalSessionStatusRuntime,
@@ -300,18 +321,8 @@ export async function localSessionStatusEntry(
       vncAlive: desktopStatus.vncAlive,
       displayAlive: browserStatus.displayAlive,
     };
-    entry.browser = {
-      ...withoutLegacyCdpPort(record.browser),
-      browserAlive: browserStatus.browserAlive,
-    };
-    entry.viewer = {
-      endpoint:
-        record.desktop?.vncPort === undefined
-          ? null
-          : `vnc://127.0.0.1:${record.desktop.vncPort}`,
-      ready: desktopStatus.vncAlive,
-      readOnly: record.desktop?.vncViewOnly === true,
-    };
+    entry.browser = browserStatusEntry(record, browserStatus);
+    entry.viewer = vncViewerEntry(record.desktop, desktopStatus.vncAlive);
   } else if (record.desktop !== undefined) {
     const status = await runtime.desktop.status(record.id);
     if (record.status === "running" && !status.xvfbAlive) {
@@ -324,14 +335,7 @@ export async function localSessionStatusEntry(
       vncAlive: status.vncAlive,
       displayAlive: status.displayAlive,
     };
-    entry.viewer = {
-      endpoint:
-        record.desktop.vncPort === undefined
-          ? null
-          : `vnc://127.0.0.1:${record.desktop.vncPort}`,
-      ready: status.vncAlive,
-      readOnly: record.desktop.vncViewOnly === true,
-    };
+    entry.viewer = vncViewerEntry(record.desktop, status.vncAlive);
   }
   if (record.android !== undefined) {
     const status = await runtime.android.status(record.id);
