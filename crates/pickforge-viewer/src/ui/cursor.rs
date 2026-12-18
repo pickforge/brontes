@@ -121,6 +121,11 @@ impl Shape {
     fn centered(self) -> bool {
         matches!(self, Shape::Text | Shape::Crosshair)
     }
+
+    /// The arrow with a seal at its tail.
+    fn sealed(self) -> bool {
+        !self.centered() && self != Shape::Arrow
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -236,65 +241,35 @@ pub fn bounds(x: i32, y: i32, m: Metrics) -> Rect {
 /// Room above and left of the hotspot for a centered shape and its shadow.
 const PAD: f64 = 21.0;
 
-/// `spin` turns the busy mark, in radians.
-pub fn draw(
-    canvas: &mut Canvas,
-    text: &mut Text,
-    m: Metrics,
-    rect: Rect,
-    image: Rect,
-    agent_age: Option<Duration>,
-    (shape, spin): (Shape, f32),
-) {
+/// What the overlay shows: the agent badge age, the shape, and the busy turn
+/// in radians.
+pub struct Look {
+    pub agent_age: Option<Duration>,
+    pub shape: Shape,
+    pub spin: f32,
+}
+
+pub fn draw(canvas: &mut Canvas, text: &mut Text, m: Metrics, rect: Rect, image: Rect, look: Look) {
     if rect.intersect(&canvas.clip).is_empty() {
         return;
     }
     let scale = m.scale as f32;
     let hot = (rect.x as f32 + m.px(PAD), rect.y as f32 + m.px(PAD));
-    // The kite's origin; the badge keeps its place for every shape.
-    let (x, y) = (hot.0 - scale, hot.1 - scale);
-    let (ox, oy) = if shape.centered() {
-        (hot.0 - 12.0 * scale, hot.1 - 12.0 * scale)
-    } else {
-        (x, y)
-    };
-    let area = Rect::new(rect.x, rect.y, m.round(72.0), m.round(76.0));
-    let (fill, outline) = if agent_age.is_none() {
+    let colors = if look.agent_age.is_none() {
         (palette::MARBLE, palette::SURFACE)
     } else {
         (palette::SURFACE, palette::MARBLE)
     };
-    let kite = !shape.centered();
-    let mark = mark(shape, spin);
-    let kite_d = |u: f32, v: f32| distance((u - ox) / scale, (v - oy) / scale);
-    let mark_d = |u: f32, v: f32| {
-        mark.as_ref().map_or(f32::INFINITY, |mk| {
-            mark_distance(mk, (u - ox) / scale, (v - oy) / scale)
-        })
-    };
-    let union = |u: f32, v: f32| {
-        let k = if kite { kite_d(u, v) } else { f32::INFINITY };
-        k.min(mark_d(u, v))
-    };
-    canvas.shade(area, palette::SURFACE, 92, |u, v| {
-        (1.0 - union(u, v - 4.0 * scale).max(0.0) / 9.0)
-            .max(0.0)
-            .powi(2)
-    });
-    if kite {
-        canvas.shade(area, outline, 255, |u, v| 0.5 - kite_d(u, v) * scale);
-        canvas.shade(area, fill, 255, |u, v| 0.5 - (kite_d(u, v) + 2.1) * scale);
-    }
-    if mark.is_some() {
-        canvas.shade(area, outline, 255, |u, v| 0.5 - mark_d(u, v) * scale);
-        canvas.shade(area, fill, 255, |u, v| 0.5 - (mark_d(u, v) + 2.1) * scale);
-    }
-    if let Some(age) = agent_age.filter(|age| *age < HOLD + FADE) {
+    let area = Rect::new(rect.x, rect.y, m.round(72.0), m.round(76.0));
+    paint(canvas, area, hot, scale, &look, colors);
+    if let Some(age) = look.agent_age.filter(|age| *age < HOLD + FADE) {
         let opacity = 1.0 - age.saturating_sub(HOLD).as_secs_f32() / FADE.as_secs_f32();
+        // The badge keeps its place from the kite's origin for every shape,
+        // moved right to keep a seal at the kite's tail clear.
+        let (x, y) = (hot.0 - scale, hot.1 - scale);
+        let seal = if look.shape.sealed() { 13.0 } else { 0.0 };
         // Damage spans full rows. Flip the label near the right edge of
         // the PiP and omit it where even a full row cannot fit the badge.
-        // Keep a seal at the kite's tail clear of the badge.
-        let seal = if kite && mark.is_some() { 13.0 } else { 0.0 };
         let mut bx = (x + m.px(15.0 + seal)) as i32;
         let by = (y + m.px(18.0)) as i32;
         let width = m.round(BADGE_WIDTH) as i32;
@@ -304,6 +279,44 @@ pub fn draw(
         if bx >= image.x && by + m.round(BADGE_HEIGHT) as i32 <= image.bottom() {
             badge(canvas, text, m, bx, by, opacity);
         }
+    }
+}
+
+/// The shadow, then the kite and the mark, each with a rim and a core.
+fn paint(
+    canvas: &mut Canvas,
+    area: Rect,
+    hot: (f32, f32),
+    scale: f32,
+    look: &Look,
+    (fill, outline): (u32, u32),
+) {
+    let kite = !look.shape.centered();
+    let (ox, oy) = if kite {
+        (hot.0 - scale, hot.1 - scale)
+    } else {
+        (hot.0 - 12.0 * scale, hot.1 - 12.0 * scale)
+    };
+    let mark = mark(look.shape, look.spin);
+    let kite_d = |u: f32, v: f32| {
+        if kite {
+            distance((u - ox) / scale, (v - oy) / scale)
+        } else {
+            f32::INFINITY
+        }
+    };
+    let mark_d = |u: f32, v: f32| {
+        mark.as_ref().map_or(f32::INFINITY, |mk| {
+            mark_distance(mk, (u - ox) / scale, (v - oy) / scale)
+        })
+    };
+    canvas.shade(area, palette::SURFACE, 92, |u, v| {
+        let d = kite_d(u, v - 4.0 * scale).min(mark_d(u, v - 4.0 * scale));
+        (1.0 - d.max(0.0) / 9.0).max(0.0).powi(2)
+    });
+    for d in [&kite_d as &dyn Fn(f32, f32) -> f32, &mark_d] {
+        canvas.shade(area, outline, 255, |u, v| 0.5 - d(u, v) * scale);
+        canvas.shade(area, fill, 255, |u, v| 0.5 - (d(u, v) + 2.1) * scale);
     }
 }
 

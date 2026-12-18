@@ -42,6 +42,26 @@ describe("desktop runtime layout", () => {
     expect(fs.statSync(layout.runtimeDir).mode & 0o777).toBe(0o700);
   });
 
+  it("reinstalls the cursor theme without following links an app planted", async () => {
+    const layout = desktopRuntimeLayout(sessionDir("desk-theme"));
+    await createDesktopRuntimeDir(layout);
+    const home = path.join(layout.runtimeDir, "home");
+    const cursors = path.join(home, ".icons", "pickforge-brontes", "cursors");
+    const outside = path.join(root, "outside-theme");
+    fs.writeFileSync(outside, "keep");
+    fs.rmSync(path.join(cursors, "xterm"));
+    fs.symlinkSync(outside, path.join(cursors, "xterm"));
+    fs.rmSync(path.join(cursors, "hand2"));
+    fs.linkSync(outside, path.join(cursors, "hand2"));
+    const settings = path.join(home, "config", "gtk-3.0", "settings.ini");
+    fs.writeFileSync(settings, "[Settings]\n");
+    await createDesktopRuntimeDir(layout);
+    expect(fs.readFileSync(outside, "utf8")).toBe("keep");
+    expect(fs.lstatSync(path.join(cursors, "xterm")).isFile()).toBe(true);
+    expect(fs.readFileSync(path.join(cursors, "xterm")).subarray(0, 4).toString()).toBe("Xcur");
+    expect(fs.readFileSync(settings, "utf8")).toBe("[Settings]\n");
+  });
+
   it("re-tightens the permissions of an existing loose runtime dir", async () => {
     const layout = desktopRuntimeLayout(sessionDir("desk-loose"));
     fs.mkdirSync(layout.runtimeDir, { recursive: true });

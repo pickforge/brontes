@@ -1,5 +1,5 @@
-import fs from "node:fs/promises";
-import path from "node:path";
+import fs from "node:fs";
+import type { DirHandle } from "@pickforge/lab-core";
 
 /** The theme name that session apps load. */
 export const CURSOR_THEME = "pickforge-brontes";
@@ -161,22 +161,55 @@ export const CURSOR_THEME_ENV = { XCURSOR_THEME: CURSOR_THEME, XCURSOR_SIZE: Str
 /**
  * Install the theme in a session-owned home: `~/.icons` is on the default
  * Xcursor path, and GTK and Chrome read the theme name from GTK settings.
- * Never call this for an inherited home. Existing GTK settings stay as they are.
+ * `config` is the home's config directory name. Every step goes through the
+ * pinned home and refuses symlinks, so an app in the session cannot redirect
+ * a reinstall. Never call this for an inherited home. Existing GTK settings
+ * stay as they are.
  */
-export async function installCursorTheme(home: string, configHome: string): Promise<void> {
-  const cursors = path.join(home, ".icons", CURSOR_THEME, "cursors");
-  await fs.mkdir(cursors, { recursive: true, mode: 0o700 });
-  await fs.writeFile(path.join(home, ".icons", CURSOR_THEME, "index.theme"), `[Icon Theme]\nName=${CURSOR_THEME}\n`);
-  for (const shape of Object.keys(SHAPES) as CursorShape[]) {
-    const file = xcursorFile(shape);
-    for (const name of NAMES[shape]) await fs.writeFile(path.join(cursors, name), file);
-  }
+export async function installCursorTheme(home: DirHandle, config: string): Promise<void> {
+  await within(home, [".icons", CURSOR_THEME], async (theme) => {
+    await writeChild(theme, "index.theme", `[Icon Theme]\nName=${CURSOR_THEME}\n`, true);
+    await within(theme, ["cursors"], async (cursors) => {
+      for (const shape of Object.keys(SHAPES) as CursorShape[]) {
+        const file = xcursorFile(shape);
+        for (const name of NAMES[shape]) await writeChild(cursors, name, file, true);
+      }
+    });
+  });
   const settings = `[Settings]\ngtk-cursor-theme-name=${CURSOR_THEME}\ngtk-cursor-theme-size=${NOMINAL_SIZE}\n`;
   for (const version of ["gtk-3.0", "gtk-4.0"]) {
-    const dir = path.join(configHome, version);
-    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-    await fs.writeFile(path.join(dir, "settings.ini"), settings, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "EEXIST") throw error;
-    });
+    await within(home, [config, version], (dir) => writeChild(dir, "settings.ini", settings, false));
+  }
+}
+
+async function within(dir: DirHandle, names: string[], body: (dir: DirHandle) => Promise<void>): Promise<void> {
+  const [name, ...rest] = names;
+  if (name === undefined) return body(dir);
+  const child = await dir.ensureChildDir(name, 0o700);
+  try {
+    await within(child, rest, body);
+  } finally {
+    await child.close();
+  }
+}
+
+/**
+ * Create a regular file, never through a symlink or an existing link. With
+ * `replace`, an old entry is removed first; otherwise an existing file is kept.
+ */
+async function writeChild(dir: DirHandle, name: string, data: string | Buffer, replace: boolean): Promise<void> {
+  if (replace) await dir.unlinkChild(name);
+  const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
+  let file;
+  try {
+    file = await dir.openFile(name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+  } catch (error) {
+    if (!replace && (error as NodeJS.ErrnoException).code === "EEXIST") return;
+    throw error;
+  }
+  try {
+    await file.writeFile(data);
+  } finally {
+    await file.close();
   }
 }

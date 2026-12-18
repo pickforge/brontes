@@ -87,7 +87,7 @@ async function createPrivateRuntime(session: DirHandle, name: string): Promise<v
         }
       }
       // The private home policy points apps here. An inherited home is never written.
-      await installCursorTheme(home.resolve(), home.resolve("config"));
+      await installCursorTheme(home, "config");
     } finally {
       await home.close();
     }

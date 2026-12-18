@@ -342,8 +342,6 @@ struct App {
     snap_next_cursor: bool,
     cursor_drawn: Option<Rect>,
     cursor_moved: Option<Instant>,
-    /// A button was held at the latest capture sample.
-    button_held: bool,
     /// When the busy mark is next redrawn, and its turn origin.
     next_spin: Instant,
     spin_epoch: Instant,
@@ -456,7 +454,6 @@ impl App {
             snap_next_cursor: false,
             cursor_drawn: None,
             cursor_moved: None,
-            button_held: false,
             next_spin: Instant::now(),
             spin_epoch: Instant::now(),
             host_cursor_hidden: false,
@@ -1785,7 +1782,6 @@ impl App {
             self.request_redraw();
         }
         if let Some((image, pos, dragging)) = cursor {
-            self.button_held = dragging;
             // A drag already contains a sampled trajectory. Keep the tip
             // aligned with the object even across dropped capture frames.
             if dragging {
@@ -1874,17 +1870,35 @@ impl App {
         ))
     }
 
-    /// The shape the session cursor shows. A link is pressed while a button
-    /// is held or a click pulse runs at the pointer.
+    /// The shape the session cursor shows. A link is pressed while a click
+    /// pulse runs at the pointer. Capture samples buttons only on motion, so
+    /// a held button cannot mark it.
     fn cursor_shape(&self) -> cursor::Shape {
         let shape = self.cursor.as_ref().map_or(cursor::Shape::Arrow, |c| {
             cursor::Shape::of(&c.pixels, c.width)
         });
-        let pressed = self.button_held || self.pulse.is_some_and(|p| p.at(self.cursor_pos));
-        if shape == cursor::Shape::Link && pressed {
+        if shape == cursor::Shape::Link && self.pulse.is_some_and(|p| p.at(self.cursor_pos)) {
             cursor::Shape::Pressed
         } else {
             shape
+        }
+    }
+
+    /// The overlay's badge age, shape and busy turn at `now`.
+    fn cursor_look(&self, now: Instant) -> cursor::Look {
+        let age = self
+            .cursor_moved
+            .map_or(Duration::MAX, |at| now.saturating_duration_since(at));
+        let spin = if self.reduced_motion {
+            0.0
+        } else {
+            let turns = now.saturating_duration_since(self.spin_epoch).as_secs_f32();
+            turns.fract() * std::f32::consts::TAU
+        };
+        cursor::Look {
+            agent_age: (!self.controller.controlling()).then_some(age),
+            shape: self.cursor_shape(),
+            spin,
         }
     }
 
@@ -2041,15 +2055,7 @@ impl App {
         let border_status = self.thumbnail_border();
         let hover_t = self.hover_anim.value;
         let m = self.metrics;
-        let shape = self.cursor_shape();
-        let spin = if self.reduced_motion {
-            0.0
-        } else {
-            now.saturating_duration_since(self.spin_epoch)
-                .as_secs_f32()
-                .fract()
-                * std::f32::consts::TAU
-        };
+        let look = self.cursor_look(now);
         let gutter = self.control_gutter();
         let hold = gutter.and_then(|_| self.controller.hold_display(now));
         let mut canvas = Canvas::new(&mut self.canvas, w, h, clip);
@@ -2071,18 +2077,7 @@ impl App {
                 cursor::ripple(&mut canvas, ring);
             }
             if let Some(rect) = cursor {
-                let age = self
-                    .cursor_moved
-                    .map_or(Duration::MAX, |at| now.saturating_duration_since(at));
-                cursor::draw(
-                    &mut canvas,
-                    &mut self.text,
-                    m,
-                    rect,
-                    self.image,
-                    (!self.controller.controlling()).then_some(age),
-                    (shape, spin),
-                );
+                cursor::draw(&mut canvas, &mut self.text, m, rect, self.image, look);
             }
         }
         // Hidden cards have no banner or control bar.

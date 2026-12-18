@@ -37,6 +37,7 @@ import {
   type SandboxBinaries,
   type SandboxNetworkMode,
   type SessionRecord,
+  DirHandle,
 } from "@pickforge/lab-core";
 import {
   XvfbStartError,
@@ -332,7 +333,12 @@ async function makeRuntimeDirs(layout: BrowserRuntimeLayout): Promise<void> {
     // directory, so enforce private permissions explicitly on every level.
     await fs.promises.chmod(dir, 0o700);
   }
-  await installCursorTheme(layout.homeDir, layout.xdgConfigHome);
+  const home = await DirHandle.open(layout.homeDir);
+  try {
+    await installCursorTheme(home, path.basename(layout.xdgConfigHome));
+  } finally {
+    await home.close();
+  }
   await ensureChromeTmpAlias(layout);
 }
 
