@@ -386,13 +386,26 @@ describe("android tools (fake adb)", () => {
       `-s ${FAKE_SERIAL} shell wm density`,
     ]);
 
+    const repeated = await lab.client.callTool({
+      name: "android_get_ui_tree", arguments: { known: report.digest },
+    });
+    const match = parseToolJson(repeated);
+    expect(match).toMatchObject({ unchanged: true, digest: report.digest, truncated: false });
+    expect(match.accessibility).toBeUndefined();
+    expect(repeated.content).toHaveLength(1);
+    expect(match.evidenceArtifact.path).not.toBe(report.evidenceArtifact.path);
+    expect(fs.readFileSync(match.evidenceArtifact.path, "utf8")).toBe(content[1]!.text);
+    expect(adbLogLines(adbLog)).toHaveLength(8);
+
     const withoutA11y = parseToolJson(
       await lab.client.callTool({
         name: "android_get_ui_tree",
-        arguments: { accessibility: false },
+        arguments: { accessibility: false, known: report.digest },
       }),
     );
     expect(withoutA11y.ok).toBe(true);
+    expect(withoutA11y.digest).not.toBe(report.digest);
+    expect(withoutA11y.unchanged).toBeUndefined();
     expect(withoutA11y.accessibility).toBeUndefined();
   });
 
@@ -516,6 +529,11 @@ describe("android tools (fake adb)", () => {
     expect(report.xml).toContain("[REDACTED]");
     expect(report.xml).not.toContain(PLANTED_TOKEN);
     expect(report.totalChars).toBe(report.xml.length);
+    const again = parseToolJson(await lab.client.callTool({
+      name: "android_get_ui_tree", arguments: { raw: true, known: report.digest },
+    }));
+    expect(again.unchanged).toBe(true);
+    expect(again.xml).toBeUndefined();
   });
 
   it("rejects a tiny maxChars before any adb call", async () => {

@@ -186,7 +186,7 @@ function formatTreeWithBudget(
   maxCharsLabel: string,
 ): { tree: string; nodes: number; truncated: boolean } {
   const full = formatted.join("\n");
-  if (full.length <= treeBudget) {
+  if (formatted.length === keptNodes && full.length <= treeBudget) {
     return { tree: full, nodes: keptNodes, truncated: false };
   }
   const notice = truncationNotice(keptNodes, keptNodes, maxChars, maxCharsLabel);
@@ -241,7 +241,7 @@ function finalizeCompactWithAccessibility(
     return formatTreeWithBudget(formatted, keptNodes, maxChars, maxChars, maxCharsLabel);
   }
   const fullTree = formatted.join("\n");
-  if (fullTree.length + serializedAccessibilityChars(rawAccessibility) <= maxChars) {
+  if (formatted.length === keptNodes && fullTree.length + serializedAccessibilityChars(rawAccessibility) <= maxChars) {
     return {
       tree: fullTree,
       nodes: keptNodes,
@@ -267,6 +267,20 @@ function finalizeCompactWithAccessibility(
     truncated: treeResult.truncated || isAccessibilityTruncated(accessibility),
     accessibility,
   };
+}
+
+function formatVisibleLines(lines: CompactLine[], redact: (text: string) => string, maxChars: number): string[] {
+  // Keep counting all nodes and findings, but never format labels past the
+  // largest possible visible prefix. Redact each complete line before sizing.
+  const formatted: string[] = [];
+  let remaining = maxChars;
+  for (const line of lines) {
+    const text = redact(formatNode(line.node, line.depth, line.parentPackage, redact));
+    remaining -= text.length + (formatted.length === 0 ? 0 : 1);
+    if (remaining < 0) break;
+    formatted.push(text);
+  }
+  return formatted;
 }
 
 export function compactUiTree(
@@ -312,9 +326,7 @@ export function compactUiTree(
       empty: true,
     };
   }
-  const formatted = lines.map((line) =>
-    redact(formatNode(line.node, line.depth, line.parentPackage, redact)),
-  );
+  const formatted = formatVisibleLines(lines, redact, maxChars);
   const result = finalizeCompactWithAccessibility(
     formatted,
     lines.length,

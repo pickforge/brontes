@@ -122,8 +122,15 @@ interface Rgb8PngHeader {
   channels: 3 | 4;
 }
 
+const PNG_HEADER = Buffer.concat([PNG_MAGIC, Buffer.from([0, 0, 0, 13]), Buffer.from("IHDR")]);
+
+function hasPngHeader(bytes: Buffer): boolean {
+  return bytes.length >= 33 && bytes.length <= MAX_INPROCESS_PNG_BYTES &&
+    bytes.subarray(0, PNG_HEADER.length).equals(PNG_HEADER);
+}
+
 function parseRgb8Header(bytes: Buffer): Rgb8PngHeader | undefined {
-  if (bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_MAGIC)) return undefined;
+  if (!hasPngHeader(bytes)) return undefined;
   const width = bytes.readUInt32BE(16);
   const height = bytes.readUInt32BE(20);
   if (width < 1 || height < 1 || width > MAX_DIM || height > MAX_DIM) return undefined;
