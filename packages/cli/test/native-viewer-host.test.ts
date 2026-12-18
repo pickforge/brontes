@@ -87,7 +87,10 @@ describe.skipIf(!available)("native host source behavior", () => {
     await requestNativeViewerHost(host, { op: "collapse" });
     // The host replies before the fake reads stdin. Its collapse echo must
     // precede the fullscreen cue, which arrives through a separate channel.
-    await until(() => fakes.calls().some((entry) => entry.cmd === "setMode" && entry.mode === "thumbnail"));
+    await expect.poll(
+      () => fakes.calls().some((entry) => entry.cmd === "setMode" && entry.mode === "thumbnail"),
+      { timeout: 5_000, message: "the viewer never read the thumbnail setMode after collapse" },
+    ).toBe(true);
     fakes.cueViewer({ event: "futureEvent", ignored: true });
     fakes.cueViewer({ event: "mode", mode: "fullscreen" });
     await expect.poll(async () => {
@@ -371,7 +374,10 @@ describe.skipIf(!available)("native host viewer stack", () => {
       }).toBe(false);
       // Wait through the initial failed lookup and at least one retry.
       const before = failedLookups;
-      await expect.poll(() => failedLookups).toBeGreaterThanOrEqual(before + 2);
+      await expect.poll(() => failedLookups, {
+        timeout: 5_000,
+        message: "card 1's Show lookup did not fail and retry during the monitor outage",
+      }).toBeGreaterThanOrEqual(before + 2);
     };
     await showDuringOutage();
     // Card 2 must stay hidden while card 1 cannot verify its monitor.
