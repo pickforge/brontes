@@ -774,60 +774,8 @@ fn icon_paths(button: Button, fullscreen: bool) -> Option<Vec<Vec<(f32, f32)>>> 
             line((21.0, 3.0), (14.0, 10.0)),
             line((3.0, 21.0), (10.0, 14.0)),
         ]),
-        // Lucide minimize.
-        Button::Fullscreen if fullscreen => Some(vec![
-            [
-                vec![(8.0, 3.0)],
-                arc((6.0, 6.0), 2.0, 0.0, 90.0),
-                vec![(3.0, 8.0)],
-            ]
-            .concat(),
-            [
-                vec![(21.0, 8.0)],
-                arc((18.0, 6.0), 2.0, 90.0, 180.0),
-                vec![(16.0, 3.0)],
-            ]
-            .concat(),
-            [
-                vec![(3.0, 16.0)],
-                arc((6.0, 18.0), 2.0, 270.0, 360.0),
-                vec![(8.0, 21.0)],
-            ]
-            .concat(),
-            [
-                vec![(16.0, 21.0)],
-                arc((18.0, 18.0), 2.0, 180.0, 270.0),
-                vec![(21.0, 16.0)],
-            ]
-            .concat(),
-        ]),
-        // Lucide maximize.
-        Button::Fullscreen => Some(vec![
-            [
-                vec![(8.0, 3.0)],
-                arc((5.0, 5.0), 2.0, 270.0, 180.0),
-                vec![(3.0, 8.0)],
-            ]
-            .concat(),
-            [
-                vec![(21.0, 8.0)],
-                arc((19.0, 5.0), 2.0, 0.0, -90.0),
-                vec![(16.0, 3.0)],
-            ]
-            .concat(),
-            [
-                vec![(3.0, 16.0)],
-                arc((5.0, 19.0), 2.0, 180.0, 90.0),
-                vec![(8.0, 21.0)],
-            ]
-            .concat(),
-            [
-                vec![(16.0, 21.0)],
-                arc((19.0, 19.0), 2.0, 90.0, 0.0),
-                vec![(21.0, 16.0)],
-            ]
-            .concat(),
-        ]),
+        Button::Fullscreen if fullscreen => Some(fullscreen_exit_icon()),
+        Button::Fullscreen => Some(fullscreen_icon()),
         // Lucide minimize-2, the way back to the thumbnail.
         Button::Collapse => Some(vec![
             vec![(4.0, 14.0), (10.0, 14.0), (10.0, 20.0)],
@@ -835,55 +783,129 @@ fn icon_paths(button: Button, fullscreen: bool) -> Option<Vec<Vec<(f32, f32)>>> 
             line((14.0, 10.0), (21.0, 3.0)),
             line((3.0, 21.0), (10.0, 14.0)),
         ]),
-        // Lucide graduation-cap.
-        Button::Learn => Some(vec![
-            vec![
-                (2.0, 10.0),
-                (12.0, 5.5),
-                (22.0, 10.0),
-                (12.0, 14.5),
-                (2.0, 10.0),
-            ],
-            line((22.0, 10.0), (22.0, 16.0)),
-            [
-                vec![(6.0, 12.5)],
-                (0..=12)
-                    .map(|i| std::f32::consts::PI * (1.0 - i as f32 / 12.0))
-                    .map(|a| (12.0 + 6.0 * a.cos(), 16.0 + 3.0 * a.sin()))
-                    .collect(),
-                vec![(18.0, 12.5)],
-            ]
-            .concat(),
-        ]),
-        // Lucide clipboard.
-        Button::Paste => Some(vec![
-            rounded_box((8.0, 2.0), (16.0, 6.0), 1.0),
-            [
-                vec![(16.0, 4.0)],
-                arc((18.0, 6.0), 2.0, 270.0, 360.0),
-                arc((18.0, 20.0), 2.0, 0.0, 90.0),
-                arc((6.0, 20.0), 2.0, 90.0, 180.0),
-                arc((6.0, 6.0), 2.0, 180.0, 270.0),
-                vec![(8.0, 4.0)],
-            ]
-            .concat(),
-        ]),
-        // Lucide log-out: leave the session to the agent.
-        Button::ReturnControl => Some(vec![
-            [
-                vec![(9.0, 21.0)],
-                arc((5.0, 19.0), 2.0, 90.0, 180.0),
-                arc((5.0, 5.0), 2.0, 180.0, 270.0),
-                vec![(9.0, 3.0)],
-            ]
-            .concat(),
-            vec![(16.0, 17.0), (21.0, 12.0), (16.0, 7.0)],
-            line((21.0, 12.0), (9.0, 12.0)),
-        ]),
+        Button::Learn => Some(learn_icon()),
+        Button::Paste => Some(paste_icon()),
+        Button::ReturnControl => Some(return_icon()),
         Button::Show => Some(eye(false)),
         Button::Hide => Some(eye(true)),
         _ => None,
     }
+}
+
+/// Lucide minimize.
+fn fullscreen_exit_icon() -> Vec<Vec<(f32, f32)>> {
+    vec![
+        [
+            vec![(8.0, 3.0)],
+            arc((6.0, 6.0), 2.0, 0.0, 90.0),
+            vec![(3.0, 8.0)],
+        ]
+        .concat(),
+        [
+            vec![(21.0, 8.0)],
+            arc((18.0, 6.0), 2.0, 90.0, 180.0),
+            vec![(16.0, 3.0)],
+        ]
+        .concat(),
+        [
+            vec![(3.0, 16.0)],
+            arc((6.0, 18.0), 2.0, 270.0, 360.0),
+            vec![(8.0, 21.0)],
+        ]
+        .concat(),
+        [
+            vec![(16.0, 21.0)],
+            arc((18.0, 18.0), 2.0, 180.0, 270.0),
+            vec![(21.0, 16.0)],
+        ]
+        .concat(),
+    ]
+}
+
+/// Lucide maximize.
+fn fullscreen_icon() -> Vec<Vec<(f32, f32)>> {
+    vec![
+        [
+            vec![(8.0, 3.0)],
+            arc((5.0, 5.0), 2.0, 270.0, 180.0),
+            vec![(3.0, 8.0)],
+        ]
+        .concat(),
+        [
+            vec![(21.0, 8.0)],
+            arc((19.0, 5.0), 2.0, 0.0, -90.0),
+            vec![(16.0, 3.0)],
+        ]
+        .concat(),
+        [
+            vec![(3.0, 16.0)],
+            arc((5.0, 19.0), 2.0, 180.0, 90.0),
+            vec![(8.0, 21.0)],
+        ]
+        .concat(),
+        [
+            vec![(16.0, 21.0)],
+            arc((19.0, 19.0), 2.0, 90.0, 0.0),
+            vec![(21.0, 16.0)],
+        ]
+        .concat(),
+    ]
+}
+
+/// Lucide graduation-cap.
+fn learn_icon() -> Vec<Vec<(f32, f32)>> {
+    let line = |a: (f32, f32), b: (f32, f32)| vec![a, b];
+    vec![
+        vec![
+            (2.0, 10.0),
+            (12.0, 5.5),
+            (22.0, 10.0),
+            (12.0, 14.5),
+            (2.0, 10.0),
+        ],
+        line((22.0, 10.0), (22.0, 16.0)),
+        [
+            vec![(6.0, 12.5)],
+            (0..=12)
+                .map(|i| std::f32::consts::PI * (1.0 - i as f32 / 12.0))
+                .map(|a| (12.0 + 6.0 * a.cos(), 16.0 + 3.0 * a.sin()))
+                .collect(),
+            vec![(18.0, 12.5)],
+        ]
+        .concat(),
+    ]
+}
+
+/// Lucide clipboard.
+fn paste_icon() -> Vec<Vec<(f32, f32)>> {
+    vec![
+        rounded_box((8.0, 2.0), (16.0, 6.0), 1.0),
+        [
+            vec![(16.0, 4.0)],
+            arc((18.0, 6.0), 2.0, 270.0, 360.0),
+            arc((18.0, 20.0), 2.0, 0.0, 90.0),
+            arc((6.0, 20.0), 2.0, 90.0, 180.0),
+            arc((6.0, 6.0), 2.0, 180.0, 270.0),
+            vec![(8.0, 4.0)],
+        ]
+        .concat(),
+    ]
+}
+
+/// Lucide log-out: leave the session to the agent.
+fn return_icon() -> Vec<Vec<(f32, f32)>> {
+    let line = |a: (f32, f32), b: (f32, f32)| vec![a, b];
+    vec![
+        [
+            vec![(9.0, 21.0)],
+            arc((5.0, 19.0), 2.0, 90.0, 180.0),
+            arc((5.0, 5.0), 2.0, 180.0, 270.0),
+            vec![(9.0, 3.0)],
+        ]
+        .concat(),
+        vec![(16.0, 17.0), (21.0, 12.0), (16.0, 7.0)],
+        line((21.0, 12.0), (9.0, 12.0)),
+    ]
 }
 
 /// Points on a circle around `center` from `from` to `to` degrees, with
@@ -1209,15 +1231,35 @@ fn draw_button(
     } else if let Some(paths) = icon_paths(button, fullscreen) {
         draw_icon(canvas, &paths, (cx, cy), icon, icon_fg);
     } else {
-        let px = if button == Button::BannerTake {
-            m.px(17.0).min(r.w as f32 / 7.0)
-        } else {
-            m.font_px()
-        };
-        let label = label(button, fullscreen);
-        let w = text.width(label, px);
-        text.draw(canvas, label, cx - w / 2.0, cy, px, fg);
+        draw_label(canvas, text, m, (button, r), fullscreen, fg);
     }
+}
+
+/// Draws a text button's centered label.
+fn draw_label(
+    canvas: &mut Canvas,
+    text: &mut Text,
+    m: Metrics,
+    (button, r): (Button, Rect),
+    fullscreen: bool,
+    fg: u32,
+) {
+    let px = if button == Button::BannerTake {
+        m.px(17.0).min(r.w as f32 / 7.0)
+    } else {
+        m.font_px()
+    };
+    let label = label(button, fullscreen);
+    let w = text.width(label, px);
+    let cx = r.x as f32 + r.w as f32 / 2.0;
+    text.draw(
+        canvas,
+        label,
+        cx - w / 2.0,
+        r.y as f32 + r.h as f32 / 2.0,
+        px,
+        fg,
+    );
 }
 
 /// The name of an icon button in a small bubble beside it.
