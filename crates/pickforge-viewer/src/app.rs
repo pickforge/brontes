@@ -1065,6 +1065,7 @@ impl App {
             self.controller.end_session();
             self.keys.clear();
             self.stop_paste();
+            self.mark_copy_grant();
             self.relayout();
         }
         self.set_status(Some(StatusCode::SessionEnded));
@@ -1146,6 +1147,7 @@ impl App {
         for event in self.controller.close() {
             emit(&event);
         }
+        self.mark_copy_grant();
         self.exit = Some(0);
     }
 
@@ -1153,6 +1155,7 @@ impl App {
     fn quit(&mut self) {
         self.stop_paste();
         self.controller.stop();
+        self.mark_copy_grant();
         self.exit = Some(0);
     }
 
