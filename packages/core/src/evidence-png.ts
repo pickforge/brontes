@@ -86,36 +86,66 @@ function pngRawSize(layout: PngLayout): number | undefined {
   return size;
 }
 
-function validPngStream(parts: readonly Buffer[], expectedSize: number): boolean {
-  if (parts.length === 0) return false;
-  const compressed = Buffer.concat(parts);
+function inflatePngStream(parts: readonly Buffer[], expectedSize: number): Buffer | undefined {
+  if (parts.length === 0) return undefined;
+  const compressed = parts.length === 1 ? parts[0]! : Buffer.concat(parts);
   try {
     // Node's info option returns this shape, but its typings only declare Buffer.
     const result = zlib.inflateSync(compressed, {
       info: true, maxOutputLength: expectedSize + 1,
     }) as unknown as { buffer: Buffer; engine: zlib.Inflate };
-    return result.buffer.length === expectedSize && result.engine.bytesWritten === compressed.length;
+    return result.buffer.length === expectedSize && result.engine.bytesWritten === compressed.length
+      ? result.buffer
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-/** Validate framing, checksums and bounded image data without changing evidence bytes. */
-function completePng(bytes: Buffer, layout: PngLayout, start: number): boolean {
-  const expectedSize = pngRawSize(layout);
-  if (expectedSize === undefined) return false;
+function readImageChunks(bytes: Buffer, start: number) {
   let offset = start;
   const imageData: Buffer[] = [];
+  let palette: Buffer | undefined;
+  let transparent: Buffer | undefined;
   while (offset < bytes.length) {
     const chunk = readPngChunk(bytes, offset);
-    if (chunk === undefined || chunk.type === "IHDR") return false;
-    if (chunk.type === "IEND") {
-      return chunk.data.length === 0 && chunk.end === bytes.length && validPngStream(imageData, expectedSize);
+    if (chunk === undefined || chunk.type === "IHDR") return undefined;
+    switch (chunk.type) {
+      case "IEND":
+        if (chunk.data.length !== 0 || chunk.end !== bytes.length) return undefined;
+        return { imageData, palette, transparent };
+      case "IDAT":
+        imageData.push(chunk.data);
+        break;
+      case "PLTE":
+        palette = chunk.data;
+        break;
+      case "tRNS":
+        transparent = chunk.data;
+        break;
     }
-    if (chunk.type === "IDAT") imageData.push(chunk.data);
     offset = chunk.end;
   }
-  return false;
+  return undefined;
+}
+
+/** Validate once and keep the inflated scanlines available to the raster decoder. */
+export function readPngScanlines(bytes: Buffer, maxBytes = MAX_SHARE_INFLATED_IMAGE_BYTES) {
+  const header = readPngHeader(bytes);
+  if (!header) return undefined;
+  const expectedSize = pngRawSize(header.layout);
+  if (expectedSize === undefined || expectedSize > maxBytes) return undefined;
+  const chunks = readImageChunks(bytes, header.end);
+  if (!chunks) return undefined;
+  const { imageData, palette, transparent } = chunks;
+  const raw = inflatePngStream(imageData, expectedSize);
+  if (!raw) return undefined;
+  const { width, height, bitsPerPixel, interlaced } = header.layout;
+  const depth = bytes[24]!;
+  return {
+    width, height, raw, palette, transparent, depth, color: bytes[25]!,
+    samples: bitsPerPixel / depth, interlaced,
+  };
 }
 
 function readPngHeader(bytes: Buffer): { layout: PngLayout; end: number } | undefined {
@@ -132,9 +162,8 @@ export function headerSize(bytes: Buffer): PngSize {
 
 /** The actual size of a PNG that passes full validation after its signature; otherwise unknown. */
 export function completePngSize(bytes: Buffer): PngSize | undefined {
-  const header = readPngHeader(bytes);
-  if (header === undefined || !completePng(bytes, header.layout, header.end)) return undefined;
-  return { width: header.layout.width, height: header.layout.height };
+  const image = readPngScanlines(bytes);
+  return image && { width: image.width, height: image.height };
 }
 
 function shareScreenshotPathReason(relative: string): string | undefined {

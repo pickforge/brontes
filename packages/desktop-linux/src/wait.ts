@@ -4,7 +4,7 @@ import {
 } from "@pickforge/lab-core";
 import { listWindows, type WindowInfo } from "./apps.js";
 import { parseDisplayNumber } from "./display.js";
-import { pngPixelDigest } from "./png.js";
+import { pngPixelDigest, tryInProcessPngRgbDigest } from "./png.js";
 import { screenshot } from "./screenshot.js";
 import { sleep } from "./util.js";
 import { stopOnTakeover } from "./stop-on-takeover.js";
@@ -95,6 +95,7 @@ async function digestFile(
 interface SampledDigest {
   digest: string;
   source: "x11" | "screenshot";
+  waitedSamples?: number;
 }
 
 /** Captures under the sample permit, preferring the resident X11 daemon, then direct X11 GetImage. */
@@ -103,20 +104,31 @@ async function sampleDigest(
   samplePath: string,
   deadline: number,
   useX11 = true,
+  baseline?: string,
 ): Promise<SampledDigest> {
   if (useX11 && opts.sessionId !== undefined) {
     const fromDaemon = await withSamplePermit(opts, async (signal) => {
       const timeoutMs = remainingMs(deadline);
       observationBudget(deadline);
+      // The daemon handles one request at a time. Yield at least as often
+      // as the old polling loop while waking immediately on XDamage.
+      const waitMs = Math.min(SAMPLE_GAP_MS, timeoutMs);
+      // The RPC timer starts before the daemon clock. Allow the last sample
+      // to reach the client, but never accept a change after the deadline.
+      const rpcMs = baseline === undefined ? timeoutMs : Math.max(timeoutMs, waitMs + 100);
       const reply = await requestSessionX11Daemon(
         opts.sessionId!,
         opts.env ?? process.env,
-        { op: "digest" },
-        { timeoutMs, signal },
+        baseline === undefined ? { op: "digest" } : {
+          op: "waitChanged", baselineDigest: baseline, timeoutMs: waitMs,
+        },
+        { timeoutMs: rpcMs, signal },
       );
-      return reply?.ok === true ? reply.digest : undefined;
+      signal?.throwIfAborted();
+      if (!reply?.ok || !reply.digest) return undefined;
+      return { digest: reply.digest, waitedSamples: baseline === undefined ? undefined : reply.samples ?? 1 };
     });
-    if (fromDaemon !== undefined) return { digest: fromDaemon, source: "x11" };
+    if (fromDaemon !== undefined) return { ...fromDaemon, source: "x11" };
   }
   if (useX11) {
     const direct = await withSamplePermit(opts, (signal) => {
@@ -199,8 +211,10 @@ async function prepareBaseline(
     await (opts.readBaseline ?? readBaselineFile)(opts.mode.baselinePath, deadline);
   if (bytes.length > MAX_BASELINE_BYTES) throw new Error("Baseline exceeds byte limit");
   observationBudget(deadline);
-  const baselinePath = await scratch.write("baseline.png", bytes);
   const samplePath = await scratch.file("sample.png");
+  const fast = tryInProcessPngRgbDigest(bytes);
+  if (fast !== undefined) return { baseline: fast, samplePath };
+  const baselinePath = await scratch.write("baseline.png", bytes);
   const baseline = await digestFile(baselinePath, deadline, opts.env);
   await scratch.verify("baseline.png");
   return { baseline, samplePath };
@@ -211,34 +225,26 @@ async function waitForChange(
   deadline: number,
   scratch: WaitScratch,
 ): Promise<DesktopWaitResult> {
-  let prepared: { baseline: string; samplePath: string };
-  try {
-    prepared = await prepareBaseline(opts, deadline, scratch);
-  } catch (error) {
-    if (timedOutError(error)) return timeoutResult(0);
-    throw error;
-  }
-  const tracker: ChangeTracker = { baseline: prepared.baseline, useX11: true };
   let samples = 0;
-  for (;;) {
-    if (remainingMs(deadline) <= 0) return timeoutResult(samples);
-    try {
+  try {
+    const { baseline, samplePath } = await prepareBaseline(opts, deadline, scratch);
+    const tracker: ChangeTracker = { baseline, useX11: true };
+    while (remainingMs(deadline) > 0) {
       await scratch.verify("sample.png");
       await opts.busyCheck?.();
-      const sample = await sampleDigest(opts, prepared.samplePath, deadline, tracker.useX11);
+      const sample = await sampleDigest(opts, samplePath, deadline, tracker.useX11, tracker.baseline);
       await scratch.verify("sample.png");
-      samples += 1;
+      samples += sample.waitedSamples ?? 1;
       if (remainingMs(deadline) <= 0) return timeoutResult(samples);
-      const outcome = await isChangedSample(sample, tracker, opts, prepared.samplePath, deadline, scratch);
+      const outcome = await isChangedSample(sample, tracker, opts, samplePath, deadline, scratch);
       if (outcome === "timeout") return timeoutResult(samples);
       if (outcome === "changed") return { reason: "changed", elapsedMs: 0, samples, sampled: true };
-    } catch (error) {
-      if (timedOutError(error)) return timeoutResult(samples);
-      throw error;
+      if (sample.waitedSamples === undefined || !tracker.useX11) await waitGap(deadline);
     }
-    if (remainingMs(deadline) <= 0) return timeoutResult(samples);
-    await waitGap(deadline);
+  } catch (error) {
+    if (!timedOutError(error)) throw error;
   }
+  return timeoutResult(samples);
 }
 
 const DAEMON_STABLE_CHUNK_MS = 1_000;

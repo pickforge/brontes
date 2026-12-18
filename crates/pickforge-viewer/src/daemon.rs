@@ -291,7 +291,7 @@ struct DaemonState {
     damage_seq: u64,
     fetched_seq: u64,
     cached_digest: Option<(u64, String)>,
-    cached_png_b64: Option<(u64, String)>,
+    cached_png_b64: Option<(String, String)>,
     net_wm_name_atom: u32,
     should_exit: bool,
 }
@@ -370,14 +370,15 @@ impl DaemonState {
 
     fn encode_screenshot(&mut self) -> Result<(String, String, usize), String> {
         let (digest, dirty_tiles) = self.compute_digest()?;
-        if let Some((seq, ref b64)) = self.cached_png_b64 {
-            if seq == self.fetched_seq {
+        // A repaint can damage every tile without changing the RGB image.
+        if let Some((cached_digest, b64)) = &self.cached_png_b64 {
+            if cached_digest == &digest {
                 return Ok((digest, b64.clone(), dirty_tiles));
             }
         }
         let png_bytes = encode_frame_png(&self.frame)?;
         let b64 = base64_encode(&png_bytes);
-        self.cached_png_b64 = Some((self.fetched_seq, b64.clone()));
+        self.cached_png_b64 = Some((digest.clone(), b64.clone()));
         Ok((digest, b64, dirty_tiles))
     }
 

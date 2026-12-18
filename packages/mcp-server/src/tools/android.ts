@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -968,7 +969,7 @@ function recordUnavailableAndroidArtifact(
 async function readUiTree(
   target: AndroidTarget,
   ctx: ServerContext,
-  args: { raw?: boolean; maxChars?: number; accessibility?: boolean },
+  args: { raw?: boolean; maxChars?: number; accessibility?: boolean; known?: string },
   evidence: EvidenceOperationContext,
 ): Promise<ToolReport> {
   let xml: string;
@@ -979,49 +980,37 @@ async function readUiTree(
     throw error;
   }
   const density = await getScreenDensity({ serial: target.serial, env: ctx.env });
-  if (args.raw === true) {
-    const limited = limitRawUiTree(
-      redactSecrets(xml, { preserveXmlPasswordFlags: true }),
-      args.maxChars,
-    );
-    const evidenceArtifact = await captureAndroidTextArtifact(
-      evidence,
-      "android-ui-tree",
-      limited.xml,
-      { format: "xml", preserveXmlPasswordFlags: true },
-    );
-    return {
-      data: {
-        ...targetData(target),
-        format: "raw",
+  // Hash only the bounded, redacted observation. Always collect fresh evidence,
+  // even when the caller already has this exact tree and accessibility report.
+  const observation = args.raw
+    ? limitRawUiTree(redactSecrets(xml, { preserveXmlPasswordFlags: true }), args.maxChars)
+    : compactUiTree(xml, {
+        maxChars: args.maxChars,
+        redact: redactSecrets,
         density,
-        ...limited,
-        ...(evidenceArtifact === undefined ? {} : { evidenceArtifact }),
-      },
-    };
-  }
-  // Compact from the unredacted XML: redaction rewrites attributes such as
-  // password="false". Each output line is redacted instead.
-  const { tree, ...compact } = compactUiTree(xml, {
-    maxChars: args.maxChars,
-    redact: redactSecrets,
-    density,
-    accessibility: args.accessibility ?? true,
-  });
+        accessibility: args.accessibility ?? true,
+      });
+  const raw = "xml" in observation;
+  const text = raw ? observation.xml : observation.tree;
   const evidenceArtifact = await captureAndroidTextArtifact(
-    evidence,
-    "android-ui-tree",
-    tree,
-    { format: "text" },
+    evidence, "android-ui-tree", text,
+    raw ? { format: "xml", preserveXmlPasswordFlags: true } : { format: "text" },
   );
+  const summary = {
+    ...targetData(target),
+    format: raw ? "raw" : "compact",
+    density,
+  };
+  const digest = createHash("sha256").update(JSON.stringify([summary, observation])).digest("hex");
+  const data = {
+    ...summary, digest, truncated: observation.truncated,
+    ...(evidenceArtifact === undefined ? {} : { evidenceArtifact }),
+  };
+  if (args.known === digest) return { data: { ...data, unchanged: true } };
+  if (raw) return { data: { ...data, ...observation } };
+  const { tree, ...compact } = observation;
   return {
-    data: {
-      ...targetData(target),
-      format: "compact",
-      density,
-      ...compact,
-      ...(evidenceArtifact === undefined ? {} : { evidenceArtifact }),
-    },
+    data: { ...data, ...compact },
     extraContent: [{ type: "text", text: tree }],
   };
 }
@@ -1045,6 +1034,8 @@ function registerAndroidTool9(server: McpServer, ctx: ServerContext): void {
         "marked truncated.",
       inputSchema: {
         ...targetArgs,
+        known: z.string().regex(/^[a-f0-9]{64}$/).optional()
+          .describe("Pass the last digest to omit matching redacted output (unchanged=true). A truncated match covers only the returned view."),
         raw: z
           .boolean()
           .optional()

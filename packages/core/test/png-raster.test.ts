@@ -201,7 +201,7 @@ function sampleRow(values: number[], depth: number): Buffer {
   return Buffer.concat([Buffer.from([0]), row]);
 }
 
-it.each([1, 8])("decodes grayscale depth %i and transparent samples", (depth) => {
+it.each([1, 2, 4, 8, 16])("decodes grayscale depth %i and transparent samples", (depth) => {
   const max = 2 ** depth - 1;
   const transparent = Buffer.alloc(2);
   transparent.writeUInt16BE(max);
@@ -213,7 +213,7 @@ it.each([1, 8])("decodes grayscale depth %i and transparent samples", (depth) =>
   expect([...decodePng(bytes).pixels]).toEqual([0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255]);
 });
 
-it.each([8])("decodes indexed depth %i with palette transparency", (depth) => {
+it.each([1, 2, 4, 8])("decodes indexed depth %i with palette transparency", (depth) => {
   const bytes = png(sampleRow([0, 1, 0], depth), 3, 1, {
     color: 3,
     depth,
@@ -230,7 +230,7 @@ it.each([8])("decodes indexed depth %i with palette transparency", (depth) => {
 });
 
 it.each([
-  [4, 8],
+  [4, 8], [4, 16], [6, 16], [2, 16],
 ])("decodes colour %i at depth %i", (color, depth) => {
   const max = 2 ** depth - 1;
   const values = color === 4 ? [max, 0] : color === 2 ? [max, 0, max] : [max, 0, max, 0];
@@ -358,7 +358,7 @@ function colorAdam7Rows(options: PngOptions): Buffer {
 }
 
 it.each([
-  [6, 8],
+  [2, 8], [3, 2], [3, 8], [4, 16], [6, 8], [6, 16],
 ])("decodes Adam7 colour %i depth %i with multiple samples and palette alpha", (color, depth) => {
   const options = {
     color,

@@ -516,38 +516,27 @@ export function fitAccessibilityReportToBudget(
   if (serializedAccessibilityChars(emptyWithChecks) + treeChars > maxChars) {
     return minimalBudgetReport(report, maxChars);
   }
-  const kept: AndroidAccessibilityFinding[] = [];
-  for (const finding of report.findings) {
-    const candidateFindings = [...kept, finding];
-    const candidateTruncated = candidateFindings.length < report.totalFindings;
-    const candidate: AndroidAccessibilityReport = {
+  // Only truncated prefixes remain. Each extra finding increases the serialized
+  // size, so search for the last fitting prefix instead of reprinting every one.
+  let best = emptyWithChecks;
+  let low = 1;
+  let high = report.findings.length;
+  while (low <= high) {
+    const count = Math.floor((low + high) / 2);
+    const candidate = {
       ...report,
-      findings: candidateFindings,
-      truncatedFindings: candidateTruncated,
-      ...(candidateTruncated
-        ? {
-            notice: findingsTruncationNotice(
-              candidateFindings.length,
-              report.totalFindings,
-              maxChars,
-            ),
-          }
-        : {}),
+      findings: report.findings.slice(0, count),
+      truncatedFindings: true,
+      notice: findingsTruncationNotice(count, report.totalFindings, maxChars),
     };
-    if (serializedAccessibilityChars(candidate) + treeChars > maxChars) break;
-    kept.push(finding);
+    if (serializedAccessibilityChars(candidate) + treeChars <= maxChars) {
+      best = candidate;
+      low = count + 1;
+    } else {
+      high = count - 1;
+    }
   }
-  const truncatedFindings = kept.length < report.totalFindings;
-  return {
-    ...report,
-    findings: kept,
-    truncatedFindings,
-    ...(truncatedFindings
-      ? {
-          notice: findingsTruncationNotice(kept.length, report.totalFindings, maxChars),
-        }
-      : {}),
-  };
+  return best;
 }
 
 /** Run the two UI-tree accessibility heuristics directly on raw `uiautomator dump` XML. */

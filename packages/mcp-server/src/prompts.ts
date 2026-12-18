@@ -224,10 +224,10 @@ function registerFlutterComponentPreviewPrompt(server: McpServer): void {
   );
 }
 
-export function registerPrompts(server: McpServer): void {
-  registerPrompt1(server);
-  registerPrompt2(server);
-  registerPrompt3(server);
+export function registerPrompts(server: McpServer, profile: "all" | "desktop" | "android"): void {
+  if (profile !== "android") registerPrompt1(server);
+  if (profile !== "desktop") registerPrompt2(server);
+  if (profile !== "android") registerPrompt3(server);
   registerDevicePassPrompt(server);
-  registerFlutterComponentPreviewPrompt(server);
+  if (profile !== "android") registerFlutterComponentPreviewPrompt(server);
 }

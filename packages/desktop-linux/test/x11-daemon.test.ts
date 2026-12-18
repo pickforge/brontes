@@ -89,6 +89,14 @@ describe("persistent Rust X11 session daemon", () => {
       expect(shot.imageSize).toEqual({ width: 640, height: 480 });
       expect(shot.windowCount).toBe(0);
 
+      const unchanged = await desktopWait({
+        display: session.display, sessionId: session.id, env,
+        mode: { type: "changed", baseline: fs.readFileSync(shotPath) },
+        timeoutMs: 250,
+      });
+      expect(unchanged.reason).toBe("timeout");
+      expect(unchanged.samples).toBeGreaterThan(0);
+
       await move({ display: session.display, sessionId: session.id, x: 50, y: 60, env });
       await click({ display: session.display, sessionId: session.id, x: 50, y: 60, env });
       await doubleClick({ display: session.display, sessionId: session.id, x: 50, y: 60, intervalMs: 20, env });
