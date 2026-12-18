@@ -35,6 +35,9 @@ describe("buildChromeArgs", () => {
     ]);
     expect(args).toContain("--remote-debugging-pipe");
     expect(args).not.toContain("--no-sandbox");
+    // WebGL apps need the GPU path under Xvfb (#635).
+    expect(args).toEqual(expect.arrayContaining(["--use-gl=angle", "--use-angle=gl-egl"]));
+    expect(args).not.toContain("--disable-gpu");
     expect(args.some((arg) => /^(--headless|--proxy-server|--host-resolver-rules)/.test(arg))).toBe(false);
   });
 
