@@ -4,6 +4,13 @@
 
 ## Changes
 
+- `session create --type browser --url <url>` and MCP `session_create` `url` open that page
+  instead of `about:blank`. MCP used to drop an unknown `url` without an error.
+- `takeover wait` blocks until a person returns control, and busy errors now tell agents
+  to wait instead of ending the task.
+- The native viewer finds Hyprland from `WAYLAND_DISPLAY` when an agent shell lacks
+  `HYPRLAND_INSTANCE_SIGNATURE`, so PiP placement, Collapse and Fullscreen work there.
+
 - `session create --type browser --isolation container` runs Chrome in a hardened Docker
   container with its own sandbox. The display, the native viewer, Take control and
   DevTools stay on the host. The first run builds the browser image. Named profiles are
