@@ -12,11 +12,13 @@ import {
   getSession,
   isPidAlive,
   isProfileConfined,
+  prepareSandboxResolvConf,
   processIdentityMatches,
   reapDeadRunningSessions,
   readHumanLease,
   readProcessIdentity,
   readPickforgeEnv,
+  requireSandboxBinaries,
   sessionDataDir,
   startDaemon,
   stopOwnedDaemonGroup,
@@ -28,6 +30,8 @@ import {
   type LocalSessionTeardownFinalizer,
   type OwnedDaemonHandle,
   type ProcessIdentity,
+  type SandboxBinaries,
+  type SandboxNetworkMode,
   type SessionRecord,
 } from "@pickforge/lab-core";
 import {
@@ -72,6 +76,11 @@ import {
   resolveBrowserContainerContext,
 } from "./container.js";
 import {
+  SANDBOX_PROFILE_DIR,
+  buildBrowserSandboxSpec,
+  resolveBrowserPipeShim,
+} from "./sandbox.js";
+import {
   abandonedBrowserProfileStartup,
   claimBrowserProfile,
   releaseBrowserProfile,
@@ -111,10 +120,13 @@ export interface CreateBrowserSessionOptions {
   binaryPath?: string;
   noSandbox?: boolean;
   /**
-   * `container` runs Chrome in a Docker container (#621). The display, the
-   * viewer, the human lease and DevTools stay on the host.
+   * `sandbox` runs Chrome in a lightweight `bwrap` + `pasta` namespace sandbox (#631).
+   * `container` runs Chrome in a Docker container (#621). In both modes, the
+   * display, viewer, human lease and DevTools supervisor stay on the host.
    */
-  isolation?: "host" | "container";
+  isolation?: "host" | "sandbox" | "container";
+  /** Network policy for `sandbox` isolation (`pasta` default, or air-gapped `none`). */
+  sandboxNetwork?: SandboxNetworkMode;
   extraArgs?: string[];
   startUrl?: string;
   cdpTimeoutMs?: number;
@@ -398,6 +410,12 @@ interface BrowserCreationContext {
   layout: BrowserRuntimeLayout;
   profileDir: string;
   container?: { contextDir: string; image: string; network: string; docker: DockerTarget };
+  sandbox?: {
+    binaries: SandboxBinaries;
+    chromeBinary: string;
+    pipeShimPath: string;
+    network: SandboxNetworkMode;
+  };
 }
 
 interface BrowserCreationState {
@@ -408,16 +426,31 @@ interface BrowserCreationState {
   browserDaemon?: OwnedDaemonHandle;
 }
 
+function browserIsolation(
+  ctx: BrowserCreationContext,
+): "container" | "sandbox" | undefined {
+  if (ctx.container !== undefined) return "container";
+  if (ctx.sandbox !== undefined) return "sandbox";
+  return undefined;
+}
+
+function chromeProfileDirForLaunch(ctx: BrowserCreationContext): string {
+  if (ctx.container !== undefined) return CONTAINER_PROFILE_DIR;
+  if (ctx.sandbox !== undefined) return SANDBOX_PROFILE_DIR;
+  return ctx.profileDir;
+}
+
 async function launchBrowserDaemon(
   ctx: BrowserCreationContext,
   xvfb: XvfbHandle,
 ): Promise<OwnedDaemonHandle> {
+  const isolated = ctx.container !== undefined || ctx.sandbox !== undefined;
   const args = buildChromeArgs({
-    profileDir: ctx.container === undefined ? ctx.profileDir : CONTAINER_PROFILE_DIR,
+    profileDir: chromeProfileDirForLaunch(ctx),
     width: xvfb.width,
     height: xvfb.height,
-    // The container runs Chrome with its own sandbox through its seccomp profile.
-    noSandbox: ctx.container === undefined &&
+    // Isolated sessions always keep Chrome's own sandbox enabled.
+    noSandbox: !isolated &&
       (ctx.opts.noSandbox ?? readPickforgeEnv(ctx.spawnEnv, "CHROME_NO_SANDBOX") === "1"),
     ...(ctx.opts.extraArgs === undefined
       ? {}
@@ -431,6 +464,7 @@ async function launchBrowserDaemon(
     layout: ctx.layout,
     sourceEnv: ctx.spawnEnv,
   });
+  let launchBinary = ctx.binaryPath;
   if (ctx.container !== undefined) {
     const { docker, ...container } = ctx.container;
     const spec = buildBrowserContainerSpec({
@@ -442,11 +476,34 @@ async function launchBrowserDaemon(
     childEnv.PICKFORGE_BROWSER_CONTAINER = JSON.stringify(spec);
     // The supervisor's own HOME is the session's, so pin the daemon explicitly.
     Object.assign(childEnv, dockerSelection(docker));
+  } else if (ctx.sandbox !== undefined) {
+    const resolvConf =
+      ctx.sandbox.network === "none"
+        ? undefined
+        : {
+            hostPath: prepareSandboxResolvConf(
+              path.join(ctx.layout.xdgRuntimeDir, "sandbox-resolv.conf"),
+            ),
+          };
+    const built = buildBrowserSandboxSpec({
+      binaries: ctx.sandbox.binaries,
+      sessionId: ctx.record.id,
+      display: xvfb.display,
+      homeDir: ctx.layout.homeDir,
+      profileDir: ctx.profileDir,
+      chromeBinary: ctx.sandbox.chromeBinary,
+      pipeShimPath: ctx.sandbox.pipeShimPath,
+      network: ctx.sandbox.network,
+      sourceEnv: childEnv,
+      ...(resolvConf === undefined ? {} : { resolvConf }),
+    });
+    launchBinary = built.binaryPath;
+    childEnv.PICKFORGE_BROWSER_SANDBOX = JSON.stringify(built.spec);
   }
   assertNotAborted(ctx.opts.signal);
   const supervised = buildSupervisedBrowserCommand(
     process.execPath,
-    ctx.binaryPath,
+    launchBinary,
     args,
     { endpointFile: ctx.layout.cdpEndpointFile, socketPath: ctx.layout.cdpSocketPath },
   );
@@ -505,6 +562,7 @@ async function finishBrowserStartup(
     );
   }
   state.browserIdentity = browserIdentity;
+  const isolation = browserIsolation(ctx);
   const startingBrowser: BrowserSessionInfo = {
     browserPid: browserIdentity.pid,
     browserStartTimeTicks: browserIdentity.startTicks,
@@ -512,7 +570,7 @@ async function finishBrowserStartup(
     profileMode: ctx.opts.profile === undefined ? "ephemeral" : "named",
     ...(ctx.opts.profile === undefined ? {} : { profileName: ctx.opts.profile }),
     profileDir: ctx.profileDir,
-    ...(ctx.container === undefined ? {} : { isolation: "container" as const }),
+    ...(isolation === undefined ? {} : { isolation }),
   };
   await updateSession(
     ctx.record.id,
@@ -606,6 +664,7 @@ function failedBrowserInfo(
   state: BrowserCreationState,
 ): BrowserSessionInfo | undefined {
   if (state.browserIdentity === undefined) return undefined;
+  const isolation = browserIsolation(ctx);
   return {
     browserPid: state.browserIdentity.pid,
     browserStartTimeTicks: state.browserIdentity.startTicks,
@@ -613,7 +672,7 @@ function failedBrowserInfo(
     profileMode: ctx.opts.profile === undefined ? "ephemeral" : "named",
     ...(ctx.opts.profile === undefined ? {} : { profileName: ctx.opts.profile }),
     profileDir: ctx.profileDir,
-    ...(ctx.container === undefined ? {} : { isolation: "container" as const }),
+    ...(isolation === undefined ? {} : { isolation }),
   };
 }
 
@@ -761,25 +820,44 @@ async function recoverProfileStartup(name: string | undefined, registryEnv: EnvL
 function browserSessionMeta(
   profile: string | undefined,
   docker: DockerTarget | undefined,
+  sandbox?: BrowserCreationContext["sandbox"],
 ): { meta?: Record<string, unknown> } {
   const meta: Record<string, unknown> = {};
   if (profile !== undefined) meta.browserProfile = profile;
   if (docker !== undefined) {
     meta[BROWSER_ISOLATION_META_KEY] = "container";
     meta[BROWSER_DOCKER_META_KEY] = { binary: docker.binary, env: dockerSelection(docker) };
+  } else if (sandbox !== undefined) {
+    meta[BROWSER_ISOLATION_META_KEY] = "sandbox";
   }
   return Object.keys(meta).length === 0 ? {} : { meta };
 }
 
 /**
- * Find the browser binary, or for container isolation Docker, the image and
- * the network. The image is built before the record exists, because the
- * first build takes minutes.
+ * Find the browser binary, or prepare sandbox/container prerequisites.
  */
 async function prepareBrowserLaunch(
   opts: CreateBrowserSessionOptions,
   spawnEnv: EnvLike,
-): Promise<{ binaryPath: string; container?: BrowserCreationContext["container"] }> {
+): Promise<{
+  binaryPath: string;
+  container?: BrowserCreationContext["container"];
+  sandbox?: BrowserCreationContext["sandbox"];
+}> {
+  if (opts.isolation === "sandbox") {
+    assertContainerSandboxArgs(opts.extraArgs);
+    const network = opts.sandboxNetwork ?? "pasta";
+    const binaries = requireSandboxBinaries(spawnEnv, network);
+    const pipeShimPath = resolveBrowserPipeShim();
+    const chromeBinary = requireChromeBinary({
+      env: spawnEnv,
+      ...(opts.binaryPath !== undefined ? { binaryPath: opts.binaryPath } : {}),
+    });
+    return {
+      binaryPath: chromeBinary,
+      sandbox: { binaries, chromeBinary, pipeShimPath, network },
+    };
+  }
   if (opts.isolation !== "container") {
     return {
       binaryPath: requireChromeBinary({
@@ -821,7 +899,7 @@ export async function createBrowserSession(
   const spawnEnv = opts.env ?? process.env;
   assertNotAborted(opts.signal);
   if (opts.profile !== undefined) validateBrowserProfileName(opts.profile);
-  const { binaryPath, container } = await prepareBrowserLaunch(opts, spawnEnv);
+  const { binaryPath, container, sandbox } = await prepareBrowserLaunch(opts, spawnEnv);
 
   await recoverProfileStartup(opts.profile, registryEnv);
   await reapDeadRunningSessions(registryEnv, {
@@ -836,7 +914,7 @@ export async function createBrowserSession(
       type: "browser",
       projectDir: opts.projectDir,
       ...(opts.title === undefined ? {} : { title: opts.title }),
-      ...browserSessionMeta(opts.profile, container?.docker),
+      ...browserSessionMeta(opts.profile, container?.docker, sandbox),
     },
     registryEnv,
   );
@@ -853,6 +931,7 @@ export async function createBrowserSession(
     layout,
     profileDir: layout.profileDir,
     ...(container === undefined ? {} : { container }),
+    ...(sandbox === undefined ? {} : { sandbox }),
   };
   const state: BrowserCreationState = {};
   try {

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Forward stdin/stdout to Chrome's DevTools pipe (fds 3 and 4) across pasta+bwrap,
+# which closes file descriptors above 2 on exec. Chrome's stdout goes to stderr.
+exec "$@" 3<&0 4>&1 0</dev/null 1>&2

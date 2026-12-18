@@ -25,6 +25,15 @@ export {
 } from "./container.js";
 
 export {
+  SANDBOX_PIPE_SHIM_TARGET,
+  SANDBOX_PROFILE_DIR,
+  buildBrowserSandboxSpec,
+  resolveBrowserPipeShim,
+  type BrowserSandboxSpec,
+  type BrowserSandboxSpecOptions,
+} from "./sandbox.js";
+
+export {
   buildSupervisedBrowserCommand,
   resolveSupervisorScript,
   type SupervisedBrowserCommand,
@@ -111,6 +120,7 @@ export {
 
 export {
   BROWSER_PROFILE_NAME,
+  argvUsesBrowserProfile,
   browserProfileDir,
   claimBrowserProfile,
   releaseBrowserProfile,

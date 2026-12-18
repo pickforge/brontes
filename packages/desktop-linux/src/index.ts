@@ -57,6 +57,7 @@ export {
   type ExecAppHandle,
   type ExecAppOptions,
   type LaunchAppOptions,
+  type LaunchAppSandboxOptions,
   type WindowInfo,
 } from "./apps.js";
 

@@ -149,9 +149,12 @@ function registerSessionCommands(program: Command): void {
         )
         .option("--profile <name>", "browser: persistent named login profile")
         .addOption(
-          new Option("--isolation <mode>", "browser: run Chrome on the host or in a Docker container")
-            .choices(["host", "container"]),
+          new Option(
+            "--isolation <mode>",
+            "browser: host, bwrap+pasta sandbox (blocks host loopback; add --offline for air-gap), or Docker container",
+          ).choices(["host", "sandbox", "container"]),
         )
+        .option("--offline", "sandbox: disable network access with --unshare-net (requires --isolation sandbox)")
         .option("--title <text>", "activity title that viewers show for the session")
         .option("--width <pixels>", "desktop display width")
         .option("--height <pixels>", "desktop display height")
@@ -319,6 +322,8 @@ function registerDesktopLaunchCommands(desktop: Command): void {
         .argument("<command>", "executable to launch")
         .argument("[args...]", "arguments for the executable (use -- before flags)")
         .option("--cwd <dir>", "working directory for the app")
+        .option("--sandbox", "run in the bwrap+pasta sandbox (blocks host loopback; add --offline for air-gap)")
+        .option("--offline", "disable network inside --sandbox with --unshare-net")
         .option(
           "--wait-window <pattern>",
           "wait for a window whose name contains the pattern",
@@ -340,6 +345,8 @@ function registerDesktopLaunchCommands(desktop: Command): void {
         .argument("<command>", "executable to start")
         .argument("[args...]", "arguments for the executable (use -- before flags)")
         .option("--cwd <dir>", "working directory for the command")
+        .option("--sandbox", "run in the bwrap+pasta sandbox (blocks host loopback; add --offline for air-gap)")
+        .option("--offline", "disable network inside --sandbox with --unshare-net")
         .option(
           "--window-timeout <ms>",
           "maximum time to wait for a client window (default 30000)",

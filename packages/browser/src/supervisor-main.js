@@ -81,6 +81,26 @@ function readContainerSpec() {
   return spec;
 }
 
+/**
+ * Sandbox isolation (#631): `binary` is `pasta` or `bwrap`, and each launch
+ * runs Chromium inside a private namespace sandbox. Stdin and stdout carry
+ * the DevTools pipe through the read-only pipe shim.
+ * @returns {{ cdpArgs: string[], plainArgs: string[] } | undefined}
+ */
+function readSandboxSpec() {
+  const raw = process.env.PICKFORGE_BROWSER_SANDBOX;
+  delete process.env.PICKFORGE_BROWSER_SANDBOX;
+  if (raw === undefined || raw === "") return undefined;
+  const spec = JSON.parse(raw);
+  if (!Array.isArray(spec?.cdpArgs) || !spec.cdpArgs.every(isString)) {
+    throw new Error("Invalid browser sandbox CDP args");
+  }
+  if (!Array.isArray(spec.plainArgs) || !spec.plainArgs.every(isString)) {
+    throw new Error("Invalid browser sandbox plain args");
+  }
+  return spec;
+}
+
 /** @param {unknown} value */
 function isString(value) {
   return typeof value === "string";
@@ -91,6 +111,7 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value !== "";
 }
 const container = readContainerSpec();
+const sandbox = readSandboxSpec();
 let containerLaunches = 0;
 
 /** Largest CDP message accepted from Chrome; the same limit as puppeteer. */
@@ -221,6 +242,39 @@ function forwardBrowserStderr(stream) {
 }
 
 /**
+ * Resolve spawn argv and stdio configuration for host, container, or sandbox mode.
+ * @param {string[]} argv
+ * @param {boolean} withPipe
+ * @param {string | undefined} containerName
+ */
+function resolveBrowserSpawn(argv, withPipe, containerName) {
+  if (containerName !== undefined) {
+    return {
+      args: [
+        "run",
+        "--rm",
+        ...(withPipe ? ["--interactive"] : []),
+        "--name",
+        containerName,
+        ...(/** @type {{ runArgs: string[] }} */ (container).runArgs),
+        ...argv,
+      ],
+      stdio: withPipe ? ["pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"],
+    };
+  }
+  if (sandbox !== undefined) {
+    return {
+      args: [...(withPipe ? sandbox.cdpArgs : sandbox.plainArgs), ...argv],
+      stdio: withPipe ? ["pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"],
+    };
+  }
+  return {
+    args: argv,
+    stdio: withPipe ? ["inherit", "inherit", "pipe", "pipe", "pipe"] : ["inherit", "inherit", "pipe"],
+  };
+}
+
+/**
  * Start a browser child. A CDP child gets the DevTools pipe on fds 3 and 4;
  * a plain one gets no pipe at all.
  * @param {string[]} argv
@@ -238,25 +292,12 @@ function spawnBrowser(argv, withPipe) {
     }
   }
   const containerName = container === undefined ? undefined : `${container.namePrefix}-${++containerLaunches}`;
-  const child = containerName === undefined
-    ? spawn(binary, argv, {
-      env: process.env,
-      shell: false,
-      stdio: withPipe ? ["inherit", "inherit", "pipe", "pipe", "pipe"] : ["inherit", "inherit", "pipe"],
-    })
-    : spawn(binary, [
-      "run",
-      "--rm",
-      ...(withPipe ? ["--interactive"] : []),
-      "--name",
-      containerName,
-      ...(/** @type {{ runArgs: string[] }} */ (container).runArgs),
-      ...argv,
-    ], {
-      env: process.env,
-      shell: false,
-      stdio: withPipe ? ["pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"],
-    });
+  const spec = resolveBrowserSpawn(argv, withPipe, containerName);
+  const child = spawn(binary, spec.args, {
+    env: process.env,
+    shell: false,
+    stdio: /** @type {any} */ (spec.stdio),
+  });
   /** @type {Browser} */
   const started = { process: child, pipe: undefined, exited: false, code: 1, exit: Promise.resolve(), containerName };
   started.exit = new Promise((resolve) => {
@@ -500,10 +541,11 @@ function frameReader() {
  * @returns {Pipe}
  */
 function openPipe(child) {
+  const usesStdio = container !== undefined || sandbox !== undefined;
   /** @type {Pipe} */
   const opened = {
-    toChrome: /** @type {Writable} */ (container === undefined ? child.stdio[3] : child.stdin),
-    fromChrome: /** @type {Readable} */ (container === undefined ? child.stdio[4] : child.stdout),
+    toChrome: /** @type {Writable} */ (usesStdio ? child.stdin : child.stdio[3]),
+    fromChrome: /** @type {Readable} */ (usesStdio ? child.stdout : child.stdio[4]),
   };
   // Chrome's own end of the pipe closing is reported on the read side.
   opened.toChrome.on("error", () => {});
@@ -784,13 +826,91 @@ function reply(response, status, body) {
 }
 
 /**
+ * Direct child PIDs of `pid` from `/proc/<pid>/task/<tid>/children`.
+ * @param {number} pid
+ * @returns {number[]}
+ */
+function readDirectChildren(pid) {
+  /** @type {Set<number>} */
+  const found = new Set();
+  let tasks;
+  try {
+    tasks = fs.readdirSync(`/proc/${pid}/task`);
+  } catch {
+    return [];
+  }
+  for (const tid of tasks) {
+    try {
+      const raw = fs.readFileSync(`/proc/${pid}/task/${tid}/children`, "utf8").trim();
+      if (raw === "") continue;
+      for (const token of raw.split(/\s+/)) {
+        const child = Number(token);
+        if (Number.isSafeInteger(child) && child > 0) found.add(child);
+      }
+    } catch {
+      // A task may exit between readdir and readFile.
+    }
+  }
+  return [...found];
+}
+
+/**
+ * Find the inner sandboxed Chrome host PID below `pasta` / `bwrap` so SIGTERM
+ * reaches Chromium directly instead of terminating `pasta` and triggering
+ * `--die-with-parent` SIGKILL before Chrome flushes cookies and tabs.
+ * @param {number} rootPid
+ * @returns {number | undefined}
+ */
+function findSandboxedChromePid(rootPid) {
+  /** @type {(pid: number, depth: number) => number | undefined} */
+  const walk = (pid, depth) => {
+    if (depth > 8) return undefined;
+    if (depth > 0) {
+      let comm = "";
+      try {
+        comm = fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+      } catch {
+        return undefined;
+      }
+      if (comm !== "bwrap") return pid;
+    }
+    for (const child of readDirectChildren(pid)) {
+      const target = walk(child, depth + 1);
+      if (target !== undefined) return target;
+    }
+    return undefined;
+  };
+  return walk(rootPid, 0);
+}
+
+/**
+ * Send graceful SIGTERM to Chrome. In sandbox mode signal the inner Chrome
+ * process directly; fall back to `target.process` if Chrome has not exec'd yet.
+ * @param {Browser} target
+ */
+function signalBrowserGracefulStop(target) {
+  if (sandbox !== undefined && target.process.pid !== undefined) {
+    const innerPid = findSandboxedChromePid(target.process.pid);
+    if (innerPid !== undefined) {
+      try {
+        process.kill(innerPid, "SIGTERM");
+        return;
+      } catch (error) {
+        if (/** @type {NodeJS.ErrnoException} */ (error).code === "ESRCH") return;
+      }
+    }
+  }
+  target.process.kill("SIGTERM");
+}
+
+/**
  * Ask a browser to shut down cleanly, so profile cookies flush. Chrome under
  * CDP gets Browser.close on its own pipe; a plain one gets SIGTERM.
  * @param {Browser} target
  */
 function askToStop(target) {
   if (target.exited) return;
-  if (target.pipe === undefined) target.process.kill("SIGTERM");
+  if (target.pipe === undefined) signalBrowserGracefulStop(target);
   else target.pipe.toChrome.write(`${JSON.stringify({ id: nextId++, method: "Browser.close" })}\0`);
 }
 
@@ -1088,7 +1208,7 @@ async function enterCdp() {
     // The supervisor ends once this browser is gone. Until then upgrades
     // wait, so a browser that ignores SIGTERM is killed.
     closing = true;
-    await stopWithin(next, (target) => target.process.kill("SIGTERM"));
+    await stopWithin(next, signalBrowserGracefulStop);
     throw new Error("The browser did not answer Browser.getVersion after its relaunch");
   }
   setMode("cdp");
@@ -1203,7 +1323,7 @@ browser = spawnBrowser(args, true);
 pipe = browser.pipe;
 startBridge().catch((error) => {
   console.error("Failed to serve the CDP socket:", error instanceof Error ? error.message : String(error));
-  browser?.process.kill("SIGTERM");
+  if (browser !== undefined) signalBrowserGracefulStop(browser);
 });
 
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {

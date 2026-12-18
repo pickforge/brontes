@@ -50,7 +50,8 @@ import { watchDesktopSession } from "./watch.js";
 export interface SessionCreateOptions extends BaseCliOptions {
   type: LocalSessionRecipe;
   profile?: string;
-  isolation?: "host" | "container";
+  isolation?: "host" | "sandbox" | "container";
+  offline?: boolean;
   width?: string;
   height?: string;
   vnc?: boolean;
@@ -94,6 +95,7 @@ function createRuntime(opts: SessionCreateOptions): LocalSessionCreateRuntime {
           projectDir,
           profile: opts.profile,
           ...(opts.isolation === undefined ? {} : { isolation: opts.isolation }),
+          ...(opts.offline === true ? { sandboxNetwork: "none" as const } : {}),
           width:
             opts.width === undefined
               ? undefined
@@ -168,6 +170,9 @@ async function sessionCreateSettings(opts: SessionCreateOptions): Promise<{ proj
   }
   if (opts.isolation !== undefined && opts.type !== "browser") {
     throw new Error("--isolation requires --type browser");
+  }
+  if (opts.offline === true && opts.isolation !== "sandbox") {
+    throw new Error("--offline requires --isolation sandbox");
   }
   const projectDir = resolveProjectDir(opts);
   // Only the user-owned global config may enable automatic viewer launch (#370).
