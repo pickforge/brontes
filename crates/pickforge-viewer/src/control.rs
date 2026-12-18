@@ -30,6 +30,9 @@ pub enum Note {
     NothingToPaste,
     PasteTooLong,
     PasteUnavailable,
+    Copied,
+    CopyTooLong,
+    CopyUnavailable,
 }
 
 impl Note {
@@ -40,6 +43,9 @@ impl Note {
             Note::NothingToPaste => "Nothing to paste",
             Note::PasteTooLong => "Too long to paste",
             Note::PasteUnavailable => "Paste unavailable",
+            Note::Copied => "Copied",
+            Note::CopyTooLong => "Too long to copy",
+            Note::CopyUnavailable => "Copy unavailable",
         }
     }
 }
@@ -150,6 +156,12 @@ impl<S: Sink> Controller<S> {
     /// The lease of the live grant.
     pub fn lease_id(&self) -> Option<&str> {
         self.grant.as_ref().map(|grant| grant.id.as_str())
+    }
+
+    /// When the grant started. A renewal keeps it, and any other grant,
+    /// such as one that comes after an expiry, starts anew.
+    pub fn grant_started(&self) -> Option<Instant> {
+        self.grant.as_ref().map(|grant| grant.started_at)
     }
 
     /// Seconds held and the fraction of the fuse left. The host renews

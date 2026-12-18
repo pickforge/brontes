@@ -635,7 +635,8 @@ altering an existing read-only VNC server. Returning control releases held keys 
 buttons before the resume screenshot. During control, **Paste** types up to 4096 UTF-8
 characters from the host clipboard (for example a password or one-time code, dropping one
 trailing line break) without writing to logs, evidence, or the session clipboard; VNC
-fallback has no Paste. Recovery stops the stale viewer owner's verified process group
+fallback has no Paste. Text copied in the session during control, such as with Ctrl+C,
+reaches the host clipboard. Recovery stops the stale viewer owner's verified process group
 before releasing input. External VNC control keeps its existing VNC mode switches.
 
 Leases use a 30-second TTL renewed every 5 seconds, with 10-second viewer grants per

@@ -4,7 +4,8 @@
 the session's Xvfb display directly over MIT-SHM and DAMAGE, requiring no VNC server,
 bridge, or browser. Once the host grants control, it forwards pointer and keyboard input
 over XTEST. During control, **Paste** types UTF-8 text from the host clipboard into the
-session; see [`PROTOCOL.md`](PROTOCOL.md) for limits.
+session, and text copied in the session reaches the host clipboard; see
+[`PROTOCOL.md`](PROTOCOL.md) for limits.
 
 A viewer host launches the binary and communicates over stdio under the contract in
 [`PROTOCOL.md`](PROTOCOL.md). Run `pickforge-viewer --version` to print the version, or
