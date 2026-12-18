@@ -28,3 +28,5 @@ paths:
   [PR #623](https://github.com/pickforge/brontes/pull/623) _Enforced:_ review
 - Run browser containers with `--log-driver=none` when stdout carries DevTools. Treat only "no such image" as missing; any other inspect failure must fail instead of starting a build.
   [PR #623](https://github.com/pickforge/brontes/pull/623) _Enforced:_ review
+- Write files into a session home through pinned `DirHandle`s and create them with `O_EXCL | O_NOFOLLOW` after removing the old entry. Setup such as the VNC start reruns on a live session, where an app can plant a symlink or hardlink.
+  _Session review · 2026-12-18_ _Enforced:_ test
