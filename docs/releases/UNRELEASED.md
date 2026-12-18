@@ -4,6 +4,11 @@
 
 ## Changes
 
+- `session create --type browser --url <url>` and MCP `session_create` `url` open that page
+  instead of `about:blank`. MCP used to drop an unknown `url` without an error.
+- `takeover wait` blocks until a person returns control, and busy errors now tell agents
+  to wait instead of ending the task.
+
 - `desktop_screenshot` and `android_screenshot` inline a preview of about 1400 vision tokens
   instead of the full frame, which halves the cost of a 1080p desktop or phone screenshot.
   An unchanged screen returns no image. The PNG on disk and input coordinates do not change. (#637)

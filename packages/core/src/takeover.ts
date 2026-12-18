@@ -227,7 +227,8 @@ export class HumanControlActiveError extends Error {
     super(
       "Pickforge: human control is active " +
         `(lease ${lease.leaseId}, held since ${lease.createdAt}); ` +
-        "agent input is paused until control returns",
+        "agent input is paused until control returns. " +
+        "Keep the task open and wait with `takeover wait` (CLI) or `takeover_wait` (MCP)",
     );
     this.name = "HumanControlActiveError";
     this.lease = lease;

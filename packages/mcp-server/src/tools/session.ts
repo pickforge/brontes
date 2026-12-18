@@ -79,6 +79,7 @@ function createRuntime(
     vncControl?: boolean;
     inheritHome?: boolean;
     profile?: string;
+    url?: string;
     avdName?: string;
     coldBoot?: boolean;
     readOnly?: boolean;
@@ -113,6 +114,7 @@ function createRuntime(
           height: args.height,
           signal: lifecycle.signal,
           profile: args.profile,
+          ...(args.url === undefined ? {} : { startUrl: args.url }),
           ...titled,
         }),
     },
@@ -187,6 +189,7 @@ export async function createSessions(
     vncControl?: boolean;
     inheritHome?: boolean;
     profile?: string;
+    url?: string;
     avdName?: string;
     coldBoot?: boolean;
     readOnly?: boolean;
@@ -196,6 +199,9 @@ export async function createSessions(
 ): Promise<LocalSessionSummary[]> {
   if (args.profile !== undefined && args.type !== "browser") {
     throw new Error("profile requires type browser");
+  }
+  if (args.url !== undefined && args.type !== "browser") {
+    throw new Error("url requires type browser");
   }
   const title = args.title === undefined ? undefined : parseSessionTitle(args.title);
   await reapDeadRunningSessions(ctx.env, reaperRuntime(ctx));
@@ -312,6 +318,7 @@ function registerSessionCreateTool(
           "Desktop only: consent to the caller's HOME/XDG homes for this session (immutable). Default is private. Human takeover remains available and pauses agent actions.",
         ),
         profile: z.string().regex(BROWSER_PROFILE_NAME).optional().describe("Browser only: persistent named login profile"),
+        url: z.string().url().optional().describe("Browser only: http(s) URL to open instead of about:blank"),
         avdName: z.string().min(1).optional().describe("Android AVD name"),
         coldBoot: z
           .boolean()
