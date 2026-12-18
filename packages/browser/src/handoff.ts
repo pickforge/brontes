@@ -53,6 +53,7 @@ async function waitForPublishedMode(
  */
 export async function enterPlainBrowser(sessionId: string, env: EnvLike): Promise<boolean> {
   const record = await runningBrowserRecord(sessionId, env);
+  if (record?.browser?.engine === "camoufox") return false;
   const endpoint = record === undefined ? undefined : await liveSupervisorEndpoint(record, env);
   if (endpoint === undefined) return false;
   await requestCdpSupervisorMode(endpoint.socketPath, "plain");
@@ -68,7 +69,7 @@ export async function enterPlainBrowser(sessionId: string, env: EnvLike): Promis
  */
 export async function restoreCdpBrowser(sessionId: string, env: EnvLike): Promise<boolean> {
   const record = await runningBrowserRecord(sessionId, env);
-  if (record === undefined) return false;
+  if (record === undefined || record.browser?.engine === "camoufox") return false;
   try {
     const endpoint = await liveSupervisorEndpoint(record, env);
     if (endpoint === undefined) throw new Error(`The browser supervisor of session ${sessionId} is gone`);

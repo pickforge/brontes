@@ -4,6 +4,7 @@ import {
   REAPER_CLEANUP_PENDING_META_KEY,
   createSession,
   destroySessionRecord,
+  egressSandboxNetwork,
   stopSessionAgentInput,
   withSessionStartupPermit,
   markSessionCleanupPendingIfInputClosed,
@@ -14,6 +15,7 @@ import {
   isProfileConfined,
   prepareSandboxResolvConf,
   processIdentityMatches,
+  readVerifiedWireGuardConfigSummary,
   reapDeadRunningSessions,
   readHumanLease,
   readProcessIdentity,
@@ -24,8 +26,10 @@ import {
   stopOwnedDaemonGroup,
   stopProcessGroupVerified,
   updateSession,
+  validateEgressConfig,
   type BrowserSessionInfo,
   type DesktopSessionInfo,
+  type EgressConfig,
   type EnvLike,
   type LocalSessionTeardownFinalizer,
   type OwnedDaemonHandle,
@@ -36,6 +40,7 @@ import {
 } from "@pickforge/lab-core";
 import {
   XvfbStartError,
+  desktopWindows,
   isDisplayAlive,
   startXvfb,
   stopOwnedSessionVnc,
@@ -81,6 +86,17 @@ import {
   resolveBrowserPipeShim,
 } from "./sandbox.js";
 import {
+  buildCamoufoxSandboxCommand,
+  requireCamoufoxBinary,
+  type BrowserEngine,
+  type DetectedCamoufox,
+} from "./engines.js";
+import {
+  buildCamoufoxConfigFromIdentity,
+  getBrowserIdentity,
+  type BrowserIdentity,
+} from "./identities.js";
+import {
   abandonedBrowserProfileStartup,
   claimBrowserProfile,
   releaseBrowserProfile,
@@ -91,6 +107,8 @@ import { asError, sleep } from "./util.js";
 // A cold Chrome can need more than 20 seconds under shared CI load. Keep the
 // budget bounded; failures print the redacted log tail and readiness state.
 const DEFAULT_CDP_TIMEOUT_MS = 45_000;
+const DEFAULT_CAMOUFOX_READY_TIMEOUT_MS = 15_000;
+const PROFILE_ENGINE_MARKER = ".brontes-engine";
 // A browser session also launches a heavy real Chrome, so its private Xvfb can
 // be scheduled slowly on a busy host. Give the display generous headroom rather
 // than the display supervisor's default so a loaded machine does not fail the
@@ -127,6 +145,16 @@ export interface CreateBrowserSessionOptions {
   isolation?: "host" | "sandbox" | "container";
   /** Network policy for `sandbox` isolation (`pasta` default, or air-gapped `none`). */
   sandboxNetwork?: SandboxNetworkMode;
+  /** Persistent browser identity name (sets default profile, engine, viewport, and egress). */
+  identity?: string;
+  /**
+   * Browser engine (`chromium` default over CDP, or lazy shared read-only `camoufox`).
+   * Note: in this increment `camoufox` launches an isolated headed browser viewable and
+   * controllable through Xvfb / native viewer (`watch`), without a CDP/Juggler RPC channel.
+   */
+  engine?: BrowserEngine;
+  /** Per-session egress policy (`direct`, `offline`, `wireguard`, or `tailscale`). */
+  egress?: EgressConfig;
   extraArgs?: string[];
   startUrl?: string;
   cdpTimeoutMs?: number;
@@ -405,6 +433,9 @@ interface BrowserCreationContext {
   registryEnv: EnvLike;
   spawnEnv: EnvLike;
   binaryPath: string;
+  engine: BrowserEngine;
+  identity?: BrowserIdentity;
+  egress?: EgressConfig;
   record: SessionRecord;
   logDir: string;
   layout: BrowserRuntimeLayout;
@@ -414,6 +445,11 @@ interface BrowserCreationContext {
     binaries: SandboxBinaries;
     chromeBinary: string;
     pipeShimPath: string;
+    network: SandboxNetworkMode;
+  };
+  camoufox?: {
+    binaries: SandboxBinaries;
+    detected: DetectedCamoufox;
     network: SandboxNetworkMode;
   };
 }
@@ -430,8 +466,135 @@ function browserIsolation(
   ctx: BrowserCreationContext,
 ): "container" | "sandbox" | undefined {
   if (ctx.container !== undefined) return "container";
-  if (ctx.sandbox !== undefined) return "sandbox";
+  if (ctx.sandbox !== undefined || ctx.camoufox !== undefined) return "sandbox";
   return undefined;
+}
+
+function browserInfoFields(ctx: BrowserCreationContext): Pick<
+  BrowserSessionInfo,
+  "binaryPath" | "profileMode" | "profileName" | "profileDir" | "isolation" | "engine" | "identity" | "egressMode"
+> {
+  const isolation = browserIsolation(ctx);
+  return {
+    binaryPath: ctx.binaryPath,
+    profileMode: ctx.opts.profile === undefined ? "ephemeral" : "named",
+    ...(ctx.opts.profile === undefined ? {} : { profileName: ctx.opts.profile }),
+    profileDir: ctx.profileDir,
+    ...(isolation === undefined ? {} : { isolation }),
+    engine: ctx.engine,
+    ...(ctx.identity === undefined ? {} : { identity: ctx.identity.name }),
+    ...(ctx.egress === undefined ? {} : { egressMode: ctx.egress.mode }),
+  };
+}
+
+function inferExistingProfileEngine(profileDir: string): BrowserEngine | undefined {
+  try {
+    const raw = fs.readFileSync(path.join(profileDir, PROFILE_ENGINE_MARKER), "utf8").trim();
+    if (raw === "chromium" || raw === "camoufox") return raw;
+  } catch {
+    // Fall back to layout sniffing for profiles created before this marker existed.
+  }
+  if (fs.existsSync(path.join(profileDir, "Local State")) || fs.existsSync(path.join(profileDir, "Default"))) {
+    return "chromium";
+  }
+  if (fs.existsSync(path.join(profileDir, "prefs.js")) || fs.existsSync(path.join(profileDir, "compatibility.ini"))) {
+    return "camoufox";
+  }
+  return undefined;
+}
+
+function assertAndMarkProfileEngine(profileDir: string, engine: BrowserEngine, label: string): void {
+  const existing = inferExistingProfileEngine(profileDir);
+  if (existing !== undefined && existing !== engine) {
+    throw new Error(
+      `Browser profile "${label}" belongs to engine "${existing}"; refusing to open it with "${engine}"`,
+    );
+  }
+  fs.writeFileSync(path.join(profileDir, PROFILE_ENGINE_MARKER), `${engine}\n`, { mode: 0o600 });
+}
+
+async function waitForCamoufoxWindow(
+  browserIdentity: ProcessIdentity,
+  display: string,
+  logPath: string,
+  env: EnvLike,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const deadline = Date.now() + DEFAULT_CAMOUFOX_READY_TIMEOUT_MS;
+  let lastError: string | undefined;
+  for (;;) {
+    assertNotAborted(signal);
+    if (!processIdentityMatches(browserIdentity)) {
+      throw new Error(
+        `Camoufox process ${browserIdentity.pid} exited during startup; check the log at ${logPath}`,
+      );
+    }
+    if (!isDisplayAlive(display)) {
+      throw new Error(`Display ${display} died while starting Camoufox`);
+    }
+    try {
+      const windows = await desktopWindows(display, env);
+      if (windows.length > 0) return;
+      lastError = undefined;
+    } catch (error) {
+      lastError = asError(error).message;
+    }
+    if (Date.now() >= deadline) {
+      const detail = lastError === undefined ? "" : ` (last window probe error: ${lastError})`;
+      throw new Error(
+        `Camoufox did not map a window on ${display} within ${DEFAULT_CAMOUFOX_READY_TIMEOUT_MS}ms${detail}; check the log at ${logPath}`,
+      );
+    }
+    await sleep(100, signal);
+  }
+}
+
+function launchCamoufoxDaemon(
+  ctx: BrowserCreationContext,
+  xvfb: XvfbHandle,
+): Promise<OwnedDaemonHandle> {
+  const camoufox = ctx.camoufox!;
+  const childEnv = buildBrowserEnv({
+    display: xvfb.display,
+    layout: ctx.layout,
+    sourceEnv: ctx.spawnEnv,
+  });
+  const resolvConf =
+    camoufox.network === "none"
+      ? undefined
+      : {
+          hostPath: prepareSandboxResolvConf(
+            path.join(ctx.layout.xdgRuntimeDir, "sandbox-resolv.conf"),
+          ),
+        };
+  const camouConfig =
+    ctx.identity !== undefined
+      ? buildCamoufoxConfigFromIdentity({
+          ...ctx.identity,
+          viewport: { width: xvfb.width, height: xvfb.height },
+        })
+      : { "screen.width": xvfb.width, "screen.height": xvfb.height };
+  const cmd = buildCamoufoxSandboxCommand({
+    binaries: camoufox.binaries,
+    camoufox: camoufox.detected,
+    sessionId: ctx.record.id,
+    display: xvfb.display,
+    homeDir: ctx.layout.homeDir,
+    profileDir: ctx.profileDir,
+    camouConfig,
+    network: camoufox.network,
+    dieWithParent: camoufox.network === "pasta",
+    sourceEnv: childEnv,
+    ...(resolvConf === undefined ? {} : { resolvConf }),
+    ...(ctx.opts.startUrl === undefined ? {} : { startUrl: ctx.opts.startUrl }),
+  });
+  return startDaemon(cmd.command, cmd.args, {
+    logDir: ctx.logDir,
+    name: "camoufox",
+    env: childEnv,
+    cleanEnv: true,
+    owned: true,
+  });
 }
 
 function chromeProfileDirForLaunch(ctx: BrowserCreationContext): string {
@@ -444,6 +607,10 @@ async function launchBrowserDaemon(
   ctx: BrowserCreationContext,
   xvfb: XvfbHandle,
 ): Promise<OwnedDaemonHandle> {
+  if (ctx.camoufox !== undefined) {
+    assertNotAborted(ctx.opts.signal);
+    return launchCamoufoxDaemon(ctx, xvfb);
+  }
   const isolated = ctx.container !== undefined || ctx.sandbox !== undefined;
   const args = buildChromeArgs({
     profileDir: chromeProfileDirForLaunch(ctx),
@@ -562,15 +729,10 @@ async function finishBrowserStartup(
     );
   }
   state.browserIdentity = browserIdentity;
-  const isolation = browserIsolation(ctx);
   const startingBrowser: BrowserSessionInfo = {
     browserPid: browserIdentity.pid,
     browserStartTimeTicks: browserIdentity.startTicks,
-    binaryPath: ctx.binaryPath,
-    profileMode: ctx.opts.profile === undefined ? "ephemeral" : "named",
-    ...(ctx.opts.profile === undefined ? {} : { profileName: ctx.opts.profile }),
-    profileDir: ctx.profileDir,
-    ...(isolation === undefined ? {} : { isolation }),
+    ...browserInfoFields(ctx),
   };
   await updateSession(
     ctx.record.id,
@@ -579,20 +741,25 @@ async function finishBrowserStartup(
   );
   browserDaemon.release();
 
-  const endpoint = await waitForReadyEndpoint(ctx, state);
-  if (!processIdentityMatches(browserIdentity)) {
-    throw new Error(
-      `Chrome process ${browserDaemon.pid} vanished right after startup; ` +
-        `check the log at ${browserDaemon.logPath}`,
+  let browserVersion: string | undefined;
+  if (ctx.camoufox !== undefined) {
+    await waitForCamoufoxWindow(browserIdentity, xvfb.display, browserDaemon.logPath, ctx.spawnEnv, ctx.opts.signal);
+  } else {
+    const endpoint = await waitForReadyEndpoint(ctx, state);
+    if (!processIdentityMatches(browserIdentity)) {
+      throw new Error(
+        `Chrome process ${browserDaemon.pid} vanished right after startup; ` +
+          `check the log at ${browserDaemon.logPath}`,
+      );
+    }
+    // Capture the browser build once, while the endpoint is known ready, so run
+    // creation later reads it from the session record without any network call.
+    browserVersion = await readDevToolsBrowserVersion(
+      endpoint.socketPath,
+      undefined,
+      ctx.opts.signal,
     );
   }
-  // Capture the browser build once, while the endpoint is known ready, so run
-  // creation later reads it from the session record without any network call.
-  const browserVersion = await readDevToolsBrowserVersion(
-    endpoint.socketPath,
-    undefined,
-    ctx.opts.signal,
-  );
   const browser: BrowserSessionInfo = {
     ...startingBrowser,
     ...(browserVersion === undefined ? {} : { browserVersion }),
@@ -664,15 +831,10 @@ function failedBrowserInfo(
   state: BrowserCreationState,
 ): BrowserSessionInfo | undefined {
   if (state.browserIdentity === undefined) return undefined;
-  const isolation = browserIsolation(ctx);
   return {
     browserPid: state.browserIdentity.pid,
     browserStartTimeTicks: state.browserIdentity.startTicks,
-    binaryPath: ctx.binaryPath,
-    profileMode: ctx.opts.profile === undefined ? "ephemeral" : "named",
-    ...(ctx.opts.profile === undefined ? {} : { profileName: ctx.opts.profile }),
-    profileDir: ctx.profileDir,
-    ...(isolation === undefined ? {} : { isolation }),
+    ...browserInfoFields(ctx),
   };
 }
 
@@ -754,6 +916,9 @@ async function startBrowserSession(
     ctx.profileDir = await claimBrowserProfile(opts.profile, record.id, registryEnv);
   }
   await makeRuntimeDirs(layout);
+  if (opts.profile !== undefined) {
+    assertAndMarkProfileEngine(ctx.profileDir, ctx.engine, opts.profile);
+  }
 
   try {
     state.xvfb = await startXvfb({
@@ -820,17 +985,89 @@ async function recoverProfileStartup(name: string | undefined, registryEnv: EnvL
 function browserSessionMeta(
   profile: string | undefined,
   docker: DockerTarget | undefined,
-  sandbox?: BrowserCreationContext["sandbox"],
+  hasSandbox: boolean,
 ): { meta?: Record<string, unknown> } {
   const meta: Record<string, unknown> = {};
   if (profile !== undefined) meta.browserProfile = profile;
   if (docker !== undefined) {
     meta[BROWSER_ISOLATION_META_KEY] = "container";
     meta[BROWSER_DOCKER_META_KEY] = { binary: docker.binary, env: dockerSelection(docker) };
-  } else if (sandbox !== undefined) {
+  } else if (hasSandbox) {
     meta[BROWSER_ISOLATION_META_KEY] = "sandbox";
   }
   return Object.keys(meta).length === 0 ? {} : { meta };
+}
+
+interface ResolvedBrowserOptions {
+  opts: CreateBrowserSessionOptions;
+  engine: BrowserEngine;
+  identity?: BrowserIdentity;
+  egress?: EgressConfig;
+}
+
+function validateSessionEgressPolicy(
+  egress: EgressConfig | undefined,
+  isolation: CreateBrowserSessionOptions["isolation"],
+): { isolation: CreateBrowserSessionOptions["isolation"]; sandboxNetwork?: SandboxNetworkMode } {
+  if (egress === undefined) return { isolation };
+  validateEgressConfig(egress);
+  if (egress.mode === "wireguard") {
+    readVerifiedWireGuardConfigSummary(egress.configPath);
+  }
+  if (egress.mode === "tailscale" || egress.mode === "wireguard") {
+    throw new Error(
+      `Egress mode "${egress.mode}" is validated and requires a per-session tunnel bridge; ` +
+        "refusing to fall back to direct host egress",
+    );
+  }
+  if (egress.mode === "offline") {
+    if (isolation === "host" || isolation === "container") {
+      throw new Error('Egress mode "offline" requires --isolation sandbox');
+    }
+    return { isolation: "sandbox", sandboxNetwork: egressSandboxNetwork(egress) };
+  }
+  return { isolation };
+}
+
+function resolveEngineIsolation(
+  engine: BrowserEngine,
+  isolation: CreateBrowserSessionOptions["isolation"],
+): CreateBrowserSessionOptions["isolation"] {
+  if (engine !== "camoufox") return isolation;
+  if (isolation === "host" || isolation === "container") {
+    throw new Error("Camoufox requires --isolation sandbox (shared read-only bundle inside bwrap+pasta)");
+  }
+  return "sandbox";
+}
+
+async function loadOptionalIdentity(
+  name: string | undefined,
+  registryEnv: EnvLike,
+): Promise<BrowserIdentity | undefined> {
+  if (name === undefined) return undefined;
+  const identity = await getBrowserIdentity(name, registryEnv);
+  if (identity === undefined) throw new Error(`Browser identity "${name}" not found`);
+  return identity;
+}
+
+async function resolveBrowserSessionConfig(
+  raw: CreateBrowserSessionOptions,
+  registryEnv: EnvLike,
+): Promise<ResolvedBrowserOptions> {
+  const identity = await loadOptionalIdentity(raw.identity, registryEnv);
+  const engine: BrowserEngine = raw.engine ?? identity?.engine ?? "chromium";
+  const egress = raw.egress ?? identity?.egress;
+  const egressPolicy = validateSessionEgressPolicy(egress, raw.isolation);
+  const isolation = resolveEngineIsolation(engine, egressPolicy.isolation);
+  const merged: CreateBrowserSessionOptions = {
+    ...raw,
+    profile: raw.profile ?? identity?.profile,
+    width: raw.width ?? identity?.viewport.width,
+    height: raw.height ?? identity?.viewport.height,
+    isolation,
+    sandboxNetwork: egressPolicy.sandboxNetwork ?? raw.sandboxNetwork,
+  };
+  return { opts: merged, engine, identity, egress };
 }
 
 /**
@@ -838,12 +1075,28 @@ function browserSessionMeta(
  */
 async function prepareBrowserLaunch(
   opts: CreateBrowserSessionOptions,
+  engine: BrowserEngine,
   spawnEnv: EnvLike,
 ): Promise<{
   binaryPath: string;
   container?: BrowserCreationContext["container"];
   sandbox?: BrowserCreationContext["sandbox"];
+  camoufox?: BrowserCreationContext["camoufox"];
 }> {
+  if (engine === "camoufox") {
+    if (opts.extraArgs !== undefined && opts.extraArgs.length > 0) {
+      throw new Error(
+        "Camoufox sessions do not accept --extra-args; configure viewport, locale, and timezone via identity",
+      );
+    }
+    const network = opts.sandboxNetwork ?? "pasta";
+    const binaries = requireSandboxBinaries(spawnEnv, network);
+    const detected = requireCamoufoxBinary(spawnEnv);
+    return {
+      binaryPath: detected.binaryPath,
+      camoufox: { binaries, detected, network },
+    };
+  }
   if (opts.isolation === "sandbox") {
     assertContainerSandboxArgs(opts.extraArgs);
     const network = opts.sandboxNetwork ?? "pasta";
@@ -893,13 +1146,15 @@ async function prepareBrowserLaunch(
  * identity and is marked for a later reaper retry.
  */
 export async function createBrowserSession(
-  opts: CreateBrowserSessionOptions,
+  rawOpts: CreateBrowserSessionOptions,
 ): Promise<BrowserSessionHandle> {
-  const registryEnv = opts.registryEnv ?? process.env;
-  const spawnEnv = opts.env ?? process.env;
-  assertNotAborted(opts.signal);
+  const registryEnv = rawOpts.registryEnv ?? process.env;
+  const spawnEnv = rawOpts.env ?? process.env;
+  assertNotAborted(rawOpts.signal);
+  const resolved = await resolveBrowserSessionConfig(rawOpts, registryEnv);
+  const { opts, engine, identity, egress } = resolved;
   if (opts.profile !== undefined) validateBrowserProfileName(opts.profile);
-  const { binaryPath, container, sandbox } = await prepareBrowserLaunch(opts, spawnEnv);
+  const { binaryPath, container, sandbox, camoufox } = await prepareBrowserLaunch(opts, engine, spawnEnv);
 
   await recoverProfileStartup(opts.profile, registryEnv);
   await reapDeadRunningSessions(registryEnv, {
@@ -914,7 +1169,7 @@ export async function createBrowserSession(
       type: "browser",
       projectDir: opts.projectDir,
       ...(opts.title === undefined ? {} : { title: opts.title }),
-      ...browserSessionMeta(opts.profile, container?.docker, sandbox),
+      ...browserSessionMeta(opts.profile, container?.docker, sandbox !== undefined || camoufox !== undefined),
     },
     registryEnv,
   );
@@ -926,12 +1181,16 @@ export async function createBrowserSession(
     registryEnv,
     spawnEnv,
     binaryPath,
+    engine,
+    identity,
+    egress,
     record,
     logDir,
     layout,
     profileDir: layout.profileDir,
-    ...(container === undefined ? {} : { container }),
-    ...(sandbox === undefined ? {} : { sandbox }),
+    container,
+    sandbox,
+    camoufox,
   };
   const state: BrowserCreationState = {};
   try {

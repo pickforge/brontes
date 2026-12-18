@@ -228,6 +228,7 @@ function resolveSandboxWrap(
     display: opts.display,
     homeDir,
     network,
+    dieWithParent: network === "pasta",
     sourceEnv: isolatedEnv,
     ...(resolvConf === undefined ? {} : { resolvConf }),
     ...(cwdSpec === undefined ? {} : { chdir: cwdSpec.chdir }),

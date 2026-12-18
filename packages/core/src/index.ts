@@ -43,6 +43,22 @@ export {
 } from "./sandbox.js";
 
 export {
+  buildTailscaleUpArgs,
+  buildUserspaceTailscaledArgs,
+  egressSandboxNetwork,
+  listTailscaleExitNodes,
+  parseEgressCliSpec,
+  parseWireGuardConfigSummary,
+  readVerifiedWireGuardConfigSummary,
+  validateEgressConfig,
+  type EgressConfig,
+  type TailscaleExitNodeInfo,
+  type TailscaleUpOptions,
+  type UserspaceTailscaledOptions,
+  type WireGuardConfigSummary,
+} from "./egress.js";
+
+export {
   buildContainedCommand,
   CONTAINMENT_TOKEN_ENV,
   containmentEnv,

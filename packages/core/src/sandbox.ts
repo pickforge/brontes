@@ -69,6 +69,8 @@ export interface BuildSandboxCommandOptions {
   hostname?: string;
   uid?: number;
   gid?: number;
+  /** Pass `--die-with-parent` to bwrap (default `true`; set `false` for detached `none`-net daemons). */
+  dieWithParent?: boolean;
   command: string;
   args?: readonly string[];
 }
@@ -365,7 +367,7 @@ export function buildSandboxCommand(opts: BuildSandboxCommandOptions): SandboxCo
     "--unshare-uts", "--hostname", hostname,
     ...(network === "none" ? ["--unshare-net"] : []),
     "--cap-drop", "ALL",
-    "--die-with-parent",
+    ...(opts.dieWithParent === false ? [] : ["--die-with-parent"]),
     "--ro-bind", "/", "/",
     "--dev", "/dev",
     "--tmpfs", "/dev/shm",

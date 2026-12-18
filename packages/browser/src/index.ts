@@ -116,7 +116,37 @@ export {
   DEVTOOLS_PERMIT_WATCH_MS,
   createDevtoolsPermitGate,
   type DevtoolsPermitGate,
+  type DevtoolsPermitGateOptions,
+  type TakeoverQuiescenceState,
 } from "./devtools-permits.js";
+
+export {
+  buildCamoufoxConfigFromIdentity,
+  createBrowserIdentity,
+  deleteBrowserIdentity,
+  getBrowserIdentity,
+  listBrowserIdentities,
+  validateIdentityName,
+  type BrowserIdentity,
+  type CreateBrowserIdentityInput,
+  type IdentityEngine,
+  type IdentityGeolocation,
+  type IdentityOs,
+  type IdentityViewport,
+} from "./identities.js";
+
+export {
+  buildCamoufoxSandboxCommand,
+  chunkCamoufoxConfigEnv,
+  createChromiumCdpDriver,
+  detectCamoufoxBinary,
+  requireCamoufoxBinary,
+  type BrowserEngine,
+  type BrowserEngineDriver,
+  type BrowserProtocolKind,
+  type CamoufoxSandboxCommandOptions,
+  type DetectedCamoufox,
+} from "./engines.js";
 
 export {
   BROWSER_PROFILE_NAME,
