@@ -26,8 +26,10 @@ export {
 
 export {
   ANDROID_POOL_TIERS,
+  assertPoolStartCapacity,
   buildGenymotionCloneArgs,
   computeSafePoolCapacity,
+  computeUsedPoolMemoryMb,
   listAndroidPoolSlots,
   recycleAndroidSlot,
   selectAndroidPoolTier,

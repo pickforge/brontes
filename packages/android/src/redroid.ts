@@ -16,11 +16,12 @@ import { findOnPath, sleep } from "./util.js";
  *
  * Security & ownership invariants:
  * - Binds ADB strictly to loopback `127.0.0.1:<port>:5555`, never `0.0.0.0`.
- * - Requires a local Docker daemon (rejects remote `DOCKER_HOST`) and pins the
- *   endpoint at slot creation so teardown targets the exact same daemon.
- * - Reserves slots cross-process via `wx` lockfiles, assigns an immutable
- *   `brontes.instance=<uuid>` label, and removes containers by immutable ID or
- *   instance label — never by a shared fixed name.
+ * - Resolves and pins the local `unix://` Docker endpoint (rejecting remote
+ *   `DOCKER_HOST` and remote `docker context` endpoints) and executes every
+ *   Docker call with `cleanEnv: true` so context switches cannot redirect teardown.
+ * - Reserves slots cross-process via owner-tagged `wx` lockfiles, assigns an
+ *   immutable `brontes.instance=<uuid>` label, verifies no live container holds
+ *   the slot, and removes containers strictly by instance label.
  * - Validates `/dev/*` device paths and bounded CPU/RAM caps.
  *
  * Note: Redroid runs `--privileged` to access Android binderfs; override
@@ -80,23 +81,21 @@ export interface RedroidSlotHandle {
   dockerHost?: string;
 }
 
-export class RedroidStartError extends Error {
-  readonly partialOwnership?: {
-    slot: number;
-    instanceId: string;
-    containerId?: string;
-    dockerHost?: string;
-  };
+export interface RedroidPartialOwnership {
+  slot: number;
+  instanceId: string;
+  containerId?: string;
+  containerName: string;
+  serial: string;
+  port: number;
+  dockerBin: string;
+  dockerHost?: string;
+}
 
-  constructor(
-    message: string,
-    partialOwnership?: {
-      slot: number;
-      instanceId: string;
-      containerId?: string;
-      dockerHost?: string;
-    },
-  ) {
+export class RedroidStartError extends Error {
+  readonly partialOwnership?: RedroidPartialOwnership;
+
+  constructor(message: string, partialOwnership?: RedroidPartialOwnership) {
     super(message);
     this.name = "RedroidStartError";
     if (partialOwnership !== undefined) this.partialOwnership = partialOwnership;
@@ -139,7 +138,7 @@ function assertDevPath(rawPath: string, requiredPrefix: string, label: string): 
   return normalized;
 }
 
-/** Resolve and pin a local Docker endpoint; refuse remote daemons. */
+/** Resolve and validate a local `unix://` Docker endpoint; refuse remote daemons. */
 export function resolveLocalDockerHost(env: EnvLike = process.env): string | undefined {
   const host = env.DOCKER_HOST?.trim();
   if (host === undefined || host === "") return undefined;
@@ -147,6 +146,16 @@ export function resolveLocalDockerHost(env: EnvLike = process.env): string | und
     throw new Error(`Refusing remote DOCKER_HOST "${host}": Redroid requires a local Docker daemon`);
   }
   return host;
+}
+
+function baseDockerProbeEnv(env: EnvLike): EnvLike {
+  return {
+    ...(env.PATH === undefined ? {} : { PATH: env.PATH }),
+    ...(env.HOME === undefined ? {} : { HOME: env.HOME }),
+    ...(env.XDG_RUNTIME_DIR === undefined ? {} : { XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR }),
+    ...(env.DOCKER_CONFIG === undefined ? {} : { DOCKER_CONFIG: env.DOCKER_CONFIG }),
+    ...(env.DOCKER_CONTEXT === undefined ? {} : { DOCKER_CONTEXT: env.DOCKER_CONTEXT }),
+  };
 }
 
 function pinnedDockerEnv(env: EnvLike, dockerHost: string | undefined): EnvLike {
@@ -159,6 +168,24 @@ function pinnedDockerEnv(env: EnvLike, dockerHost: string | undefined): EnvLike 
     clean.DOCKER_HOST = dockerHost;
   }
   return clean;
+}
+
+async function resolveContextLocalEndpoint(
+  docker: string,
+  env: EnvLike,
+): Promise<{ host?: string; error?: string }> {
+  const res = await runCommand(
+    docker,
+    ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+    { env: baseDockerProbeEnv(env), cleanEnv: true, timeoutMs: 3_000 },
+  ).catch(() => undefined);
+  if (!res?.ok) return {};
+  const host = res.stdout.trim();
+  if (host === "") return {};
+  if (!host.startsWith("unix://")) {
+    return { error: `Refusing remote Docker context endpoint "${host}": Redroid requires a local unix:// daemon` };
+  }
+  return { host };
 }
 
 export function redroidContainerName(slot: number, instanceId: string): string {
@@ -223,26 +250,41 @@ export function detectRedroidEnvironment(
   return { docker, dockerHost, hasBinderfs, hasHostGpu, ready: true };
 }
 
-/** Verify both host prerequisites AND that the local Docker daemon actually responds. */
+/** Verify host prerequisites, pin a local `unix://` endpoint, and verify daemon reachability. */
 export async function probeRedroidEnvironment(
   env: EnvLike = process.env,
   opts: { binderfsDir?: string; renderNode?: string } = {},
 ): Promise<RedroidEnvironment> {
   const base = detectRedroidEnvironment(env, opts);
   if (!base.ready || base.docker === null) return base;
+  let pinnedHost = base.dockerHost;
+  if (pinnedHost === undefined) {
+    const inspected = await resolveContextLocalEndpoint(base.docker, env);
+    if (inspected.error !== undefined) {
+      return { ...base, daemonReachable: false, ready: false, reason: inspected.error };
+    }
+    pinnedHost = inspected.host;
+  }
   const res = await runCommand(base.docker, ["info", "--format", "{{.ServerVersion}}"], {
-    env: pinnedDockerEnv(env, base.dockerHost),
+    env: pinnedDockerEnv(env, pinnedHost),
+    cleanEnv: true,
     timeoutMs: 3_000,
   }).catch(() => undefined);
   if (!res?.ok) {
     return {
       ...base,
+      ...(pinnedHost === undefined ? {} : { dockerHost: pinnedHost }),
       daemonReachable: false,
       ready: false,
       reason: "local Docker daemon is not reachable",
     };
   }
-  return { ...base, daemonReachable: true, ready: true };
+  return {
+    ...base,
+    ...(pinnedHost === undefined ? {} : { dockerHost: pinnedHost }),
+    daemonReachable: true,
+    ready: true,
+  };
 }
 
 export function resolveRedroidImage(env: EnvLike = process.env): string {
@@ -309,10 +351,13 @@ function slotLockPath(slot: number, env: EnvLike): string {
   return path.join(pickforgeHome(env), "ports", `redroid-slot-${slot}.lock`);
 }
 
-function readSlotLockOwner(lockPath: string): number | null {
+function readSlotLock(lockPath: string): { pid: number; instanceId?: string } | null {
   try {
-    const parsed = Number(fs.readFileSync(lockPath, "utf8").trim());
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+    const raw = fs.readFileSync(lockPath, "utf8").trim();
+    const [pidStr, instanceId] = raw.split(":");
+    const pid = Number(pidStr);
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    return { pid, ...(instanceId ? { instanceId } : {}) };
   } catch {
     return null;
   }
@@ -322,27 +367,40 @@ export function tryReserveRedroidSlot(
   slot: number,
   env: EnvLike = process.env,
   ownerPid: number = process.pid,
+  instanceId?: string,
 ): boolean {
   assertRedroidSlot(slot);
   const lockPath = slotLockPath(slot, env);
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  const payload = instanceId ? `${ownerPid}:${instanceId}\n` : `${ownerPid}\n`;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      fs.writeFileSync(lockPath, `${ownerPid}\n`, { flag: "wx" });
+      fs.writeFileSync(lockPath, payload, { flag: "wx" });
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const existingPid = readSlotLockOwner(lockPath);
-      if (existingPid !== null && isPidAlive(existingPid)) return false;
+      const existing = readSlotLock(lockPath);
+      if (existing !== null && isPidAlive(existing.pid)) return false;
       fs.rmSync(lockPath, { force: true });
     }
   }
   return false;
 }
 
-export function releaseRedroidSlotLock(slot: number, env: EnvLike = process.env): void {
+export function releaseRedroidSlotLock(
+  slot: number,
+  env: EnvLike = process.env,
+  expectedInstanceId?: string,
+): void {
+  const lockPath = slotLockPath(slot, env);
   try {
-    fs.rmSync(slotLockPath(slot, env), { force: true });
+    if (expectedInstanceId !== undefined) {
+      const existing = readSlotLock(lockPath);
+      if (existing?.instanceId !== undefined && existing.instanceId !== expectedInstanceId) {
+        return;
+      }
+    }
+    fs.rmSync(lockPath, { force: true });
   } catch {
     // Best-effort lock release.
   }
@@ -356,14 +414,16 @@ async function removeContainersByInstance(
   const list = await runCommand(
     docker,
     ["ps", "-aq", "--filter", `label=brontes.instance=${instanceId}`],
-    { env, timeoutMs: 10_000 },
+    { env, cleanEnv: true, timeoutMs: 10_000 },
   ).catch(() => undefined);
   if (!list?.ok) return false;
   const ids = list.stdout.split(/\s+/).filter(Boolean);
   if (ids.length === 0) return true;
-  const rm = await runCommand(docker, ["rm", "-f", ...ids], { env, timeoutMs: 15_000 }).catch(
-    () => undefined,
-  );
+  const rm = await runCommand(docker, ["rm", "-f", ...ids], {
+    env,
+    cleanEnv: true,
+    timeoutMs: 15_000,
+  }).catch(() => undefined);
   return rm?.ok === true;
 }
 
@@ -396,7 +456,7 @@ async function hasLiveSlotContainer(
   const list = await runCommand(
     docker,
     ["ps", "-q", "--filter", "label=brontes.pool=1", "--filter", `label=brontes.slot=${slot}`],
-    { env, timeoutMs: 10_000 },
+    { env, cleanEnv: true, timeoutMs: 10_000 },
   ).catch(() => undefined);
   if (!list?.ok) {
     throw new Error(`Unable to verify existing Docker containers for slot ${slot}`);
@@ -407,10 +467,15 @@ async function hasLiveSlotContainer(
 async function ensureImagePresent(docker: string, image: string, env: EnvLike): Promise<void> {
   const inspect = await runCommand(docker, ["image", "inspect", image], {
     env,
+    cleanEnv: true,
     timeoutMs: 10_000,
   }).catch(() => undefined);
   if (inspect?.ok) return;
-  const pull = await runCommand(docker, ["pull", image], { env, timeoutMs: 300_000 });
+  const pull = await runCommand(docker, ["pull", image], {
+    env,
+    cleanEnv: true,
+    timeoutMs: 300_000,
+  });
   if (!pull.ok) {
     throw new Error(pull.stderr.trim() || pull.stdout.trim() || `docker pull ${image} failed`);
   }
@@ -426,6 +491,7 @@ async function runAndBootRedroid(params: {
   containerName: string;
   serial: string;
   gpuMode: "host" | "guest";
+  onContainerCreated: (id: string) => void;
 }): Promise<string> {
   const image = params.opts.image ?? resolveRedroidImage(params.env);
   if (await hasLiveSlotContainer(params.docker, params.opts.slot, params.dockerEnv)) {
@@ -438,11 +504,16 @@ async function runAndBootRedroid(params: {
     image,
     gpuMode: params.gpuMode,
   });
-  const started = await runCommand(params.docker, args, { env: params.dockerEnv, timeoutMs: 60_000 });
+  const started = await runCommand(params.docker, args, {
+    env: params.dockerEnv,
+    cleanEnv: true,
+    timeoutMs: 60_000,
+  });
   if (!started.ok) {
     throw new Error(started.stderr.trim() || started.stdout.trim() || "docker run failed");
   }
   const containerId = started.stdout.trim().split(/\s+/)[0] || params.containerName;
+  params.onContainerCreated(containerId);
   await waitForRedroidBoot(params.serial, params.adb, params.env, params.opts.bootTimeoutMs ?? 45_000);
   return containerId;
 }
@@ -450,6 +521,10 @@ async function runAndBootRedroid(params: {
 async function rollbackFailedRedroid(params: {
   slot: number;
   instanceId: string;
+  containerId?: string;
+  containerName: string;
+  serial: string;
+  port: number;
   docker: string;
   dockerEnv: EnvLike;
   dockerHost?: string;
@@ -457,13 +532,22 @@ async function rollbackFailedRedroid(params: {
   error: unknown;
 }): Promise<never> {
   const cleaned = await removeContainersByInstance(params.docker, params.instanceId, params.dockerEnv);
-  if (cleaned) releaseRedroidSlotLock(params.slot, params.registryEnv);
+  if (cleaned) releaseRedroidSlotLock(params.slot, params.registryEnv, params.instanceId);
   const msg = params.error instanceof Error ? params.error.message : String(params.error);
   throw new RedroidStartError(
     `Failed to start Redroid slot ${params.slot}: ${msg}`,
     cleaned
       ? undefined
-      : { slot: params.slot, instanceId: params.instanceId, dockerHost: params.dockerHost },
+      : {
+          slot: params.slot,
+          instanceId: params.instanceId,
+          ...(params.containerId === undefined ? {} : { containerId: params.containerId }),
+          containerName: params.containerName,
+          serial: params.serial,
+          port: params.port,
+          dockerBin: params.docker,
+          ...(params.dockerHost === undefined ? {} : { dockerHost: params.dockerHost }),
+        },
   );
 }
 
@@ -484,17 +568,18 @@ export async function startRedroidSlot(
   if (!status.ready || status.docker === null) {
     throw new RedroidStartError(`Redroid unavailable: ${status.reason ?? "missing prerequisites"}`);
   }
-  if (!tryReserveRedroidSlot(opts.slot, registryEnv)) {
+  const adb = resolveAdb({ sdk: opts.sdk, env });
+  const instanceId = opts.instanceId ?? randomUUID();
+  if (!tryReserveRedroidSlot(opts.slot, registryEnv, process.pid, instanceId)) {
     throw new RedroidStartError(`Redroid slot ${opts.slot} is already reserved by another process`);
   }
 
-  const instanceId = opts.instanceId ?? randomUUID();
   const dockerEnv = pinnedDockerEnv(env, status.dockerHost);
-  const adb = resolveAdb({ sdk: opts.sdk, env });
   const containerName = redroidContainerName(opts.slot, instanceId);
   const port = redroidPortForSlot(opts.slot);
   const serial = redroidSerialForSlot(opts.slot);
   const gpuMode = opts.gpuMode ?? (status.hasHostGpu ? "host" : "guest");
+  let createdContainerId: string | undefined;
 
   try {
     const containerId = await runAndBootRedroid({
@@ -507,6 +592,9 @@ export async function startRedroidSlot(
       containerName,
       serial,
       gpuMode,
+      onContainerCreated: (id) => {
+        createdContainerId = id;
+      },
     });
     return {
       slot: opts.slot,
@@ -523,6 +611,10 @@ export async function startRedroidSlot(
     return rollbackFailedRedroid({
       slot: opts.slot,
       instanceId,
+      containerId: createdContainerId,
+      containerName,
+      serial,
+      port,
       docker: status.docker,
       dockerEnv,
       dockerHost: status.dockerHost,
@@ -547,6 +639,6 @@ export async function stopRedroidSlot(
     // Best-effort disconnect.
   }
   const removed = await removeContainersByInstance(handle.dockerBin, handle.instanceId, dockerEnv);
-  if (removed) releaseRedroidSlotLock(handle.slot, registryEnv);
+  if (removed) releaseRedroidSlotLock(handle.slot, registryEnv, handle.instanceId);
   return removed;
 }

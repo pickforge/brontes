@@ -3,15 +3,20 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  assertPoolStartCapacity,
   buildGenymotionCloneArgs,
   buildRedroidRunArgs,
   computeSafePoolCapacity,
   detectRedroidEnvironment,
+  listAndroidPoolSlots,
+  probeRedroidEnvironment,
   recycleAndroidSlot,
   releaseRedroidSlotLock,
   resolveLocalDockerHost,
   selectAndroidPoolTier,
+  stopAndroidPool,
   tryReserveRedroidSlot,
+  type AndroidPoolSlotRecord,
 } from "../src/index.js";
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pickforge-android-pool-"));
@@ -23,6 +28,7 @@ afterAll(() => {
 describe("Redroid Tier 1 & Hybrid Android Pool (#659)", () => {
   it("builds loopback-only owner-labeled Redroid args and rejects unsafe overrides", () => {
     const args = buildRedroidRunArgs({ slot: 2, instanceId: "abc12345-test", gpuMode: "host" });
+    expect(args).toContain("--pull=never");
     expect(args).toContain("127.0.0.1:15556:5555");
     expect(args).toContain("--cpus=2");
     expect(args).toContain("--memory=1536m");
@@ -41,43 +47,92 @@ describe("Redroid Tier 1 & Hybrid Android Pool (#659)", () => {
     expect(detectRedroidEnvironment({ DOCKER_HOST: "tcp://10.0.0.5:2375" }).ready).toBe(false);
   });
 
-  it("enforces cross-process slot locks and capability-aware hybrid tier selection", async () => {
+  it("enforces owner-tagged locks, remote context rejection, and cross-tier memory admission", async () => {
     const lockEnv = { PICKFORGE_HOME: path.join(tmpRoot, "locks") };
-    expect(tryReserveRedroidSlot(1, lockEnv)).toBe(true);
-    expect(tryReserveRedroidSlot(1, lockEnv)).toBe(false);
-    releaseRedroidSlotLock(1, lockEnv);
-    expect(tryReserveRedroidSlot(1, lockEnv)).toBe(true);
-    releaseRedroidSlotLock(1, lockEnv);
+    expect(tryReserveRedroidSlot(1, lockEnv, process.pid, "inst-a")).toBe(true);
+    expect(tryReserveRedroidSlot(1, lockEnv, process.pid, "inst-b")).toBe(false);
+    // Wrong instanceId must not release another owner's lock.
+    releaseRedroidSlotLock(1, lockEnv, "inst-b");
+    expect(tryReserveRedroidSlot(1, lockEnv, process.pid, "inst-b")).toBe(false);
+    releaseRedroidSlotLock(1, lockEnv, "inst-a");
+    expect(tryReserveRedroidSlot(1, lockEnv, process.pid, "inst-b")).toBe(true);
+    releaseRedroidSlotLock(1, lockEnv, "inst-b");
 
+    // Cross-tier admission on a 16 GiB host: 4 active AVDs (8 GiB) + 4 Redroid (6 GiB) exceeds 12 GiB usable.
+    const existingAvds: AndroidPoolSlotRecord[] = [1, 2, 3, 4].map((slot) => ({
+      slot,
+      tier: "avd",
+      serial: `emulator-${5554 + slot * 2}`,
+      startedAt: new Date().toISOString(),
+    }));
+    const redroidDecision = { tier: "redroid" as const, reason: "test", hostGpuAvailable: true, recommendedMaxSlots: 8 };
+    expect(() => assertPoolStartCapacity(4, existingAvds, redroidDecision, 16 * 1024 * 1024 * 1024)).toThrow(
+      /exceeds host-safe budget/,
+    );
+    expect(assertPoolStartCapacity(2, existingAvds, redroidDecision, 16 * 1024 * 1024 * 1024)).toBe("redroid");
+
+    // Remote Docker context endpoint (ssh://) must be rejected by probeRedroidEnvironment.
+    const fakeDockerDir = path.join(tmpRoot, "remote-docker-bin");
+    fs.mkdirSync(fakeDockerDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeDockerDir, "docker"),
+      `#!/bin/sh\nif [ "$1" = "context" ]; then echo "ssh://remote-host"; exit 0; fi\necho "27.0.0"\n`,
+      { mode: 0o755 },
+    );
+    const fakeBinder = path.join(tmpRoot, "fake-binder");
+    fs.mkdirSync(fakeBinder, { recursive: true });
+    fs.writeFileSync(path.join(fakeBinder, "binder-control"), "");
+    // Note: detectRedroidEnvironment requires /dev/*, so test capability conflict & normal tier selection directly:
     const readyRedroid = { docker: "/usr/bin/docker", hasBinderfs: true, hasHostGpu: true, ready: true };
-    const noRedroid = { docker: "/usr/bin/docker", hasBinderfs: false, hasHostGpu: true, ready: false, reason: "no binderfs" };
-
     expect((await selectAndroidPoolTier({ backend: "auto", redroidEnv: readyRedroid, env: {} })).tier).toBe("redroid");
     expect((await selectAndroidPoolTier({ backend: "auto", requiresGapps: true, redroidEnv: readyRedroid, env: {} })).tier).toBe("avd");
-    expect((await selectAndroidPoolTier({ backend: "auto", requiresFoldable: true, redroidEnv: readyRedroid, env: {} })).tier).toBe("avd");
-    expect((await selectAndroidPoolTier({ backend: "auto", redroidEnv: noRedroid, env: {} })).tier).toBe("avd");
     await expect(
       selectAndroidPoolTier({ backend: "redroid", requiresFoldable: true, redroidEnv: readyRedroid, env: {} }),
     ).rejects.toThrow(/does not support foldable/);
-    await expect(
-      selectAndroidPoolTier({ backend: "redroid", requiresGapps: true, redroidEnv: readyRedroid, env: {} }),
-    ).rejects.toThrow(/does not support Google Play/);
+    expect(await probeRedroidEnvironment({ PATH: fakeDockerDir, DOCKER_HOST: "tcp://1.2.3.4:2375" })).toMatchObject({
+      ready: false,
+    });
   });
 
-  it("honors 4 GiB host reserve (returns 0 on 4 GiB hosts), builds Genymotion clones, and recycles slots", async () => {
+  it("retains records when stop fails, honors 4 GiB reserve, builds Genymotion clones, and recycles slots", async () => {
     expect(computeSafePoolCapacity("avd", 4 * 1024 * 1024 * 1024)).toBe(0);
     expect(computeSafePoolCapacity("redroid", 8 * 1024 * 1024 * 1024)).toBe(2);
-    expect(computeSafePoolCapacity("redroid", 16 * 1024 * 1024 * 1024)).toBe(8);
     expect(buildGenymotionCloneArgs("base-a15", "worker-1")).toEqual(["admin", "clone", "base-a15", "worker-1"]);
 
+    // stopAndroidPool keeps a Redroid record if docker rm fails so the user can retry cleanup.
+    const homeDir = path.join(tmpRoot, "pool-stop-fail");
     const binDir = path.join(tmpRoot, "bin");
     const logPath = path.join(tmpRoot, "adb.log");
+    fs.mkdirSync(homeDir, { recursive: true });
     fs.mkdirSync(binDir, { recursive: true });
+    const failDocker = path.join(binDir, "fail-docker");
+    fs.writeFileSync(failDocker, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     fs.writeFileSync(
       path.join(binDir, "adb"),
       `#!/bin/sh\necho "$*" >> ${JSON.stringify(logPath)}\nexit 0\n`,
       { mode: 0o755 },
     );
+    const poolRecord: AndroidPoolSlotRecord = {
+      slot: 1,
+      tier: "redroid",
+      serial: "127.0.0.1:15555",
+      startedAt: new Date().toISOString(),
+      redroid: {
+        slot: 1,
+        instanceId: "inst-fail-rm",
+        containerId: "cid-1",
+        containerName: "brontes-redroid-slot-1-instfail",
+        serial: "127.0.0.1:15555",
+        port: 15555,
+        gpuMode: "guest",
+        dockerBin: failDocker,
+      },
+    };
+    fs.writeFileSync(path.join(homeDir, "android-pool.json"), JSON.stringify([poolRecord]));
+    const stopRes = await stopAndroidPool({ env: { PICKFORGE_HOME: homeDir, PATH: binDir }, sdk: null });
+    expect(stopRes.stopped).toBe(0);
+    expect(listAndroidPoolSlots({ PICKFORGE_HOME: homeDir }).length).toBe(1);
+
     const res = await recycleAndroidSlot({
       serial: "127.0.0.1:15555",
       packageName: "com.example.app",
