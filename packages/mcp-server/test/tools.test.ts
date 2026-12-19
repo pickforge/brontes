@@ -60,6 +60,7 @@ const EXPECTED_TOOLS = [
   "android_logcat",
   "android_run_adb",
   "android_device_state",
+  "android_sequence",
   "artifact_list",
   "artifact_report",
   "evidence_outcome",
@@ -103,7 +104,7 @@ describe("tool inventory", () => {
       expect(names).toContain(`${profile}_screenshot`);
       expect(names).not.toContain(profile === "desktop" ? "android_tap" : "desktop_click");
       expect(names).not.toContain("learn_start");
-      expect(names.includes("request_takeover")).toBe(profile === "desktop");
+      expect(names).toContain("request_takeover");
       const prompts = (await scoped.client.listPrompts()).prompts.map(p => p.name);
       expect(prompts.includes("debug-android-apk")).toBe(profile === "android");
       expect(prompts.includes("preview-flutter-component")).toBe(profile === "desktop");

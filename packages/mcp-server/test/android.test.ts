@@ -7,6 +7,7 @@ import {
   readActions,
   type EvidenceAction,
 } from "@pickforge/lab-core";
+import { startAndroidDaemonServer } from "@pickforge/lab-android";
 import {
   adbLogLines,
   connectLab,
@@ -30,15 +31,16 @@ let dirs: LabDirs;
 let lab: ConnectedLab;
 let adbLog: string;
 let sessionId: string;
+let sdkDir: string;
 
 beforeEach(async () => {
   dirs = makeLabDirs();
   adbLog = path.join(dirs.root, "adb.log");
-  const sdk = writeFakeAdbSdk(dirs.root, adbLog);
+  sdkDir = writeFakeAdbSdk(dirs.root, adbLog);
   sessionId = writeAndroidSessionRecord(dirs.home, dirs.projectDir);
   lab = await connectLab({
     projectDir: dirs.projectDir,
-    env: { PICKFORGE_HOME: dirs.home, PATH: dirs.binDir, ANDROID_HOME: sdk },
+    env: { PICKFORGE_HOME: dirs.home, PATH: dirs.binDir, ANDROID_HOME: sdkDir },
   });
 });
 
@@ -1437,4 +1439,96 @@ process.exit(0);
       removeLabDirs(tapDirs);
     }
   }, 30_000);
+
+  it("executes android_sequence fallback, enforces displayEpoch/wait budget, and resolves Android takeover status", async () => {
+    const okSeq = parseToolJson(
+      await lab.client.callTool({
+        name: "android_sequence",
+        arguments: {
+          session: sessionId,
+          steps: [
+            { kind: "tap", x: 10, y: 20 },
+            { kind: "longPress", x: 10, y: 20, durationMs: 400 },
+            { kind: "swipe", fromX: 1, fromY: 2, toX: 3, toY: 4 },
+            { kind: "type", text: "abc" },
+            { kind: "key", key: "KEYCODE_ENTER" },
+            { kind: "back" },
+            { kind: "home" },
+            { kind: "wait", ms: 5 },
+          ],
+        },
+      }),
+    );
+    expect(okSeq.ok).toBe(true);
+    expect(okSeq.stepsCompleted).toBe(8);
+
+    const epochRefused = parseToolJson(
+      await lab.client.callTool({
+        name: "android_sequence",
+        arguments: {
+          session: sessionId,
+          expectedDisplayEpoch: "inst:1",
+          steps: [{ kind: "tap", x: 1, y: 2 }],
+        },
+      }),
+    );
+    expect(epochRefused.ok).toBe(false);
+    expect(String((epochRefused.errors as string[])[0])).toMatch(/expectedDisplayEpoch/);
+
+    const overBudget = parseToolJson(
+      await lab.client.callTool({
+        name: "android_sequence",
+        arguments: {
+          session: sessionId,
+          steps: [
+            { kind: "wait", ms: 6000 },
+            { kind: "wait", ms: 6000 },
+          ],
+        },
+      }),
+    );
+    expect(overBudget.ok).toBe(false);
+
+    const takeoverRes = parseToolJson(
+      await lab.client.callTool({ name: "takeover_status", arguments: {} }),
+    );
+    expect(takeoverRes.ok).toBe(true);
+
+    // Exercise android_sequence through a live session Android daemon (success + epoch mismatch).
+    const daemonSocketDir = path.join(dirs.home, "sessions", sessionId);
+    const daemon = await startAndroidDaemonServer({
+      sessionId,
+      serial: FAKE_SERIAL,
+      socketDir: daemonSocketDir,
+      env: { PICKFORGE_HOME: dirs.home, PATH: `${dirs.binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`, ANDROID_HOME: sdkDir },
+      sdk: sdkDir,
+    });
+    try {
+      const viaDaemon = parseToolJson(
+        await lab.client.callTool({
+          name: "android_sequence",
+          arguments: {
+            session: sessionId,
+            steps: [{ kind: "tap", x: 10, y: 20 }, { kind: "wait", ms: 5 }],
+          },
+        }),
+      );
+      expect(viaDaemon.ok).toBe(true);
+      expect(viaDaemon.stepsCompleted).toBe(2);
+
+      const daemonMismatch = parseToolJson(
+        await lab.client.callTool({
+          name: "android_sequence",
+          arguments: {
+            session: sessionId,
+            expectedDisplayEpoch: "wrong-instance:99",
+            steps: [{ kind: "tap", x: 10, y: 20 }],
+          },
+        }),
+      );
+      expect(daemonMismatch.ok).toBe(false);
+    } finally {
+      await daemon.close();
+    }
+  });
 });

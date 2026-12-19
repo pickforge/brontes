@@ -35,7 +35,7 @@ export function createMcpServer(
   if (profile !== "android") registerDesktopTools(server, ctx);
   if (profile !== "desktop") registerAndroidTools(server, ctx);
   registerArtifactTools(server, ctx);
-  if (profile !== "android") registerTakeoverTools(server, ctx);
+  registerTakeoverTools(server, ctx);
   if (profile === "all") registerLearnTools(server, ctx);
   registerUserTools(server);
   registerResources(server, ctx);

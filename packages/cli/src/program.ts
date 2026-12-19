@@ -335,6 +335,15 @@ function registerWatchAndBrowserCommands(program: Command): void {
     .action(lazy(() => import("./commands/remote.js").then((m) => m.runRemoteHubInternal)));
 
   internal
+    .command("android-daemon", { hidden: true })
+    .requiredOption("--session <id>", "session id")
+    .requiredOption("--serial <serial>", "device serial")
+    .option("--owner-pid <pid>", "owner emulator pid")
+    .option("--owner-start-ticks <ticks>", "owner emulator start ticks")
+    .option("--sdk <path>", "Android SDK root")
+    .action(lazy(() => import("./commands/android-daemon.js").then((m) => m.runAndroidDaemonInternal)));
+
+  internal
     .command("takeover-watchdog")
     .description(
       "Actively reclaim a writable VNC session if its human lease goes " +

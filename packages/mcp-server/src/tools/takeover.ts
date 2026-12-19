@@ -1,13 +1,29 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { checkHumanLeaseBusy, getTakeoverStatus, loadGlobalConfig } from "@pickforge/lab-core";
+import { screenshot } from "@pickforge/lab-android";
+import {
+  captureRunArtifact,
+  captureToTarget,
+  checkHumanLeaseBusy,
+  getSession,
+  getTakeoverStatus,
+  loadGlobalConfig,
+  type SessionRecord,
+} from "@pickforge/lab-core";
 import {
   findNativeViewerHost, requestNativeViewerHost, followNativeViewerRequest, validTakeoverMessage,
   type NativeViewerHostIdentity, type ViewerRequestOutcome,
 } from "@pickforge/lab-desktop-linux";
-import { requireDisplay, resolveSessionRecord, runTool, type ServerContext } from "../context.js";
-import { withMcpEvidence } from "../evidence.js";
+import {
+  imageContent,
+  requireDisplay,
+  resolveScreenshotTarget,
+  resolveSessionRecord,
+  runTool,
+  type ServerContext,
+} from "../context.js";
+import { withMcpEvidence, type EvidenceOperationContext } from "../evidence.js";
 import { captureDesktopScreenshot } from "./desktop.js";
 
 const sessionArg = {
@@ -15,8 +31,68 @@ const sessionArg = {
     .string()
     .min(1)
     .optional()
-    .describe("Desktop-capable session id (default: the single running session)"),
+    .describe("Desktop-capable or Android session id (default: the single running session)"),
 };
+
+async function resolveTakeoverSession(
+  ctx: ServerContext,
+  sessionId: string | undefined,
+): Promise<SessionRecord> {
+  if (sessionId !== undefined) {
+    const direct = await getSession(sessionId, ctx.env);
+    if (direct?.status === "running" && direct.type === "android") {
+      return resolveSessionRecord(ctx, "android", sessionId);
+    }
+    return resolveSessionRecord(ctx, "desktop", sessionId);
+  }
+  try {
+    return await resolveSessionRecord(ctx, "desktop", undefined);
+  } catch (desktopErr) {
+    try {
+      return await resolveSessionRecord(ctx, "android", undefined);
+    } catch {
+      throw desktopErr;
+    }
+  }
+}
+
+async function capturePostTakeoverScreenshot(params: {
+  ctx: ServerContext;
+  record: SessionRecord;
+  actionId: string;
+  run: EvidenceOperationContext["run"];
+}): Promise<{ data: Record<string, unknown>; extraContent: Awaited<ReturnType<typeof imageContent>>["content"] }> {
+  const { ctx, record, actionId, run } = params;
+  if (record.type === "android" && record.android?.serial !== undefined) {
+    const serial = record.android.serial;
+    const capture = async (outPath: string): Promise<void> => {
+      await screenshot({ serial, outPath, env: ctx.env });
+    };
+    let outPath: string;
+    let data: Record<string, unknown>;
+    if (run !== undefined) {
+      outPath = await captureRunArtifact(run, "screenshots", `${actionId}.png`, capture);
+      data = { path: outPath, runId: run.runId, runDir: run.dir, sessionId: record.id, serial };
+    } else {
+      const dest = await resolveScreenshotTarget(ctx, {}, "android", record.id);
+      data = { ...(await captureToTarget(dest, capture)), sessionId: record.id, serial };
+      outPath = dest.outPath;
+    }
+    const image = await imageContent(outPath, { inline: true });
+    Object.assign(data, image.meta);
+    return { data, extraContent: image.content };
+  }
+  return captureDesktopScreenshot({
+    ctx,
+    id: record.id,
+    display: requireDisplay(record),
+    type: record.type,
+    desktop: record.desktop,
+    actionId,
+    run,
+    inline: true,
+  });
+}
 
 type WaitOutcome = "returned" | "timeout" | "cancelled";
 const timeoutArg = z.number().int().min(0).max(3_600_000).optional()
@@ -67,7 +143,7 @@ function registerWaitTool(server: McpServer, ctx: ServerContext): void {
       timeoutMs: timeoutArg,
     },
   }, (args, extra) => runTool(async () => {
-    const record = await resolveSessionRecord(ctx, "desktop", args.session);
+    const record = await resolveTakeoverSession(ctx, args.session);
     return withMcpEvidence(ctx, {
       sessionId: record.id,
       tool: "takeover_wait",
@@ -80,12 +156,7 @@ function registerWaitTool(server: McpServer, ctx: ServerContext): void {
       const outcome = await waitForReturn(ctx, record.id, args.timeoutMs ?? 600_000, extra.mcpReq.signal, held);
       const duration = heldMs(held);
       const capture = outcome === "returned" || await checkHumanLeaseBusy(record.id, ctx.env) === undefined
-        ? await captureDesktopScreenshot({
-          ctx, id: record.id, display: requireDisplay(record), type: record.type,
-          desktop: record.desktop, actionId, run,
-          // Takeover results cannot request a resend, so always inline.
-          inline: true,
-        }) : undefined;
+        ? await capturePostTakeoverScreenshot({ ctx, record, actionId, run }) : undefined;
       return {
         data: { sessionId: record.id, outcome, heldMs: duration, ...relaunched(record.type, outcome, held),
           screenshot: capture?.data ?? null },
@@ -161,7 +232,7 @@ function registerRequestTool(server: McpServer, ctx: ServerContext): void {
       timeoutMs: timeoutArg,
     },
   }, (args, extra) => runTool(async () => {
-    const record = await resolveSessionRecord(ctx, "desktop", args.session);
+    const record = await resolveTakeoverSession(ctx, args.session);
     return withMcpEvidence(ctx, {
       sessionId: record.id, tool: "takeover_requested",
       artifacts: (result) => {
@@ -177,8 +248,7 @@ function registerRequestTool(server: McpServer, ctx: ServerContext): void {
         command: `pickforge-lab watch --session ${record.id}`, heldMs: 0, screenshot: null } };
       const duration = heldMs(held);
       const capture = await checkHumanLeaseBusy(record.id, ctx.env) === undefined
-        ? await captureDesktopScreenshot({ ctx, id: record.id, display: requireDisplay(record), type: record.type,
-          desktop: record.desktop, actionId, run, inline: true }) : undefined;
+        ? await capturePostTakeoverScreenshot({ ctx, record, actionId, run }) : undefined;
       return { data: { sessionId: record.id, outcome, heldMs: duration, ...relaunched(record.type, outcome, held),
         screenshot: capture?.data ?? null },
         extraContent: capture?.extraContent,
@@ -203,7 +273,7 @@ export function registerTakeoverTools(server: McpServer, ctx: ServerContext): vo
     },
     (args) =>
       runTool(async () => {
-        const record = await resolveSessionRecord(ctx, "desktop", args.session);
+        const record = await resolveTakeoverSession(ctx, args.session);
         const status = await getTakeoverStatus(record.id, ctx.env);
         const data: Record<string, unknown> = {
           sessionId: record.id,

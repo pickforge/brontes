@@ -1,6 +1,18 @@
 import { performance } from "node:perf_hooks";
+import {
+  callSessionAndroidDaemon,
+  pressKey as androidPressKey,
+  swipe as androidSwipe,
+  tap as androidTap,
+  typeText as androidTypeText,
+} from "@pickforge/lab-android";
 import { enterPlainBrowser, restoreCdpBrowser } from "@pickforge/lab-browser";
-import type { EnvLike } from "@pickforge/lab-core";
+import {
+  acquireHumanLease,
+  getSession,
+  releaseHumanLease,
+  type EnvLike,
+} from "@pickforge/lab-core";
 import {
   callSessionX11Daemon,
   endHumanTakeover,
@@ -59,6 +71,8 @@ export interface RemoteControlDeps {
 interface ActiveSlot {
   sessionId: string;
   env: EnvLike;
+  androidSerial?: string;
+  abortController: AbortController;
   generation: number;
   controllerId: string;
   controllerDevice: string;
@@ -165,6 +179,11 @@ export class RemoteControlManager {
         await this.releaseSlotLocked(existing, "taken-over");
       }
 
+      const session = await getSession(params.sessionId, params.env).catch(() => undefined);
+      if (session?.type === "android" && session.android?.serial !== undefined) {
+        return this.acquireAndroidSlot(params, session.android.serial, session.projectDir);
+      }
+
       const startTakeover = this.deps.startTakeover ?? startHumanTakeover;
       const enterPlain = this.deps.enterPlain ?? enterPlainBrowser;
       const restoreCdp = this.deps.restoreCdp ?? restoreCdpBrowser;
@@ -201,6 +220,37 @@ export class RemoteControlManager {
     });
   }
 
+  private async acquireAndroidSlot(
+    params: {
+      sessionId: string;
+      env: EnvLike;
+      controllerId: string;
+      controllerDevice: string;
+      callbacks: RemoteControllerCallbacks;
+    },
+    serial: string,
+    projectDir: string,
+  ): Promise<{ ok: true; generation: number; leaseExpiresInMs: number } | { ok: false; error: string }> {
+    try {
+      const lease = await acquireHumanLease(params.sessionId, params.env, {
+        inputTransport: "viewer",
+      });
+      const { vncPid: _vp, vncStartTimeTicks: _vt, vncPort: _vpt, ...baseLease } = lease;
+      const handle: HumanTakeoverHandle = {
+        ...baseLease,
+        transport: "viewer",
+        display: "",
+        projectDir,
+      };
+      return this.activateSlot(params, handle, serial);
+    } catch {
+      return {
+        ok: false,
+        error: "Não foi possível assumir o controle remoto da sessão Android.",
+      };
+    }
+  }
+
   private activateSlot(
     params: {
       sessionId: string;
@@ -210,6 +260,7 @@ export class RemoteControlManager {
       callbacks: RemoteControllerCallbacks;
     },
     handle: HumanTakeoverHandle,
+    androidSerial?: string,
   ): { ok: true; generation: number; leaseExpiresInMs: number } {
     const now = this.deps.nowMs();
     const generation = (this.generations.get(params.sessionId) ?? 0) + 1;
@@ -250,6 +301,8 @@ export class RemoteControlManager {
     slot = {
       sessionId: params.sessionId,
       env: params.env,
+      ...(androidSerial === undefined ? {} : { androidSerial }),
+      abortController: new AbortController(),
       generation,
       controllerId: params.controllerId,
       controllerDevice: params.controllerDevice,
@@ -326,6 +379,17 @@ export class RemoteControlManager {
       slot.lastHeartbeatMs = Math.min(params.receivedAtMs, now);
     }
 
+    if (slot.androidSerial !== undefined) {
+      const remainingMs = Math.max(0, slot.leaseExpiresAtMs - now);
+      return dispatchAndroidRemoteInput({
+        sessionId: slot.sessionId,
+        serial: slot.androidSerial,
+        env: slot.env,
+        rpc,
+        timeoutMs: Math.min(4_000, Math.max(500, remainingMs - 500)),
+        signal: slot.abortController.signal,
+      });
+    }
     // Timeout stays strictly below LEASE_SAFETY_MARGIN_MS (5 s) so an RPC cannot outlive the lease.
     const callDaemon = this.deps.callDaemon ?? callSessionX11Daemon;
     const res = await callDaemon(params.sessionId, slot.env, rpc, { timeoutMs: 4_000 });
@@ -382,7 +446,15 @@ export class RemoteControlManager {
 
   private async teardownSlot(slot: ActiveSlot, reason: RemoteRevokeReason): Promise<void> {
     clearInterval(slot.idleTimer);
+    slot.abortController.abort();
     this.slots.delete(slot.sessionId);
+    if (slot.androidSerial !== undefined) {
+      await releaseHumanLease(slot.sessionId, slot.handle.leaseId, slot.env).catch(() => {});
+      slot.held.stopRenewing();
+      slot.held.stop();
+      this.notifySlotRevoked(slot, reason);
+      return;
+    }
     const restoreCdp = this.deps.restoreCdp ?? restoreCdpBrowser;
     const endTakeover = this.deps.endTakeover ?? endHumanTakeover;
     const inputReleased = await this.releaseSlotInput(slot);
@@ -468,6 +540,123 @@ function buildDragRpc(action: Extract<RemoteInputAction, { kind: "drag" }>): X11
   if (fromX === undefined || fromY === undefined || toX === undefined || toY === undefined) return undefined;
   if (button === undefined || durationMs === undefined || durationMs > REMOTE_MAX_DRAG_DURATION_MS) return undefined;
   return { op: "drag", fromX, fromY, toX, toY, button, durationMs };
+}
+
+const X11_KEY_TO_ANDROID: Record<string, string> = {
+  Return: "KEYCODE_ENTER",
+  KP_Enter: "KEYCODE_ENTER",
+  Escape: "KEYCODE_BACK",
+  BackSpace: "KEYCODE_DEL",
+  Delete: "KEYCODE_FORWARD_DEL",
+  Tab: "KEYCODE_TAB",
+  space: "KEYCODE_SPACE",
+  Up: "KEYCODE_DPAD_UP",
+  Down: "KEYCODE_DPAD_DOWN",
+  Left: "KEYCODE_DPAD_LEFT",
+  Right: "KEYCODE_DPAD_RIGHT",
+  Home: "KEYCODE_MOVE_HOME",
+  End: "KEYCODE_MOVE_END",
+  Page_Up: "KEYCODE_PAGE_UP",
+  Page_Down: "KEYCODE_PAGE_DOWN",
+};
+
+function translateRemoteKeyToAndroid(key: string): string | undefined {
+  if (/^(KEYCODE_[A-Z0-9_]+|\d+)$/.test(key)) return key;
+  return X11_KEY_TO_ANDROID[key];
+}
+
+async function dispatchAndroidRemoteInput(params: {
+  sessionId: string;
+  serial: string;
+  env: EnvLike;
+  rpc: X11DaemonRequest;
+  timeoutMs: number;
+  signal: AbortSignal;
+}): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
+  const { sessionId, serial, env, rpc, timeoutMs, signal } = params;
+  const live = await getSession(sessionId, env).catch(() => undefined);
+  if (live?.status !== "running" || live.android?.serial !== serial) {
+    return { ok: false, code: "SESSION_GONE", error: "Sessão Android não está mais ativa." };
+  }
+  const daemonReq = mapX11RpcToAndroidDaemon(rpc);
+  if (daemonReq === undefined) {
+    return { ok: false, code: "UNSUPPORTED", error: "Ação não suportada na sessão Android." };
+  }
+  const res = await callSessionAndroidDaemon(sessionId, env, daemonReq, { timeoutMs, signal });
+  if (res.status === "ok" && res.response.ok) return { ok: true };
+  if (res.status === "unknown") {
+    return { ok: false, code: "INPUT_UNKNOWN", error: "Estado do gesto desconhecido; verifique a tela." };
+  }
+  if (res.status === "ok" && !res.response.ok) {
+    const safeError = rpc.op === "typeText" ? "Falha ao digitar no Android." : (res.response.error ?? "Falha ao aplicar entrada.");
+    return { ok: false, code: res.response.code ?? "INPUT_FAILED", error: safeError };
+  }
+  return runAndroidFallbackRpc(serial, env, rpc, timeoutMs, signal);
+}
+
+function mapX11RpcToAndroidDaemon(
+  rpc: X11DaemonRequest,
+): Parameters<typeof callSessionAndroidDaemon>[2] | undefined {
+  if (rpc.op === "click") {
+    return { op: "tap", x: rpc.x, y: rpc.y, agent: false };
+  }
+  if (rpc.op === "doubleClick") {
+    return {
+      op: "sequence",
+      steps: [
+        { kind: "tap", x: rpc.x, y: rpc.y },
+        { kind: "wait", ms: 60 },
+        { kind: "tap", x: rpc.x, y: rpc.y },
+      ],
+      agent: false,
+    };
+  }
+  if (rpc.op === "drag") {
+    return { op: "swipe", fromX: rpc.fromX, fromY: rpc.fromY, toX: rpc.toX, toY: rpc.toY, durationMs: rpc.durationMs, agent: false };
+  }
+  if (rpc.op === "typeText") return { op: "typeText", text: rpc.text, agent: false };
+  if (rpc.op === "pressKey") {
+    const mapped = translateRemoteKeyToAndroid(rpc.key);
+    return mapped === undefined ? undefined : { op: "pressKey", key: mapped, agent: false };
+  }
+  return undefined;
+}
+
+async function runAndroidFallbackRpc(
+  serial: string,
+  env: EnvLike,
+  rpc: X11DaemonRequest,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
+  try {
+    const deadline = Date.now() + timeoutMs;
+    const remainingBudget = (): number => Math.max(1, deadline - Date.now());
+    if (rpc.op === "click") {
+      await androidTap({ serial, x: rpc.x, y: rpc.y, env, timeoutMs, signal });
+    } else if (rpc.op === "doubleClick") {
+      await androidTap({ serial, x: rpc.x, y: rpc.y, env, timeoutMs: remainingBudget(), signal });
+      if (signal.aborted || deadline - Date.now() <= 0) {
+        return { ok: false, code: "INPUT_FAILED", error: "Tempo limite esgotado no duplo toque." };
+      }
+      await androidTap({ serial, x: rpc.x, y: rpc.y, env, timeoutMs: remainingBudget(), signal });
+    } else if (rpc.op === "drag") {
+      await androidSwipe({ serial, fromX: rpc.fromX, fromY: rpc.fromY, toX: rpc.toX, toY: rpc.toY, durationMs: rpc.durationMs, env, timeoutMs, signal });
+    } else if (rpc.op === "typeText") {
+      await androidTypeText({ serial, text: rpc.text, env, timeoutMs, signal });
+    } else if (rpc.op === "pressKey") {
+      const mapped = translateRemoteKeyToAndroid(rpc.key);
+      if (mapped === undefined) {
+        return { ok: false, code: "UNSUPPORTED", error: "Tecla não suportada no Android." };
+      }
+      await androidPressKey({ serial, key: mapped, env, timeoutMs, signal });
+    } else {
+      return { ok: false, code: "UNSUPPORTED", error: "Ação não suportada na sessão Android." };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, code: "INPUT_FAILED", error: "Falha ao aplicar entrada no Android." };
+  }
 }
 
 export function buildDaemonInputRpc(action: RemoteInputAction): X11DaemonRequest | undefined {

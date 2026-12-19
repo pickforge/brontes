@@ -44,6 +44,7 @@ const EXPECTED_TOOLS = [
   "android_logcat",
   "android_run_adb",
   "android_screenshot",
+  "android_sequence",
   "android_start",
   "android_swipe",
   "android_tap",

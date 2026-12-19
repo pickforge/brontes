@@ -9,6 +9,7 @@ import {
   reapDeadRunningSessions,
   REAPER_CLEANUP_PENDING_META_KEY,
   sessionDataDir,
+  stopSessionAgentInput,
   updateSession,
   withSessionVncLock,
   type AndroidSessionInfo,
@@ -18,6 +19,7 @@ import {
   type SessionVncLockOptions,
 } from "@pickforge/lab-core";
 import { listDevices, resolveAdb } from "./adb.js";
+import { startSessionAndroidDaemon, stopSessionAndroidDaemonProcess } from "./daemon-process.js";
 import { DEFAULT_AVD_NAME } from "./avd.js";
 import {
   ANDROID_BACKEND_META_KEY,
@@ -404,6 +406,15 @@ async function createWithBackend(
     const meta =
       started.uuid === undefined ? {} : { meta: { ...record.meta, [GENYMOTION_UUID_META_KEY]: started.uuid } };
     await updateSession(record.id, { status: "running", android: sessionInfo(started), ...meta }, registryEnv);
+    await startSessionAndroidDaemon({
+      sessionId: record.id,
+      serial: started.serial,
+      env: opts.env,
+      registryEnv,
+      sdk: opts.sdk,
+      ownerPid: started.pid,
+      ownerStartTicks: started.startTicks,
+    }).catch(() => {});
     return sessionHandle(record.id, logDir, started);
   } catch (error) {
     await recordStartFailure(record, avdName, started, error, registryEnv);
@@ -735,6 +746,10 @@ async function stopAndRetainAndroid(
   registryEnv: EnvLike,
   opts: AndroidSessionOpOptions,
 ): Promise<void> {
+  if (record.type === "android") {
+    await stopSessionAgentInput(record.id, registryEnv);
+  }
+  await stopSessionAndroidDaemonProcess(record.id, registryEnv);
   await stopAndroidEmulator(record, registryEnv, opts);
   try {
     await retainAndroidOnlyLogs(record, registryEnv);
