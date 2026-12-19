@@ -14,8 +14,12 @@ import {
   releaseRedroidSlotLock,
   resolveContextLocalEndpoint,
   resolveLocalDockerHost,
+  resolveRedroidImage,
   selectAndroidPoolTier,
+  startAndroidPool,
+  startRedroidSlot,
   stopAndroidPool,
+  stopRedroidSlot,
   tryReserveRedroidSlot,
   type AndroidPoolSlotRecord,
 } from "../src/index.js";
@@ -148,5 +152,124 @@ describe("Redroid Tier 1 & Hybrid Android Pool (#659)", () => {
     const calls = fs.readFileSync(logPath, "utf8");
     expect(calls).toContain("am force-stop com.example.app");
     expect(calls).toContain("pm clear com.example.app");
+  });
+
+  it("covers tier selection, endpoint resolution, slot teardown, and recycle error paths", async () => {
+    const binDir = path.join(tmpRoot, "extra-bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const okDocker = path.join(binDir, "docker");
+    fs.writeFileSync(
+      okDocker,
+      `#!/bin/sh
+case "$1" in
+  context) echo "unix:///var/run/docker.sock"; exit 0 ;;
+  ps) echo "cid-ok"; exit 0 ;;
+  rm) exit 0 ;;
+  info) echo "27.0.0"; exit 0 ;;
+esac
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    const emptyCtxDocker = path.join(binDir, "docker-empty");
+    fs.writeFileSync(emptyCtxDocker, "#!/bin/sh\necho ''\nexit 0\n", { mode: 0o755 });
+    const okAdb = path.join(binDir, "adb");
+    fs.writeFileSync(okAdb, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+    expect(resolveRedroidImage({})).toContain("redroid");
+    expect(resolveRedroidImage({ BRONTES_REDROID_IMAGE: "custom/redroid:15" })).toBe("custom/redroid:15");
+    expect(() => resolveRedroidImage({ BRONTES_REDROID_IMAGE: "-bad" })).toThrow(/Invalid Redroid image/);
+    expect(resolveLocalDockerHost({ DOCKER_HOST: "unix:///var/run/docker.sock" })).toBe("unix:///var/run/docker.sock");
+    expect(detectRedroidEnvironment({ PATH: path.join(tmpRoot, "empty") }).reason).toMatch(/docker not found/);
+    expect(() => detectRedroidEnvironment({}, { binderfsDir: "relative/path" })).toThrow(/absolute path/);
+    expect(await resolveContextLocalEndpoint(okDocker, { PATH: binDir })).toEqual({
+      host: "unix:///var/run/docker.sock",
+    });
+    expect((await resolveContextLocalEndpoint(emptyCtxDocker, { PATH: binDir })).error).toMatch(/empty daemon/);
+
+    const readyRedroid = { docker: okDocker, hasBinderfs: true, hasHostGpu: true, ready: true };
+    const unreadyRedroid = { docker: null, hasBinderfs: false, hasHostGpu: false, ready: false, reason: "no docker" };
+    expect((await selectAndroidPoolTier({ backend: "redroid", redroidEnv: readyRedroid, env: {} })).tier).toBe("redroid");
+    expect((await selectAndroidPoolTier({ backend: "avd", redroidEnv: unreadyRedroid, env: {} })).tier).toBe("avd");
+    expect((await selectAndroidPoolTier({ backend: "auto", redroidEnv: unreadyRedroid, env: {} })).tier).toBe("avd");
+    expect((await selectAndroidPoolTier({ backend: "auto", requiresFoldable: true, redroidEnv: readyRedroid, env: {} })).tier).toBe("avd");
+    await expect(selectAndroidPoolTier({ backend: "redroid", requiresGapps: true, redroidEnv: readyRedroid, env: {} })).rejects.toThrow(/Google Play/);
+    await expect(selectAndroidPoolTier({ backend: "redroid", redroidEnv: unreadyRedroid, env: {} })).rejects.toThrow(/unavailable/);
+    await expect(selectAndroidPoolTier({ backend: "genymotion", env: { PATH: path.join(tmpRoot, "empty") } })).rejects.toThrow(/Genymotion/);
+
+    const zeroDecision = { tier: "avd" as const, reason: "low", hostGpuAvailable: false, recommendedMaxSlots: 0 };
+    expect(() => assertPoolStartCapacity(0, [], zeroDecision)).toThrow(/Invalid pool count/);
+    expect(() => assertPoolStartCapacity(1, [], zeroDecision)).toThrow(/Insufficient host memory/);
+    await expect(startRedroidSlot({ slot: 1, env: { PATH: path.join(tmpRoot, "empty") } })).rejects.toThrow(/Redroid unavailable/);
+    await expect(
+      startAndroidPool({ count: 1, backend: "avd", totalMemBytes: 4 * 1024 * 1024 * 1024, env: { PICKFORGE_HOME: path.join(tmpRoot, "low-mem") } }),
+    ).rejects.toThrow(/Insufficient host memory/);
+
+    // Successful stopRedroidSlot + slot-filtered stopAndroidPool (Redroid + dead AVD + unverified AVD).
+    const poolHome = path.join(tmpRoot, "pool-stop-ok");
+    fs.mkdirSync(poolHome, { recursive: true });
+    expect(
+      await stopRedroidSlot(
+        {
+          slot: 1,
+          instanceId: "inst-ok",
+          containerId: "cid-ok",
+          serial: "127.0.0.1:15555",
+          dockerBin: okDocker,
+          dockerHost: "unix:///var/run/docker.sock",
+        },
+        { env: { PATH: binDir }, registryEnv: { PICKFORGE_HOME: poolHome }, sdk: null },
+      ),
+    ).toBe(true);
+
+    const records: AndroidPoolSlotRecord[] = [
+      {
+        slot: 1,
+        tier: "redroid",
+        serial: "127.0.0.1:15555",
+        startedAt: new Date().toISOString(),
+        redroid: {
+          slot: 1,
+          instanceId: "inst-s1",
+          containerId: "cid-ok",
+          containerName: "brontes-redroid-slot-1-insts1",
+          serial: "127.0.0.1:15555",
+          port: 15555,
+          gpuMode: "guest",
+          dockerBin: okDocker,
+        },
+      },
+      {
+        slot: 2,
+        tier: "avd",
+        serial: "emulator-5556",
+        startedAt: new Date().toISOString(),
+        avd: { avdName: "test-avd", pid: 999_999_999, startTicks: 1, consolePort: 5556 },
+      },
+      {
+        slot: 3,
+        tier: "avd",
+        serial: "emulator-5558",
+        startedAt: new Date().toISOString(),
+      },
+    ];
+    fs.writeFileSync(path.join(poolHome, "android-pool.json"), JSON.stringify(records));
+    const single = await stopAndroidPool({ slot: 1, env: { PICKFORGE_HOME: poolHome, PATH: binDir }, sdk: null });
+    expect(single.stopped).toBe(1);
+    expect(single.remaining.length).toBe(2);
+    const rest = await stopAndroidPool({ env: { PICKFORGE_HOME: poolHome, PATH: binDir }, sdk: null });
+    expect(rest.stopped).toBe(2);
+    expect(rest.remaining.length).toBe(0);
+
+    const failBinDir = path.join(tmpRoot, "fail-adb-bin");
+    fs.mkdirSync(failBinDir, { recursive: true });
+    fs.writeFileSync(path.join(failBinDir, "adb"), "#!/bin/sh\necho fail >&2\nexit 1\n", { mode: 0o755 });
+    const badRecycle = await recycleAndroidSlot({
+      serial: "127.0.0.1:15555",
+      packageName: "com.example.app",
+      sdk: null,
+      env: { PATH: failBinDir },
+    });
+    expect(badRecycle.ok).toBe(false);
   });
 });
