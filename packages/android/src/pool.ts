@@ -187,64 +187,126 @@ export interface StartAndroidPoolOptions extends SelectPoolTierOptions {
   sdk?: string | null;
 }
 
+async function stopPoolSlotRecord(
+  record: AndroidPoolSlotRecord,
+  env: EnvLike,
+  sdk?: string | null,
+): Promise<boolean> {
+  if (record.tier === "redroid" && record.redroid !== undefined) {
+    return stopRedroidSlot(record.redroid, { env, registryEnv: env, sdk });
+  }
+  if (record.avd !== undefined) {
+    return stopEmulator({
+      serial: record.serial,
+      pid: record.avd.pid,
+      sdk,
+      env,
+      registryEnv: env,
+    });
+  }
+  return true;
+}
+
+async function provisionPoolSlot(
+  slot: number,
+  tier: "redroid" | "avd",
+  opts: StartAndroidPoolOptions,
+  env: EnvLike,
+  logDir: string,
+): Promise<AndroidPoolSlotRecord> {
+  if (tier === "redroid") {
+    const handle = await startRedroidSlot({ slot, env, registryEnv: env, sdk: opts.sdk });
+    return {
+      slot,
+      tier: "redroid",
+      serial: handle.serial,
+      startedAt: new Date().toISOString(),
+      redroid: handle,
+    };
+  }
+  const handle = await startEmulator({
+    avdName: opts.avdName,
+    sdk: opts.sdk,
+    headless: true,
+    readOnly: true,
+    noSnapshotSave: true,
+    logDir,
+    env,
+    registryEnv: env,
+  });
+  return {
+    slot,
+    tier: "avd",
+    serial: handle.serial,
+    startedAt: new Date().toISOString(),
+    avd: { avdName: opts.avdName ?? "pickforge-avd", pid: handle.pid, consolePort: handle.consolePort },
+  };
+}
+
+async function rollbackStartedSlots(
+  started: readonly AndroidPoolSlotRecord[],
+  existing: readonly AndroidPoolSlotRecord[],
+  env: EnvLike,
+  sdk?: string | null,
+): Promise<void> {
+  const survivors: AndroidPoolSlotRecord[] = [];
+  for (const record of started) {
+    const stopped = await stopPoolSlotRecord(record, env, sdk).catch(() => false);
+    if (!stopped) survivors.push(record);
+  }
+  if (survivors.length > 0) {
+    await saveAndroidPoolSlots([...existing, ...survivors], env);
+  }
+}
+
+function assertPoolStartCapacity(
+  count: number,
+  existingCount: number,
+  decision: PoolTierDecision,
+): "redroid" | "avd" {
+  if (!Number.isInteger(count) || count < 1 || count > MAX_POOL_CAPACITY) {
+    throw new Error(`Invalid pool count ${count}: expected integer 1..${MAX_POOL_CAPACITY}`);
+  }
+  if (decision.recommendedMaxSlots === 0) {
+    throw new Error(`Insufficient host memory to start Android pool (${decision.tier}) while preserving 4 GiB headroom`);
+  }
+  if (decision.tier === "genymotion") {
+    throw new Error("Genymotion pool provisioning requires explicit pre-cloned devices via gmtool");
+  }
+  if (existingCount + count > decision.recommendedMaxSlots) {
+    throw new Error(
+      `Requested ${count} ${decision.tier} slot(s) with ${existingCount} active, exceeding host-safe cap of ${decision.recommendedMaxSlots}`,
+    );
+  }
+  return decision.tier;
+}
+
 export async function startAndroidPool(
   opts: StartAndroidPoolOptions = {},
 ): Promise<{ decision: PoolTierDecision; slots: AndroidPoolSlotRecord[] }> {
   const env = opts.env ?? process.env;
   const count = opts.count ?? 2;
-  if (!Number.isInteger(count) || count < 1 || count > MAX_POOL_CAPACITY) {
-    throw new Error(`Invalid pool count ${count}: expected integer 1..${MAX_POOL_CAPACITY}`);
-  }
   const decision = await selectAndroidPoolTier(opts);
-  if (decision.recommendedMaxSlots === 0) {
-    throw new Error(`Insufficient host memory to start Android pool (${decision.tier}) while preserving 4 GiB headroom`);
-  }
-  if (count > decision.recommendedMaxSlots) {
-    throw new Error(`Requested ${count} ${decision.tier} slot(s), exceeding host-safe cap of ${decision.recommendedMaxSlots}`);
-  }
-  if (decision.tier === "genymotion") {
-    throw new Error("Genymotion pool provisioning requires explicit pre-cloned devices via gmtool");
-  }
-
   const existing = listAndroidPoolSlots(env);
+  const tier = assertPoolStartCapacity(count, existing.length, decision);
   const usedSlots = new Set(existing.map((s) => s.slot));
   const started: AndroidPoolSlotRecord[] = [];
   const logDir = path.join(pickforgeHome(env), "pool-logs");
   fs.mkdirSync(logDir, { recursive: true });
 
-  for (let slot = 1; started.length < count && slot <= MAX_POOL_CAPACITY; slot += 1) {
-    if (usedSlots.has(slot)) continue;
-    if (decision.tier === "redroid") {
-      const handle = await startRedroidSlot({ slot, env, registryEnv: env, sdk: opts.sdk });
-      started.push({
-        slot,
-        tier: "redroid",
-        serial: handle.serial,
-        startedAt: new Date().toISOString(),
-        redroid: handle,
-      });
-    } else {
-      const handle = await startEmulator({
-        avdName: opts.avdName,
-        sdk: opts.sdk,
-        headless: true,
-        readOnly: true,
-        noSnapshotSave: true,
-        logDir,
-        env,
-        registryEnv: env,
-      });
-      started.push({
-        slot,
-        tier: "avd",
-        serial: handle.serial,
-        startedAt: new Date().toISOString(),
-        avd: { avdName: opts.avdName ?? "pickforge-avd", pid: handle.pid, consolePort: handle.consolePort },
-      });
+  try {
+    for (let slot = 1; started.length < count && slot <= MAX_POOL_CAPACITY; slot += 1) {
+      if (usedSlots.has(slot)) continue;
+      started.push(await provisionPoolSlot(slot, tier, opts, env, logDir));
     }
+    if (started.length < count) {
+      throw new Error(`Unable to allocate ${count} free slot(s) within 1..${MAX_POOL_CAPACITY}`);
+    }
+  } catch (error) {
+    await rollbackStartedSlots(started, existing, env, opts.sdk);
+    throw error;
   }
-  const all = [...existing, ...started];
-  await saveAndroidPoolSlots(all, env);
+  await saveAndroidPoolSlots([...existing, ...started], env);
   return { decision, slots: started };
 }
 
@@ -260,18 +322,7 @@ export async function stopAndroidPool(
       remaining.push(record);
       continue;
     }
-    const ok =
-      record.tier === "redroid" && record.redroid !== undefined
-        ? await stopRedroidSlot(record.redroid, { env, registryEnv: env, sdk: opts.sdk })
-        : record.avd !== undefined
-          ? await stopEmulator({
-              serial: record.serial,
-              pid: record.avd.pid,
-              sdk: opts.sdk,
-              env,
-              registryEnv: env,
-            })
-          : true;
+    const ok = await stopPoolSlotRecord(record, env, opts.sdk);
     if (ok) stopped += 1;
     else remaining.push(record);
   }

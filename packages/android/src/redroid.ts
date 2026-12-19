@@ -274,6 +274,7 @@ export function buildRedroidRunArgs(opts: RedroidSlotOptions): string[] {
   const args = [
     "run",
     "-d",
+    "--pull=never",
     "--privileged",
     "--name",
     name,
@@ -387,6 +388,34 @@ async function waitForRedroidBoot(
   throw new Error(`Redroid container ${serial} did not finish booting within ${timeoutMs}ms`);
 }
 
+async function hasLiveSlotContainer(
+  docker: string,
+  slot: number,
+  env: EnvLike,
+): Promise<boolean> {
+  const list = await runCommand(
+    docker,
+    ["ps", "-q", "--filter", "label=brontes.pool=1", "--filter", `label=brontes.slot=${slot}`],
+    { env, timeoutMs: 10_000 },
+  ).catch(() => undefined);
+  if (!list?.ok) {
+    throw new Error(`Unable to verify existing Docker containers for slot ${slot}`);
+  }
+  return list.stdout.trim().length > 0;
+}
+
+async function ensureImagePresent(docker: string, image: string, env: EnvLike): Promise<void> {
+  const inspect = await runCommand(docker, ["image", "inspect", image], {
+    env,
+    timeoutMs: 10_000,
+  }).catch(() => undefined);
+  if (inspect?.ok) return;
+  const pull = await runCommand(docker, ["pull", image], { env, timeoutMs: 300_000 });
+  if (!pull.ok) {
+    throw new Error(pull.stderr.trim() || pull.stdout.trim() || `docker pull ${image} failed`);
+  }
+}
+
 async function runAndBootRedroid(params: {
   opts: RedroidSlotOptions & { bootTimeoutMs?: number };
   docker: string;
@@ -398,10 +427,15 @@ async function runAndBootRedroid(params: {
   serial: string;
   gpuMode: "host" | "guest";
 }): Promise<string> {
+  const image = params.opts.image ?? resolveRedroidImage(params.env);
+  if (await hasLiveSlotContainer(params.docker, params.opts.slot, params.dockerEnv)) {
+    throw new Error(`Redroid slot ${params.opts.slot} already has a running container`);
+  }
+  await ensureImagePresent(params.docker, image, params.dockerEnv);
   const args = buildRedroidRunArgs({
     ...params.opts,
     instanceId: params.instanceId,
-    image: params.opts.image ?? resolveRedroidImage(params.env),
+    image,
     gpuMode: params.gpuMode,
   });
   const started = await runCommand(params.docker, args, { env: params.dockerEnv, timeoutMs: 60_000 });
