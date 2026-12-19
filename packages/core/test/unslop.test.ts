@@ -145,10 +145,30 @@ describe("Brontes Unslop engine (#660)", () => {
     expect(err.message).not.toContain("/outside/secret/app.dart");
 
     const fileFrame = parseFlutterRuntimeError(
-      "Exception at (file:///workspace/app/lib/main.dart:42:7)",
-      "/workspace/app",
+      "Exception at (file:///Users/john.doe/app/lib/main.dart:42:7)",
+      "/Users/john.doe/app",
     );
     expect(fileFrame.source).toEqual({ file: "lib/main.dart", line: 42, column: 7, confidence: "exact" });
+
+    const pubCacheErr = parseFlutterRuntimeError(
+      "Error at (file:///home/dev/.pub-cache/hosted/foo/lib/x.dart:3:1)",
+      "/workspace/app",
+    );
+    expect(pubCacheErr.source).toBeUndefined();
+    expect(pubCacheErr.message).not.toContain("pub-cache");
+    expect(pubCacheErr.message).not.toContain("foo/lib/x.dart");
+
+    const spacedExternal = parseFlutterRuntimeError(
+      "Error at file:///home/user/My Project/lib/main.dart:42:7",
+      "/workspace/app",
+    );
+    expect(spacedExternal.source).toBeUndefined();
+    expect(spacedExternal.message).not.toContain("Project/lib/main.dart");
+
+    const spacedNoRoot = parseFlutterRuntimeError("Error at file:///home/user/My Project/lib/main.dart:42:7");
+    expect(spacedNoRoot.source).toBeUndefined();
+    expect(spacedNoRoot.message).not.toContain("Project/lib/main.dart");
+
     const noRootErr = parseFlutterRuntimeError("Error at /home/dev/secret/x.dart:3");
     expect(noRootErr.message).not.toContain("/home/dev/secret/x.dart");
 
