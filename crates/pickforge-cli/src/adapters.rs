@@ -49,6 +49,8 @@ pub enum PackChoice {
     Flutter,
     Android,
     Nextjs,
+    React,
+    ReactNative,
     Base,
 }
 
@@ -58,6 +60,8 @@ impl PackChoice {
             Self::Flutter => IntegrationPack::flutter(),
             Self::Android => IntegrationPack::android(),
             Self::Nextjs => IntegrationPack::nextjs(),
+            Self::React => IntegrationPack::react(),
+            Self::ReactNative => IntegrationPack::react_native(),
             Self::Base => IntegrationPack::base(),
         }
     }
@@ -69,6 +73,8 @@ impl fmt::Display for PackChoice {
             Self::Flutter => "flutter",
             Self::Android => "android",
             Self::Nextjs => "nextjs",
+            Self::React => "react",
+            Self::ReactNative => "react-native",
             Self::Base => "base",
         })
     }
@@ -82,9 +88,11 @@ impl FromStr for PackChoice {
             "flutter" => Ok(Self::Flutter),
             "android" => Ok(Self::Android),
             "nextjs" => Ok(Self::Nextjs),
+            "react" => Ok(Self::React),
+            "react-native" => Ok(Self::ReactNative),
             "base" => Ok(Self::Base),
             _ => Err(format!(
-                "unknown pack {value:?}; expected one of: flutter, android, nextjs, base"
+                "unknown pack {value:?}; expected one of: flutter, android, nextjs, react, react-native, base"
             )),
         }
     }
@@ -230,6 +238,47 @@ impl IntegrationPack {
                 ownership_marker: "<!-- pickforge-managed: pickforge-nextjs -->".into(),
                 targets: default_workflow_targets(),
             }],
+        }
+    }
+
+    /// React / Vite web pack: installs the React workflow skill with
+    /// `data-brontes-src` source mapping and local-rules verdict skill.
+    pub fn react() -> Self {
+        Self {
+            name: "pickforge-react".into(),
+            version: 1,
+            mcp_servers: Vec::new(),
+            required_tools: Vec::new(),
+            workflows: vec![
+                WorkflowSpec {
+                    name: "pickforge-react".into(),
+                    content: include_bytes!("../assets/skills/pickforge-react/SKILL.md").to_vec(),
+                    ownership_marker: "<!-- pickforge-managed: pickforge-react -->".into(),
+                    targets: default_workflow_targets(),
+                },
+                Self::rules_workflow(),
+            ],
+        }
+    }
+
+    /// React Native / Expo mobile pack: installs the React Native workflow
+    /// skill and local-rules verdict skill for Brontes Android sessions.
+    pub fn react_native() -> Self {
+        Self {
+            name: "pickforge-react-native".into(),
+            version: 1,
+            mcp_servers: Vec::new(),
+            required_tools: Vec::new(),
+            workflows: vec![
+                WorkflowSpec {
+                    name: "pickforge-react-native".into(),
+                    content: include_bytes!("../assets/skills/pickforge-react-native/SKILL.md")
+                        .to_vec(),
+                    ownership_marker: "<!-- pickforge-managed: pickforge-react-native -->".into(),
+                    targets: default_workflow_targets(),
+                },
+                Self::rules_workflow(),
+            ],
         }
     }
 
