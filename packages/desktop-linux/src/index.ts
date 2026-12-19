@@ -251,6 +251,7 @@ export {
   callSessionX11Daemon,
   callX11DaemonSocket,
   detectX11DaemonBinary,
+  ensureSessionX11Daemon,
   isX11DaemonDisabled,
   requestSessionX11Daemon,
   requestX11DaemonSocket,

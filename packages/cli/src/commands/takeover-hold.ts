@@ -39,7 +39,8 @@ export function defaultSpawnWatchdog(handle: WatchdogLeaseRef): TakeoverWatchdog
 export function holdHumanLease(handle: HumanTakeoverHandle, options: {
   registryEnv: EnvLike;
   onLost(): void;
-  onRenew?(): void;
+  onRenew?(expiresAt?: string): void;
+  shouldRenew?(): boolean;
   spawnWatchdog?: SpawnWatchdogFn;
   /** Reuse a watchdog already armed during startup so only one runs (#369). */
   existingWatchdog?: TakeoverWatchdogHandle;
@@ -62,12 +63,16 @@ export function holdHumanLease(handle: HumanTakeoverHandle, options: {
   };
   const heartbeat = setInterval(() => {
     if (stopped || lost || renewing) return;
+    if (options.shouldRenew !== undefined && !options.shouldRenew()) {
+      lose();
+      return;
+    }
     renewing = true;
     void renewHumanTakeover(handle, options.registryEnv).then((lease) => {
       if (stopped || lost) return;
       if (lease === undefined) { lose(); return; }
       schedule(lease.expiresAt);
-      options.onRenew?.();
+      options.onRenew?.(lease.expiresAt);
     }).catch(lose).finally(() => { renewing = false; });
   }, handle.heartbeatMs);
   heartbeat.unref();

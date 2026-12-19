@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Brontes Remoto</title>
+<link rel="stylesheet" href="/assets/remote.css">
+<script type="module" src="/assets/remote.js"></script>
+</head>
+<body data-mode="watch">
+  <header id="topbar">
+    <button id="btn-sessions" type="button" class="pill" title="Sessões">
+      <span id="status-dot" class="dot"></span>
+      <span id="session-label">Brontes</span>
+    </button>
+    <div class="bar-actions">
+      <button id="btn-pointer-mode" type="button" class="pill ghost" hidden>Toque</button>
+      <button id="btn-keyboard" type="button" class="pill ghost" hidden>Teclado</button>
+      <button id="btn-control" type="button" class="pill ember" disabled>Assumir controle</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden role="status" aria-live="polite"></div>
+
+  <main id="stage" tabindex="0" aria-label="Tela da sessão Brontes">
+    <div id="viewport">
+      <canvas id="screen"></canvas>
+      <div id="virtual-cursor" hidden></div>
+      <div id="pulse-ring" hidden></div>
+    </div>
+    <div id="empty-state" class="empty-state">
+      <p id="empty-text">Conectando ao Brontes…</p>
+      <div class="empty-actions">
+        <button id="btn-empty-reconnect" type="button" class="pill ember" hidden>Reconectar</button>
+        <button id="btn-empty-create" type="button" class="pill ember" hidden>Abrir navegador no Lab</button>
+      </div>
+    </div>
+  </main>
+
+  <section id="kbd-bar" class="kbd-bar" hidden>
+    <form id="compose-form" class="compose-row">
+      <input id="compose-input" type="text" autocomplete="off" autocapitalize="none" placeholder="Digite ou cole texto para enviar…">
+      <button id="btn-paste" type="button" class="pill ghost">Colar</button>
+      <button type="submit" class="pill ember">Enviar</button>
+    </form>
+    <div id="quick-keys" class="quick-keys">
+      <button type="button" data-key="Escape">Esc</button>
+      <button type="button" data-key="Tab">Tab</button>
+      <button type="button" data-key="Return">Enter</button>
+      <button type="button" data-key="BackSpace">Apagar</button>
+      <button type="button" data-key="Left">←</button>
+      <button type="button" data-key="Up">↑</button>
+      <button type="button" data-key="Down">↓</button>
+      <button type="button" data-key="Right">→</button>
+      <button type="button" data-key="Alt+Left">Voltar</button>
+      <button type="button" data-key="Ctrl+l">Barra URL</button>
+      <button type="button" data-key="Ctrl+c">Copiar</button>
+      <button type="button" data-key="Ctrl+v">Ctrl+V</button>
+      <button type="button" data-key="Ctrl+w">Fechar aba</button>
+    </div>
+  </section>
+
+  <aside id="drawer" class="drawer" hidden>
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <strong>Sessões do Lab</strong>
+        <button id="btn-drawer-close" type="button" class="pill ghost">Fechar</button>
+      </div>
+      <form id="new-session-form" class="new-session">
+        <input id="new-url" type="url" placeholder="https://… (opcional)">
+        <div class="new-session-actions">
+          <button type="submit" data-type="browser" class="pill ember">Novo navegador</button>
+          <button type="button" id="btn-new-desktop" class="pill ghost">Novo desktop</button>
+        </div>
+      </form>
+      <ul id="session-list" class="session-list"></ul>
+    </div>
+  </aside>
+</body>
+</html>
