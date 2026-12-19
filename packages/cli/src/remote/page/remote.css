@@ -57,6 +57,12 @@ body[data-mode="control"] #topbar {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 0 0 auto;
+}
+
+#btn-sessions {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .pill {
@@ -110,8 +116,15 @@ body[data-mode="control"] #topbar {
 
 #session-label {
   max-width: 150px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 420px) {
+  #topbar { padding: 8px; gap: 6px; }
+  .bar-actions { gap: 4px; }
+  #topbar .pill { padding: 6px 10px; }
 }
 
 .banner {
