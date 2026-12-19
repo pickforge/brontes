@@ -742,30 +742,192 @@ fn label(button: Button, fullscreen: bool) -> &'static str {
         Button::Fullscreen if fullscreen => "Exit fullscreen",
         Button::Fullscreen => "Fullscreen",
         Button::Collapse => "Collapse",
-        Button::Close | Button::Expand | Button::ThumbnailTake | Button::Hide | Button::Show => "",
-        Button::TakeControl | Button::BannerTake => "Take control",
+        Button::Close => "Close",
+        Button::Expand => "Expand",
+        Button::Hide => "Hide",
+        Button::Show => "Show",
+        Button::TakeControl | Button::BannerTake | Button::ThumbnailTake => "Take control",
         Button::ReturnControl => "Return control",
         Button::Paste => "Paste",
         Button::HideRequest => "Hide request",
         Button::ShowRequest => "Show request",
-        Button::Learn => "Aprender",
+        Button::Learn => "Learn",
+    }
+}
+
+/// The tooltip name of an icon button. Text buttons have none.
+pub fn tooltip_label(button: Button, fullscreen: bool) -> Option<&'static str> {
+    match button {
+        Button::BannerTake | Button::HideRequest | Button::ShowRequest => None,
+        _ => Some(label(button, fullscreen)),
     }
 }
 
 /// Lucide stroke paths on its 24-unit grid for buttons drawn as icons.
-fn icon_paths(button: Button) -> Option<Vec<Vec<(f32, f32)>>> {
+fn icon_paths(button: Button, fullscreen: bool) -> Option<Vec<Vec<(f32, f32)>>> {
+    let line = |a: (f32, f32), b: (f32, f32)| vec![a, b];
     match button {
         // Lucide maximize-2.
         Button::Expand => Some(vec![
             vec![(15.0, 3.0), (21.0, 3.0), (21.0, 9.0)],
             vec![(9.0, 21.0), (3.0, 21.0), (3.0, 15.0)],
-            vec![(21.0, 3.0), (14.0, 10.0)],
-            vec![(3.0, 21.0), (10.0, 14.0)],
+            line((21.0, 3.0), (14.0, 10.0)),
+            line((3.0, 21.0), (10.0, 14.0)),
         ]),
+        Button::Fullscreen if fullscreen => Some(fullscreen_exit_icon()),
+        Button::Fullscreen => Some(fullscreen_icon()),
+        // Lucide minimize-2, the way back to the thumbnail.
+        Button::Collapse => Some(vec![
+            vec![(4.0, 14.0), (10.0, 14.0), (10.0, 20.0)],
+            vec![(20.0, 10.0), (14.0, 10.0), (14.0, 4.0)],
+            line((14.0, 10.0), (21.0, 3.0)),
+            line((3.0, 21.0), (10.0, 14.0)),
+        ]),
+        Button::Learn => Some(learn_icon()),
+        Button::Paste => Some(paste_icon()),
+        Button::ReturnControl => Some(return_icon()),
         Button::Show => Some(eye(false)),
         Button::Hide => Some(eye(true)),
         _ => None,
     }
+}
+
+/// Lucide minimize.
+fn fullscreen_exit_icon() -> Vec<Vec<(f32, f32)>> {
+    vec![
+        [
+            vec![(8.0, 3.0)],
+            arc((6.0, 6.0), 2.0, 0.0, 90.0),
+            vec![(3.0, 8.0)],
+        ]
+        .concat(),
+        [
+            vec![(21.0, 8.0)],
+            arc((18.0, 6.0), 2.0, 90.0, 180.0),
+            vec![(16.0, 3.0)],
+        ]
+        .concat(),
+        [
+            vec![(3.0, 16.0)],
+            arc((6.0, 18.0), 2.0, 270.0, 360.0),
+            vec![(8.0, 21.0)],
+        ]
+        .concat(),
+        [
+            vec![(16.0, 21.0)],
+            arc((18.0, 18.0), 2.0, 180.0, 270.0),
+            vec![(21.0, 16.0)],
+        ]
+        .concat(),
+    ]
+}
+
+/// Lucide maximize.
+fn fullscreen_icon() -> Vec<Vec<(f32, f32)>> {
+    vec![
+        [
+            vec![(8.0, 3.0)],
+            arc((5.0, 5.0), 2.0, 270.0, 180.0),
+            vec![(3.0, 8.0)],
+        ]
+        .concat(),
+        [
+            vec![(21.0, 8.0)],
+            arc((19.0, 5.0), 2.0, 0.0, -90.0),
+            vec![(16.0, 3.0)],
+        ]
+        .concat(),
+        [
+            vec![(3.0, 16.0)],
+            arc((5.0, 19.0), 2.0, 180.0, 90.0),
+            vec![(8.0, 21.0)],
+        ]
+        .concat(),
+        [
+            vec![(16.0, 21.0)],
+            arc((19.0, 19.0), 2.0, 90.0, 0.0),
+            vec![(21.0, 16.0)],
+        ]
+        .concat(),
+    ]
+}
+
+/// Lucide graduation-cap.
+fn learn_icon() -> Vec<Vec<(f32, f32)>> {
+    let line = |a: (f32, f32), b: (f32, f32)| vec![a, b];
+    vec![
+        vec![
+            (2.0, 10.0),
+            (12.0, 5.5),
+            (22.0, 10.0),
+            (12.0, 14.5),
+            (2.0, 10.0),
+        ],
+        line((22.0, 10.0), (22.0, 16.0)),
+        [
+            vec![(6.0, 12.5)],
+            (0..=12)
+                .map(|i| std::f32::consts::PI * (1.0 - i as f32 / 12.0))
+                .map(|a| (12.0 + 6.0 * a.cos(), 16.0 + 3.0 * a.sin()))
+                .collect(),
+            vec![(18.0, 12.5)],
+        ]
+        .concat(),
+    ]
+}
+
+/// Lucide clipboard.
+fn paste_icon() -> Vec<Vec<(f32, f32)>> {
+    vec![
+        rounded_box((8.0, 2.0), (16.0, 6.0), 1.0),
+        [
+            vec![(16.0, 4.0)],
+            arc((18.0, 6.0), 2.0, 270.0, 360.0),
+            arc((18.0, 20.0), 2.0, 0.0, 90.0),
+            arc((6.0, 20.0), 2.0, 90.0, 180.0),
+            arc((6.0, 6.0), 2.0, 180.0, 270.0),
+            vec![(8.0, 4.0)],
+        ]
+        .concat(),
+    ]
+}
+
+/// Lucide log-out: leave the session to the agent.
+fn return_icon() -> Vec<Vec<(f32, f32)>> {
+    let line = |a: (f32, f32), b: (f32, f32)| vec![a, b];
+    vec![
+        [
+            vec![(9.0, 21.0)],
+            arc((5.0, 19.0), 2.0, 90.0, 180.0),
+            arc((5.0, 5.0), 2.0, 180.0, 270.0),
+            vec![(9.0, 3.0)],
+        ]
+        .concat(),
+        vec![(16.0, 17.0), (21.0, 12.0), (16.0, 7.0)],
+        line((21.0, 12.0), (9.0, 12.0)),
+    ]
+}
+
+/// Points on a circle around `center` from `from` to `to` degrees, with
+/// y pointing down as on screen.
+fn arc(center: (f32, f32), radius: f32, from: f32, to: f32) -> Vec<(f32, f32)> {
+    (0..=6)
+        .map(|i| (from + (to - from) * i as f32 / 6.0).to_radians())
+        .map(|a| (center.0 + radius * a.cos(), center.1 + radius * a.sin()))
+        .collect()
+}
+
+/// A closed rectangle path with round corners.
+fn rounded_box(min: (f32, f32), max: (f32, f32), r: f32) -> Vec<(f32, f32)> {
+    let mut path = [
+        arc((max.0 - r, min.1 + r), r, 270.0, 360.0),
+        arc((max.0 - r, max.1 - r), r, 0.0, 90.0),
+        arc((min.0 + r, max.1 - r), r, 90.0, 180.0),
+        arc((min.0 + r, min.1 + r), r, 180.0, 270.0),
+    ]
+    .concat();
+    path.push(path[0]);
+    path
 }
 
 /// Lucide eye, or eye-off with its slash and the gap beside it.
@@ -963,10 +1125,8 @@ impl Bar {
         let mut row = |items: &[Button], y: i32| {
             let mut right = area.right() - margin;
             for &button in items {
-                let w = match button {
-                    Close | Expand | ThumbnailTake => height,
-                    _ => label_width(text, m, button, fullscreen),
-                };
+                // Every bar button is a round icon.
+                let w = height;
                 let x = right - w as i32;
                 if x < margin && !matches!(button, ReturnControl | Close) {
                     break;
@@ -1056,28 +1216,134 @@ fn draw_button(
     }
     let cx = r.x as f32 + r.w as f32 / 2.0;
     let cy = r.y as f32 + radius;
-    let icon_fg = if hover == Some(button) {
+    let icon_fg = if hover == Some(button) && !primary {
         palette::EMBER
     } else {
         fg
     };
+    let icon = (m.px(16.0), m.px(1.5));
     if button == Button::Close {
         let arm = m.px(4.5);
         canvas.line((cx - arm, cy - arm), (cx + arm, cy + arm), m.px(1.5), fg);
         canvas.line((cx - arm, cy + arm), (cx + arm, cy - arm), m.px(1.5), fg);
-    } else if button == Button::ThumbnailTake {
-        cursor::icon(canvas, (cx, cy), (m.px(16.0), m.px(1.5)), icon_fg);
-    } else if let Some(paths) = icon_paths(button) {
-        draw_icon(canvas, &paths, (cx, cy), (m.px(16.0), m.px(1.5)), icon_fg);
+    } else if matches!(button, Button::ThumbnailTake | Button::TakeControl) {
+        cursor::icon(canvas, (cx, cy), icon, icon_fg);
+    } else if let Some(paths) = icon_paths(button, fullscreen) {
+        draw_icon(canvas, &paths, (cx, cy), icon, icon_fg);
     } else {
-        let px = if button == Button::BannerTake {
-            m.px(17.0).min(r.w as f32 / 7.0)
+        draw_label(canvas, text, m, (button, r), fullscreen, fg);
+    }
+}
+
+/// Draws a text button's centered label.
+fn draw_label(
+    canvas: &mut Canvas,
+    text: &mut Text,
+    m: Metrics,
+    (button, r): (Button, Rect),
+    fullscreen: bool,
+    fg: u32,
+) {
+    let px = if button == Button::BannerTake {
+        m.px(17.0).min(r.w as f32 / 7.0)
+    } else {
+        m.font_px()
+    };
+    let label = label(button, fullscreen);
+    let w = text.width(label, px);
+    let cx = r.x as f32 + r.w as f32 / 2.0;
+    text.draw(
+        canvas,
+        label,
+        cx - w / 2.0,
+        r.y as f32 + r.h as f32 / 2.0,
+        px,
+        fg,
+    );
+}
+
+/// The name of an icon button in a small bubble beside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tooltip {
+    pub rect: Rect,
+    label: String,
+}
+
+impl Tooltip {
+    /// Places the bubble above or below `anchor`, toward the middle of
+    /// `bounds`, or beside it when neither fits. It stays inside `bounds`,
+    /// and is `None` when it would cover `anchor`.
+    pub fn layout(
+        anchor: Rect,
+        label: &str,
+        bounds: Rect,
+        m: Metrics,
+        text: &mut Text,
+    ) -> Option<Tooltip> {
+        let (pad, gap, inset) = (m.round(10.0), m.round(6.0) as i32, m.round(4.0));
+        let h = m.round(24.0);
+        let room = bounds.w.saturating_sub(2 * inset);
+        if bounds.h < h + 2 * inset || room < 2 * pad + h {
+            return None;
+        }
+        let font = m.font_px();
+        let label = fit_line(label, (room - 2 * pad) as f32, |s| text.width(s, font));
+        let w = ((text.width(&label, font) + 2.0 * pad as f32).ceil() as u32).min(room);
+        let (left, right) = (bounds.x + inset as i32, bounds.right() - (inset + w) as i32);
+        let (top, bottom) = (
+            bounds.y + inset as i32,
+            bounds.bottom() - (inset + h) as i32,
+        );
+        let above = anchor.y - gap - h as i32;
+        let below = anchor.bottom() + gap;
+        let center_y = anchor.y + anchor.h as i32 / 2;
+        let order = if center_y > bounds.y + bounds.h as i32 / 2 {
+            [above, below]
         } else {
-            m.font_px()
+            [below, above]
         };
-        let label = label(button, fullscreen);
-        let w = text.width(label, px);
-        text.draw(canvas, label, cx - w / 2.0, cy, px, fg);
+        let rect = if let Some(y) = order.into_iter().find(|y| (top..=bottom).contains(y)) {
+            let x = anchor.x + anchor.w as i32 / 2 - w as i32 / 2;
+            Rect::new(x.clamp(left, right), y, w, h)
+        } else {
+            let before = anchor.x - gap - w as i32;
+            let x = if before >= left {
+                before
+            } else {
+                anchor.right() + gap
+            };
+            let y = center_y - h as i32 / 2;
+            Rect::new(x.clamp(left, right), y.clamp(top, bottom), w, h)
+        };
+        // A bubble clamped over its own button would hide it.
+        let covers = rect.x < anchor.right()
+            && anchor.x < rect.right()
+            && rect.y < anchor.bottom()
+            && anchor.y < rect.bottom();
+        (!covers).then_some(Tooltip { rect, label })
+    }
+
+    /// Draws the bubble at `opacity` from 0.0 to 1.0.
+    pub fn draw(&self, canvas: &mut Canvas, m: Metrics, text: &mut Text, opacity: f32) {
+        let t = opacity.clamp(0.0, 1.0);
+        if t <= 0.0 {
+            return;
+        }
+        let r = self.rect;
+        let radius = r.h as f32 / 2.0;
+        canvas.rounded(r, radius, palette::SURFACE_2, (240.0 * t).round() as u8);
+        let hairline = (palette::HAIRLINE_STRONG as f32 * t).round() as u8;
+        canvas.rounded_outline(r, radius, m.px(1.0), palette::WHITE, hairline);
+        let font = m.font_px();
+        let w = text.width(&self.label, font);
+        let ink = blend(
+            palette::SURFACE_2,
+            palette::TEXT,
+            (255.0 * t).round() as u32,
+        );
+        let cx = r.x as f32 + r.w as f32 / 2.0;
+        let cy = r.y as f32 + radius;
+        text.draw(canvas, &self.label, (cx - w / 2.0).round(), cy, font, ink);
     }
 }
 
@@ -1689,7 +1955,7 @@ fn draw_strip_button(
     };
     let cx = r.x as f32 + r.w as f32 / 2.0;
     let cy = r.y as f32 + r.h as f32 / 2.0;
-    if let Some(paths) = icon_paths(button) {
+    if let Some(paths) = icon_paths(button, false) {
         let size = (metrics.px(14.0), metrics.px(1.5));
         draw_icon(canvas, &paths, (cx, cy), size, color);
     }
@@ -1980,9 +2246,16 @@ mod tests {
                     assert!(bar.buttons[..i]
                         .iter()
                         .all(|(_, other)| r.intersect(other).is_empty()));
+                    let label = tooltip_label(bar.buttons[i].0, false).expect("icon button");
+                    let tip = Tooltip::layout(*r, label, area, m, &mut text).unwrap();
+                    assert_eq!(tip.rect.intersect(&area), tip.rect, "{label} inside");
+                    assert!(
+                        tip.rect.intersect(r).is_empty(),
+                        "{label} clears its button"
+                    );
                 }
             }
-            let area = Rect::new(0, 0, m.round(140.0), m.round(200.0));
+            let area = Rect::new(0, 0, m.round(80.0), m.round(200.0));
             let narrow = Bar::layout(area, m, true, BarKind::Control, heading.as_ref(), &mut text);
             assert_eq!(narrow.buttons[0].0, ReturnControl);
             assert!(!narrow.buttons.iter().any(|b| b.0 == Paste));
@@ -2350,6 +2623,10 @@ mod tests {
         assert!(caption_end(&pill, &mut text) < pill_badge.rect.x as f32);
         assert!(pill.caption.contains("desk-1a2b3c"));
         assert_eq!(show_rect.intersect(&pill.rect), show_rect);
+        // The pill has no room above or below, so the tooltip sits beside Show.
+        let tip = Tooltip::layout(show_rect, "Show", pill.rect, metrics, &mut text).unwrap();
+        assert_eq!(tip.rect.intersect(&pill.rect), tip.rect);
+        assert!(tip.rect.right() < show_rect.x);
     }
 
     #[test]

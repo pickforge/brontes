@@ -398,9 +398,11 @@ impl Screen {
     }
 }
 
-/// Locate Paste to the left of the marble Return control pill.
+/// Locate Paste to the left of the marble Return control icon.
 pub fn paste_point(screen: &mut Screen, window: Placed) -> (u32, u32) {
     let y = window.h - 34;
+    // Below the icon strokes, the marble circle spans 12 px from its center.
+    let row = y + 10;
     let mut shot = screen.shot();
     assert!(
         wait_until(WAIT, || {
@@ -409,10 +411,12 @@ pub fn paste_point(screen: &mut Screen, window: Placed) -> (u32, u32) {
         }),
         "live lease fuse"
     );
-    let left = (window.w - 150..window.w - 20)
-        .find(|&x| near(at(&shot, window, x, y), MARBLE, 12))
+    // Scan from the right so the host pointer on Paste is never mistaken for it.
+    let right = (window.w - 150..window.w)
+        .rev()
+        .find(|&x| near(at(&shot, window, x, row), MARBLE, 12))
         .expect("Return control");
-    (left - 4 - 24, y)
+    (right - 12 - 36, y)
 }
 
 pub fn at(frame: &Frame, window: Placed, x: u32, y: u32) -> u32 {

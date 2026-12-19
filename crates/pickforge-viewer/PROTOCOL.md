@@ -85,7 +85,7 @@ fails.
 | `hidden` | `hidden` (boolean) | Thumbnail mode: `true` when the user hides the PiP card (pausing capture and showing the compact restore pill), `false` when restored. Never grants control or forwards input. |
 | `stackHiddenRequested` | `hidden` (boolean) | Thumbnail mode: user requested hiding or showing all PiP cards in this monitor's stack (`Shift+H`). Never grants control or forwards input. |
 | `controlAck` | `leaseId`, `state` (`"granted"` or `"revoked"`) | Viewer applied a `control` command. For `"revoked"`, sent after releasing held input, echoing `leaseId` (empty for `"unavailable"`). |
-| `learnRequested` | none | User pressed Aprender in the viewer bar to open Brontes Learn by Demonstration for this session. Never grants control or forwards input. |
+| `learnRequested` | none | User pressed Learn in the viewer bar to open Brontes Learn by Demonstration for this session. Never grants control or forwards input. |
 
 ## Commands (host to viewer)
 
@@ -129,16 +129,19 @@ fails.
   session id, a `+N` stack count pill on the front card of a collapsed stack, and a
   Hide/Show button. Hovering highlights the strip and 1 logical pixel border. Strip height
   is fixed so the host can stack collapsed viewers with every strip visible.
+- **Tooltips:** resting the pointer on an icon button for 500 ms shows its name in a bubble
+  inside the window. Leaving, clicking, or a mode change hides it at once. The attention
+  banner's Take control and the request card keep text buttons.
 - **Window title:** `<title> · <label> · Pickforge viewer`, omitting absent parts.
-- **Expanded:** 32 logical pixel top bar with Take control (when available) on the left and
-  Fullscreen, Collapse, and Close on the right. Remaining space shows the title and muted
-  session id (or label alone), truncating the title with an ellipsis first and hiding the
-  caption before any button. The controlling bar shows this caption too. Close emits
+- **Expanded:** round 32 logical pixel icon buttons: Fullscreen, Collapse, and Close at the
+  top right, and Learn and Take control (when available) at the bottom right. Remaining
+  space shows the title and muted session id (or label alone), truncating the title with
+  an ellipsis first and hiding the caption before any button. The controlling bar shows this caption too. Close emits
   `closed`. Esc collapses in watch mode.
-- **Controlling:** top bar shows Return control and Paste on the left, Fullscreen on the
-  right, and an ember underline. Narrow bars drop Fullscreen first, then Paste. All keys
-  but the paste shortcuts (including Esc) forward to the session, so Esc neither collapses
-  nor leaves fullscreen.
+- **Controlling:** the bottom gutter shows Fullscreen, Learn, Paste, and the marble Return
+  control icon at the right, and an ember underline. Narrow bars drop Fullscreen first,
+  then Learn and Paste. All keys but the paste shortcuts (including Esc) forward to the
+  session, so Esc neither collapses nor leaves fullscreen.
   Closing via the compositor returns control first. Pointer coordinates map through
   current scale and letterbox; clicks on the bar or letterbox stay in the viewer. A button
   pressed inside the image releases in the session wherever the pointer is released. Text

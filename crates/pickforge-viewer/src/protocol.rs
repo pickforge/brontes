@@ -80,7 +80,7 @@ pub enum Event {
     StackHiddenRequested {
         hidden: bool,
     },
-    /// User pressed Aprender in the viewer bar to open Brontes Learn by Demonstration.
+    /// User pressed Learn in the viewer bar to open Brontes Learn by Demonstration.
     LearnRequested,
 }
 

@@ -17,7 +17,7 @@ use crate::scale::Scaler;
 use crate::session_copy;
 use crate::ui::{
     self, cursor, palette, Banner, Bar, BarKind, Button, Canvas, Heading, Metrics, RequestCard,
-    StripState, StripStatus, Text, TitleStrip,
+    StripState, StripStatus, Text, TitleStrip, Tooltip,
 };
 use crate::{procstat, EXIT_DISPLAY, EXIT_NO_WINDOW_SYSTEM};
 use softbuffer::{Context, Surface};
@@ -63,6 +63,20 @@ const HOVER_ANIM_FRAME: Duration = Duration::from_millis(16);
 const SPIN_FRAME: Duration = Duration::from_millis(33);
 /// How long a thumbnail's activity dot stays lit after a live frame arrives (#535).
 const ACTIVITY_WINDOW: Duration = Duration::from_secs(2);
+/// A pointer resting this long on an icon button shows its name.
+const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+
+/// The tooltip of the icon button under the pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tip {
+    /// No icon button, or a click dismissed it until the pointer leaves.
+    Off,
+    Waiting {
+        button: Button,
+        due: Instant,
+    },
+    Shown(Button),
+}
 
 /// Eased 0.0..=1.0 transition for thumbnail hover highlight and border (#535).
 /// Sleeps completely once settled so idle viewers use zero CPU.
@@ -457,6 +471,10 @@ struct App {
     last_frame_at: Option<Instant>,
     activity_active: bool,
     redraw_since: Option<Instant>,
+    tip: Tip,
+    /// The shown tooltip and its fade in.
+    tooltip: Option<Tooltip>,
+    tip_fade: HoverAnim,
 
     exit: Option<i32>,
 }
@@ -549,6 +567,9 @@ impl App {
             last_frame_at: None,
             activity_active: false,
             redraw_since: None,
+            tip: Tip::Off,
+            tooltip: None,
+            tip_fade: HoverAnim::settled(0.0),
             exit: None,
         }
     }
@@ -1107,6 +1128,9 @@ impl App {
         }
         self.pressed = None;
         self.thumb_press = false;
+        if changed {
+            self.set_tip(Tip::Off);
+        }
         self.relayout();
         if changed {
             emit(&Event::Mode { mode });
@@ -1555,10 +1579,73 @@ impl App {
         if hover != self.hover {
             self.hover = hover;
             self.damage_all();
+            let fullscreen = self.mode == Mode::Fullscreen;
+            let icon = hover.filter(|&b| ui::tooltip_label(b, fullscreen).is_some());
+            self.set_tip(icon.map_or(Tip::Off, |button| Tip::Waiting {
+                button,
+                due: Instant::now() + TOOLTIP_DELAY,
+            }));
+        } else if self.tooltip.is_some() {
+            // A relayout can move the button under the pointer.
+            self.tooltip = self.layout_tooltip();
         }
     }
 
+    /// Hides the tooltip at once and waits for `tip`.
+    fn set_tip(&mut self, tip: Tip) {
+        self.tip = tip;
+        self.tip_fade.snap(0.0);
+        if let Some(old) = self.tooltip.take() {
+            self.damage_rows(old.rect.y, old.rect.bottom());
+        }
+    }
+
+    fn layout_tooltip(&mut self) -> Option<Tooltip> {
+        let Tip::Shown(button) = self.tip else {
+            return None;
+        };
+        let anchor = self
+            .bar
+            .iter()
+            .flat_map(|bar| bar.buttons.iter())
+            .chain(self.strip.iter().map(|strip| &strip.button))
+            .find(|(b, _)| *b == button)?
+            .1;
+        let label = ui::tooltip_label(button, self.mode == Mode::Fullscreen)?;
+        let bounds = Rect::new(0, 0, self.size.width, self.size.height);
+        Tooltip::layout(anchor, label, bounds, self.metrics, &mut self.text)
+    }
+
+    fn tick_tooltip(&mut self, now: Instant) -> Option<Instant> {
+        if let Tip::Waiting { button, due } = self.tip {
+            if now < due {
+                return Some(due);
+            }
+            self.tip = Tip::Shown(button);
+            self.tooltip = self.layout_tooltip();
+            if self.tooltip.is_none() {
+                self.tip = Tip::Off;
+                return None;
+            }
+            if self.reduced_motion {
+                self.tip_fade.snap(1.0);
+            } else {
+                self.tip_fade.set_target(1.0, now);
+            }
+            let rect = self.tooltip.as_ref()?.rect;
+            self.damage_rows(rect.y, rect.bottom());
+        }
+        let (changed, next) = self.tip_fade.tick(now);
+        if let Some(rect) = self.tooltip.as_ref().map(|t| t.rect).filter(|_| changed) {
+            self.damage_rows(rect.y, rect.bottom());
+        }
+        next
+    }
+
     fn on_mouse(&mut self, state: ElementState, button: MouseButton) {
+        if state == ElementState::Pressed {
+            self.set_tip(Tip::Off);
+        }
         if self.forward_button(state, button) {
             return;
         }
@@ -1581,6 +1668,7 @@ impl App {
     }
 
     fn press_thumbnail(&mut self, x: f64, y: f64) {
+        self.set_tip(Tip::Off);
         if self.user_hidden {
             self.thumb_press = true;
             return;
@@ -1611,6 +1699,7 @@ impl App {
     }
 
     fn press_bar(&mut self, x: f64, y: f64) {
+        self.set_tip(Tip::Off);
         if let Some(hit) = self.hit(x, y) {
             self.pressed = Some(hit);
             self.damage_all();
@@ -2255,6 +2344,10 @@ impl App {
             ui::draw_thumbnail_border(&mut canvas, frame, m, status, hover_t);
         }
         draw_lease_fuse(&mut canvas, frame, m, hold.map(|(_, f)| f));
+        if let Some(tooltip) = &self.tooltip {
+            canvas.clip = clip;
+            tooltip.draw(&mut canvas, m, &mut self.text, self.tip_fade.value);
+        }
         canvas.round_frame(frame, m.px(22.0));
     }
 }
@@ -2426,6 +2519,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.tick_pulse(now),
             self.tick_cursor(now),
             self.tick_hover(now),
+            self.tick_tooltip(now),
             self.tick_activity(now),
             self.tick_presence(now),
             self.tick_badge(now),
