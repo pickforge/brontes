@@ -80,7 +80,7 @@ function parseBounds(raw: FlutterInspectorNode["bounds"]): UnslopBounds | undefi
   return { x: raw.x, y: raw.y, width: raw.width, height: raw.height };
 }
 
-const CLICKABLE_WIDGET_RE = /(Button|InkWell|GestureDetector|Switch|Checkbox|Radio|ListTile|Tab|IconButton|FloatingActionButton)$/i;
+const CLICKABLE_WIDGET_RE = /(Button|InkWell|GestureDetector|Switch|Checkbox|Radio|Tab|IconButton|FloatingActionButton)$/i;
 const DISABLED_PROP_RE = /^(onPressed|onTap|onChanged|enabled)$/i;
 
 function extractDescendantLabel(node: FlutterInspectorNode, depth: number): string | undefined {
@@ -163,47 +163,42 @@ export function parseFlutterSummaryTree(
 }
 
 const RENDERFLEX_OVERFLOW_RE = /A RenderFlex overflowed by ([\d.]+) pixels on the (right|left|top|bottom)/i;
-const DART_URI_LOC_RE = /(file:\/\/[^\s)'"]+|package:([A-Za-z0-9_]+)\/([^\s:'")]+)|(?:^|[\s(])([A-Za-z0-9_./-]+\.dart)):(\d+)(?::(\d+))?/g;
-const HOST_PATH_RE = /file:\/\/[^\s)'"]+|(?<![A-Za-z0-9_.-])\/(?:[A-Za-z0-9_.%+-]+\/)+[A-Za-z0-9_.%+-]+/g;
+const DART_URI_LOC_RE = /(file:\/\/[^\n)'":]+?\.dart|package:([A-Za-z0-9_]+)\/([^\s:'")]+?\.dart)|(?:^|[\s(])([A-Za-z0-9_./-]+\.dart)):(\d+)(?::(\d+))?/g;
+const HOST_PATH_RE = /file:\/\/[^\n)'":]+?(?:\.[A-Za-z0-9]{1,8}|(?=[\s)'":]|$))|(?<![A-Za-z0-9_.:/-])\/(?:[^\s:'")/]+\/)+[^\s:'")/]+/g;
+
+function extractDartTarget(match: RegExpExecArray, appPackageName?: string): string | undefined {
+  const fullToken = match[1]!;
+  if (match[2] !== undefined && match[3] !== undefined) {
+    return appPackageName !== undefined && match[2] === appPackageName ? `lib/${match[3]}` : undefined;
+  }
+  if (fullToken.startsWith("file://")) return fullToken;
+  if (match[4] !== undefined && !match[4].startsWith("/")) return match[4];
+  return undefined;
+}
 
 function resolveDartUriMatch(
   match: RegExpExecArray,
   projectRoot?: string,
   appPackageName?: string,
 ): UnslopSourceLocation | undefined {
-  const fullToken = match[1]!;
-  const pkgName = match[2];
-  const pkgSubpath = match[3];
-  const relDart = match[4];
   const line = Number(match[5]);
   const col = match[6] === undefined ? undefined : Number(match[6]);
   if (!Number.isInteger(line) || line < 1) return undefined;
-
-  let rawTarget: string | undefined;
-  if (pkgName !== undefined && pkgSubpath !== undefined) {
-    if (appPackageName === undefined || pkgName !== appPackageName) return undefined;
-    rawTarget = `lib/${pkgSubpath}`;
-  } else if (fullToken.startsWith("file://")) {
-    rawTarget = fullToken;
-  } else if (relDart !== undefined) {
-    rawTarget = relDart;
-  }
-  if (rawTarget === undefined) return undefined;
-  const file = confineSourceFile(rawTarget, projectRoot);
+  const rawTarget = extractDartTarget(match, appPackageName);
+  const file = rawTarget === undefined ? undefined : confineSourceFile(rawTarget, projectRoot);
   if (file === undefined) return undefined;
-  return {
-    file,
-    line,
-    ...(col !== undefined && Number.isInteger(col) && col >= 1 ? { column: col } : {}),
-    confidence: "exact",
-  };
+  const out: UnslopSourceLocation = { file, line, confidence: "exact" };
+  if (col !== undefined && Number.isInteger(col) && col >= 1) out.column = col;
+  return out;
 }
 
 function sanitizeHostPaths(text: string, projectRoot?: string): string {
-  if (projectRoot === undefined) return text;
   return text.replace(HOST_PATH_RE, (token) => {
-    const confined = confineSourceFile(token, projectRoot);
-    return confined ?? "<external-path>";
+    if (projectRoot !== undefined) {
+      const confined = confineSourceFile(token, projectRoot);
+      if (confined !== undefined) return confined;
+    }
+    return "<external-path>";
   });
 }
 
@@ -215,19 +210,19 @@ export function parseFlutterRuntimeError(
 ): { kind: "overflow" | "runtime-error"; message: string; source?: UnslopSourceLocation } {
   const redacted = redactSecrets(rawMessage);
   const overflowMatch = RENDERFLEX_OVERFLOW_RE.exec(redacted);
+  const sanitized = sanitizeHostPaths(redacted, projectRoot);
   let source: UnslopSourceLocation | undefined;
   DART_URI_LOC_RE.lastIndex = 0;
-  for (let match = DART_URI_LOC_RE.exec(redacted); match !== null; match = DART_URI_LOC_RE.exec(redacted)) {
+  for (let match = DART_URI_LOC_RE.exec(sanitized); match !== null; match = DART_URI_LOC_RE.exec(sanitized)) {
     const candidate = resolveDartUriMatch(match, projectRoot, opts.appPackageName);
     if (candidate !== undefined) {
       source = candidate;
       break;
     }
   }
-  const safeMessage = sanitizeHostPaths(redacted, projectRoot).slice(0, 240);
   return {
     kind: overflowMatch !== null ? "overflow" : "runtime-error",
-    message: safeMessage,
+    message: sanitized.slice(0, 240),
     ...(source === undefined ? {} : { source }),
   };
 }

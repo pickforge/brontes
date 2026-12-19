@@ -172,6 +172,22 @@ function isValidLosslessFrame(frame: LosslessRgbaFrame): boolean {
   return frame.rgba.length === frame.width * frame.height * 4;
 }
 
+function regionIsFullyOpaque(
+  frame: LosslessRgbaFrame,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): boolean {
+  for (let y = y0; y < y1; y += 1) {
+    const rowBase = y * frame.width * 4;
+    for (let x = x0; x < x1; x += 1) {
+      if (frame.rgba[rowBase + x * 4 + 3] !== 255) return false;
+    }
+  }
+  return true;
+}
+
 function sampleRegionLuminances(
   frame: LosslessRgbaFrame,
   x0: number,
@@ -179,13 +195,19 @@ function sampleRegionLuminances(
   x1: number,
   y1: number,
 ): number[] | null {
-  const area = (x1 - x0) * (y1 - y0);
+  if (!regionIsFullyOpaque(frame, x0, y0, x1, y1)) return null;
+  const insetX = x1 - x0 >= 12 ? 2 : 0;
+  const insetY = y1 - y0 >= 12 ? 2 : 0;
+  const ix0 = x0 + insetX;
+  const iy0 = y0 + insetY;
+  const ix1 = x1 - insetX;
+  const iy1 = y1 - insetY;
+  const area = (ix1 - ix0) * (iy1 - iy0);
   const stride = Math.max(1, Math.ceil(Math.sqrt(area / MAX_CONTRAST_SAMPLES)));
   const lums: number[] = [];
-  for (let y = y0; y < y1; y += stride) {
-    for (let x = x0; x < x1; x += stride) {
+  for (let y = iy0; y < iy1; y += stride) {
+    for (let x = ix0; x < ix1; x += stride) {
       const idx = (y * frame.width + x) * 4;
-      if (frame.rgba[idx + 3] !== 255) return null;
       lums.push(relativeLuminance(frame.rgba[idx]!, frame.rgba[idx + 1]!, frame.rgba[idx + 2]!));
     }
   }
@@ -237,7 +259,10 @@ function intersectionArea(a: UnslopBounds, b: UnslopBounds): number {
   return ix * iy;
 }
 
-function boxContains(outer: UnslopBounds, inner: UnslopBounds): boolean {
+function boxStrictlyContains(outer: UnslopBounds, inner: UnslopBounds): boolean {
+  const outerArea = outer.width * outer.height;
+  const innerArea = inner.width * inner.height;
+  if (outerArea <= innerArea * 1.1) return false;
   return (
     outer.x <= inner.x &&
     outer.y <= inner.y &&
@@ -255,7 +280,7 @@ function hasValidBounds(node: UnslopNode): boolean {
 }
 
 function measureOverlapRatio(a: UnslopNode, b: UnslopNode): number | undefined {
-  if (boxContains(a.bounds!, b.bounds!) || boxContains(b.bounds!, a.bounds!)) return undefined;
+  if (boxStrictlyContains(a.bounds!, b.bounds!) || boxStrictlyContains(b.bounds!, a.bounds!)) return undefined;
   const minArea = Math.min(a.bounds!.width * a.bounds!.height, b.bounds!.width * b.bounds!.height);
   if (minArea <= 0) return undefined;
   const ratio = intersectionArea(a.bounds!, b.bounds!) / minArea;

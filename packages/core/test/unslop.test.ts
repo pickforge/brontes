@@ -88,6 +88,17 @@ describe("Brontes Unslop engine (#660)", () => {
     expect(report.findings.map((f) => f.nodeRef)).toEqual(["leftClip"]);
     expect(DEFAULT_UNSLOP_MATRIX.length).toBe(8);
 
+    // Coincident identical buttons must still fail overlap detection.
+    const coincident = evaluateUnslopSnapshot({
+      viewport: { width: 390, height: 844 },
+      boundsUnit: "logical",
+      nodes: [
+        { ref: "dup1", role: "button", label: "Buy", bounds: { x: 20, y: 20, width: 100, height: 48 }, clickable: true, framework: "react" },
+        { ref: "dup2", role: "button", label: "Sell", bounds: { x: 20, y: 20, width: 100, height: 48 }, clickable: true, framework: "react" },
+      ],
+    });
+    expect(coincident.checks.find((c) => c.name === "unslop:overlap")?.status).toBe("failed");
+
     expect(
       detectDeadControl({
         node: { ...nodes[0]!, enabled: false },
@@ -132,6 +143,14 @@ describe("Brontes Unslop engine (#660)", () => {
     expect(err.kind).toBe("overflow");
     expect(err.source).toEqual({ file: "lib/home.dart", line: 55, column: 7, confidence: "exact" });
     expect(err.message).not.toContain("/outside/secret/app.dart");
+
+    const fileFrame = parseFlutterRuntimeError(
+      "Exception at (file:///workspace/app/lib/main.dart:42:7)",
+      "/workspace/app",
+    );
+    expect(fileFrame.source).toEqual({ file: "lib/main.dart", line: 42, column: 7, confidence: "exact" });
+    const noRootErr = parseFlutterRuntimeError("Error at /home/dev/secret/x.dart:3");
+    expect(noRootErr.message).not.toContain("/home/dev/secret/x.dart");
 
     expect(BRONTES_SRC_ATTRIBUTE).toBe("data-brontes-src");
     const nextAttr = formatBrontesSourceAttr("app/(auth)/[slug]/page.tsx", 12, 4);

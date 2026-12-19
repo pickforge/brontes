@@ -1308,6 +1308,16 @@ fn react_and_react_native_packs_work_across_cli_doctor_init_and_evidence() {
     let dry_json: serde_json::Value = serde_json::from_slice(&dry.get_output().stdout).unwrap();
     assert_eq!(dry_json["plan"]["pack"]["name"], "pickforge-react");
 
+    // init --pack react-native --dry-run plans pickforge-react-native workflow targets
+    let rn_dry = pickforge(temp.path(), &["claude", "android", "adb"])
+        .args(["init", "--pack", "react-native", "--dry-run", "--json", "--project-dir"])
+        .arg(&react_app)
+        .assert()
+        .success();
+    let rn_dry_json: serde_json::Value =
+        serde_json::from_slice(&rn_dry.get_output().stdout).unwrap();
+    assert_eq!(rn_dry_json["plan"]["pack"]["name"], "pickforge-react-native");
+
     // doctor --pack react-native succeeds when Android tools exist
     let doc = pickforge(temp.path(), &["claude", "android", "adb"])
         .args(["doctor", "--pack", "react-native", "--json", "--project-dir"])
