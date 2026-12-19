@@ -31,15 +31,16 @@ let dirs: LabDirs;
 let lab: ConnectedLab;
 let adbLog: string;
 let sessionId: string;
+let sdkDir: string;
 
 beforeEach(async () => {
   dirs = makeLabDirs();
   adbLog = path.join(dirs.root, "adb.log");
-  const sdk = writeFakeAdbSdk(dirs.root, adbLog);
+  sdkDir = writeFakeAdbSdk(dirs.root, adbLog);
   sessionId = writeAndroidSessionRecord(dirs.home, dirs.projectDir);
   lab = await connectLab({
     projectDir: dirs.projectDir,
-    env: { PICKFORGE_HOME: dirs.home, PATH: dirs.binDir, ANDROID_HOME: sdk },
+    env: { PICKFORGE_HOME: dirs.home, PATH: dirs.binDir, ANDROID_HOME: sdkDir },
   });
 });
 
@@ -1499,8 +1500,8 @@ process.exit(0);
       sessionId,
       serial: FAKE_SERIAL,
       socketDir: daemonSocketDir,
-      env: { PICKFORGE_HOME: dirs.home, PATH: `${dirs.binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`, ANDROID_HOME: path.join(dirs.root, "sdk") },
-      sdk: null,
+      env: { PICKFORGE_HOME: dirs.home, PATH: `${dirs.binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`, ANDROID_HOME: sdkDir },
+      sdk: sdkDir,
     });
     try {
       const viaDaemon = parseToolJson(
