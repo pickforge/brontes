@@ -20,7 +20,7 @@ export interface ChezmoiCheckResult {
   reason?: string;
 }
 
-const UNMANAGED_RE = /not in source state|not managed/i;
+const UNMANAGED_RE = /not in source state|not in destination directory|not managed/i;
 
 export function findChezmoiBinary(env: EnvLike = process.env): string | undefined {
   for (const dir of (env.PATH ?? "").split(path.delimiter)) {

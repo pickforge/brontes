@@ -172,7 +172,8 @@ describe("BRONTES_MCP_PROFILE=compact and brontes_unslop (#661)", () => {
       expect(serialized).not.toContain("escape.dart");
       expect(serialized).not.toContain("/outside/secret.dart");
 
-      // Active clickable target with unchanged digests reports dead-control check failure.
+      // Active clickable target with unchanged digests reports dead-control check failure,
+      // matching original refs before redaction so colliding redacted refs never mask an enabled control.
       const deadRes = await conn.client.callTool({
         name: "brontes_unslop",
         arguments: {
@@ -180,17 +181,26 @@ describe("BRONTES_MCP_PROFILE=compact and brontes_unslop (#661)", () => {
           boundsUnit: "logical",
           nodes: [
             {
-              ref: "active-btn",
+              ref: "btn password=FIRST_SECRET",
+              role: "button",
+              label: "Disabled",
+              clickable: true,
+              enabled: false,
+              bounds: { x: 16, y: 16, width: 64, height: 48 },
+              framework: "flutter",
+            },
+            {
+              ref: "btn password=SECOND_SECRET",
               role: "button",
               label: "Save",
               clickable: true,
               enabled: true,
-              bounds: { x: 16, y: 16, width: 64, height: 48 },
+              bounds: { x: 16, y: 80, width: 64, height: 48 },
               framework: "flutter",
             },
           ],
           deadControl: {
-            targetRef: "active-btn",
+            targetRef: "btn password=SECOND_SECRET",
             beforeTreeDigest: "same",
             afterTreeDigest: "same",
             beforeFrameDigest: "same",
@@ -204,6 +214,7 @@ describe("BRONTES_MCP_PROFILE=compact and brontes_unslop (#661)", () => {
       expect(
         (deadBody.checks as Array<{ name: string; status: string }>).find((c) => c.name === "unslop:dead-control")?.status,
       ).toBe("failed");
+      expect(JSON.stringify(deadBody)).not.toContain("SECOND_SECRET");
     } finally {
       await conn.close();
     }

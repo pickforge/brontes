@@ -144,8 +144,8 @@ function sanitizeFlutterNode(
   counter: { visited: number },
 ): FlutterInspectorNode | undefined {
   if (depth > MAX_FLUTTER_DEPTH || counter.visited >= MAX_FLUTTER_VISITED) return undefined;
-  if (!isPlainRecord(raw)) return undefined;
   counter.visited += 1;
+  if (!isPlainRecord(raw)) return undefined;
   const out: FlutterInspectorNode = {
     valueId: asStr(raw.valueId, 120),
     description: asStr(raw.description, 400),
@@ -155,7 +155,7 @@ function sanitizeFlutterNode(
     bounds: sanitizeFlutterBounds(raw.bounds),
     properties: sanitizeFlutterProperties(raw.properties),
   };
-  if (Array.isArray(raw.children)) {
+  if (depth < MAX_FLUTTER_DEPTH && Array.isArray(raw.children)) {
     const kids: FlutterInspectorNode[] = [];
     for (const child of raw.children) {
       if (counter.visited >= MAX_FLUTTER_VISITED) break;
@@ -176,20 +176,25 @@ function redactDirectNode(node: UnslopNode): UnslopNode {
   };
 }
 
+interface CollectedNodeEntry {
+  rawRef: string;
+  node: UnslopNode;
+}
+
 async function confineNodes(
   nodes: readonly UnslopNode[],
   projectDir: string,
   realProjectDir: string,
-): Promise<UnslopNode[]> {
-  const out: UnslopNode[] = [];
+): Promise<CollectedNodeEntry[]> {
+  const out: CollectedNodeEntry[] = [];
   for (const rawNode of nodes) {
     const node = redactDirectNode(rawNode);
     const confined = await confineSourceLocation(node.source, projectDir, realProjectDir);
     if (confined === undefined) {
       const { source: _dropped, ...rest } = node;
-      out.push(rest);
+      out.push({ rawRef: rawNode.ref, node: rest });
     } else {
-      out.push({ ...node, source: confined });
+      out.push({ rawRef: rawNode.ref, node: { ...node, source: confined } });
     }
   }
   return out;
@@ -200,7 +205,7 @@ async function collectNodes(
   flutterTree: Record<string, unknown> | undefined,
   projectDir: string,
   realProjectDir: string,
-): Promise<UnslopNode[]> {
+): Promise<CollectedNodeEntry[]> {
   const combined: UnslopNode[] = nodes === undefined ? [] : [...nodes];
   if (flutterTree !== undefined) {
     const cleanTree = sanitizeFlutterNode(flutterTree, 0, { visited: 0 });
@@ -222,7 +227,7 @@ function redactFinding(finding: UnslopFinding): UnslopFinding {
 
 function evaluateDeadControlCheck(
   raw: z.infer<typeof deadControlSchema> | undefined,
-  nodes: readonly UnslopNode[],
+  entries: readonly CollectedNodeEntry[],
 ): { check: UnslopCheckSummary; finding: UnslopFinding | null } {
   if (raw === undefined) {
     return {
@@ -230,23 +235,24 @@ function evaluateDeadControlCheck(
       finding: null,
     };
   }
-  const targetRef = redactSecrets(raw.targetRef).slice(0, 120);
-  const target = nodes.find((n) => n.ref === targetRef);
-  if (target === undefined) {
+  const safeRef = redactSecrets(raw.targetRef).slice(0, 120);
+  const matched = entries.find((e) => e.rawRef === raw.targetRef);
+  if (matched === undefined) {
     return {
-      check: { name: "unslop:dead-control", status: "unknown", summary: `target node ${targetRef} not found in snapshot` },
+      check: { name: "unslop:dead-control", status: "unknown", summary: `target node ${safeRef} not found in snapshot` },
       finding: null,
     };
   }
+  const target = matched.node;
   if (target.clickable !== true) {
     return {
-      check: { name: "unslop:dead-control", status: "unknown", summary: `target node ${targetRef} is not marked clickable` },
+      check: { name: "unslop:dead-control", status: "unknown", summary: `target node ${safeRef} is not marked clickable` },
       finding: null,
     };
   }
   if (target.enabled === false) {
     return {
-      check: { name: "unslop:dead-control", status: "passed", summary: `target node ${targetRef} is disabled` },
+      check: { name: "unslop:dead-control", status: "passed", summary: `target node ${safeRef} is disabled` },
       finding: null,
     };
   }
@@ -308,7 +314,8 @@ export function registerUnslopTools(server: McpServer, ctx: ServerContext): void
     (args) =>
       runTool(async () => {
         const realProjectDir = await resolveRealProjectDir(ctx.projectDir);
-        const nodes = await collectNodes(args.nodes, args.flutterSummaryTree, ctx.projectDir, realProjectDir);
+        const collected = await collectNodes(args.nodes, args.flutterSummaryTree, ctx.projectDir, realProjectDir);
+        const nodes = collected.map((entry) => entry.node);
         const runtimeErrors =
           args.rawRuntimeErrors === undefined
             ? undefined
@@ -336,7 +343,7 @@ export function registerUnslopTools(server: McpServer, ctx: ServerContext): void
           runtimeErrors,
           maxFindings: limit,
         });
-        const dead = evaluateDeadControlCheck(args.deadControl, nodes);
+        const dead = evaluateDeadControlCheck(args.deadControl, collected);
         const checks = [...report.checks, dead.check];
         const counts = {
           passed: checks.filter((c) => c.status === "passed").length,

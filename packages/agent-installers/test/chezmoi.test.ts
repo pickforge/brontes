@@ -23,6 +23,7 @@ describe("chezmoi drift guard (#661)", () => {
     fs.mkdirSync(binDir, { recursive: true });
     const managedTarget = path.join(tmpRoot, "codex-config.toml");
     const unmanagedTarget = path.join(tmpRoot, "cursor-mcp.json");
+    const outsideHomeTarget = path.join(tmpRoot, "outside-home.toml");
     const errorTarget = path.join(tmpRoot, "broken-probe.toml");
     fs.writeFileSync(managedTarget, "# original managed\n", "utf8");
     fs.writeFileSync(errorTarget, "# original error\n", "utf8");
@@ -37,6 +38,10 @@ describe("chezmoi drift guard (#661)", () => {
         "fi",
         `if [ "$3" = ${JSON.stringify(unmanagedTarget)} ]; then`,
         '  echo "chezmoi: not in source state" >&2',
+        "  exit 1",
+        "fi",
+        `if [ "$3" = ${JSON.stringify(outsideHomeTarget)} ]; then`,
+        `  echo "chezmoi: ${outsideHomeTarget}: not in destination directory (/home/dev)" >&2`,
         "  exit 1",
         "fi",
         'echo "chezmoi: config broken" >&2',
@@ -81,9 +86,12 @@ describe("chezmoi drift guard (#661)", () => {
     expect(errRes.instructions).toContain("refusing to overwrite");
     expect(fs.readFileSync(errorTarget, "utf8")).toBe("# original error\n");
 
-    // Confirmed unmanaged target proceeds normally.
+    // Confirmed unmanaged target and outside-destination-directory target proceed normally.
     const cursorRes = await linkCursor(unmanagedTarget, env);
     expect(cursorRes.changed).toBe(true);
     expect(fs.existsSync(unmanagedTarget)).toBe(true);
+    expect((await checkChezmoiManaged(outsideHomeTarget, env)).status).toBe("unmanaged");
+    const outsideRes = await linkCodex(outsideHomeTarget, env);
+    expect(outsideRes.changed).toBe(true);
   });
 });
