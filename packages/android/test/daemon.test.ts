@@ -413,5 +413,44 @@ describe("Android resident daemon protocol (#657)", () => {
     } finally {
       await server.close();
     }
+
+    // Exercise detached startSessionAndroidDaemon + stopSessionAndroidDaemonProcess with a tiny fake CLI entry.
+    const fakeCli = path.join(tmpRoot, "fake-cli-daemon.mjs");
+    fs.writeFileSync(
+      fakeCli,
+      [
+        'import fs from "node:fs";',
+        'import net from "node:net";',
+        'import path from "node:path";',
+        'const home = process.env.PICKFORGE_HOME;',
+        'const sid = process.argv[process.argv.indexOf("--session") + 1];',
+        'const dir = path.join(home, "sessions", sid);',
+        'fs.mkdirSync(dir, { recursive: true, mode: 0o700 });',
+        'const sock = path.join(dir, "android-daemon.sock");',
+        'fs.rmSync(sock, { force: true });',
+        'const srv = net.createServer((c) => {',
+        '  c.on("data", (buf) => {',
+        '    const req = JSON.parse(buf.toString().trim());',
+        '    c.end(JSON.stringify({ ok: true }) + "\\n");',
+        '    if (req.op === "shutdown") srv.close(() => process.exit(0));',
+        '  });',
+        '});',
+        'srv.listen(sock, () => fs.chmodSync(sock, 0o600));',
+      ].join("\n"),
+    );
+    const spawned = await startSessionAndroidDaemon({
+      sessionId: session.id,
+      serial: "emulator-5554",
+      env,
+      registryEnv: env,
+      sdk: "/tmp/fake-sdk",
+      ownerPid: process.pid,
+      ownerStartTicks: 1,
+      cliEntry: fakeCli,
+    });
+    expect(spawned).toBeDefined();
+    expect(fs.existsSync(path.join(socketDir, ANDROID_DAEMON_STATE_NAME))).toBe(true);
+    await stopSessionAndroidDaemonProcess(session.id, env);
+    expect(fs.existsSync(path.join(socketDir, ANDROID_DAEMON_STATE_NAME))).toBe(false);
   });
 });

@@ -7,6 +7,7 @@ import {
   readActions,
   type EvidenceAction,
 } from "@pickforge/lab-core";
+import { startAndroidDaemonServer } from "@pickforge/lab-android";
 import {
   adbLogLines,
   connectLab,
@@ -1491,5 +1492,42 @@ process.exit(0);
       await lab.client.callTool({ name: "takeover_status", arguments: {} }),
     );
     expect(takeoverRes.ok).toBe(true);
+
+    // Exercise android_sequence through a live session Android daemon (success + epoch mismatch).
+    const daemonSocketDir = path.join(dirs.home, "sessions", sessionId);
+    const daemon = await startAndroidDaemonServer({
+      sessionId,
+      serial: FAKE_SERIAL,
+      socketDir: daemonSocketDir,
+      env: { PICKFORGE_HOME: dirs.home, PATH: `${dirs.binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`, ANDROID_HOME: path.join(dirs.root, "sdk") },
+      sdk: null,
+    });
+    try {
+      const viaDaemon = parseToolJson(
+        await lab.client.callTool({
+          name: "android_sequence",
+          arguments: {
+            session: sessionId,
+            steps: [{ kind: "tap", x: 10, y: 20 }, { kind: "wait", ms: 5 }],
+          },
+        }),
+      );
+      expect(viaDaemon.ok).toBe(true);
+      expect(viaDaemon.stepsCompleted).toBe(2);
+
+      const daemonMismatch = parseToolJson(
+        await lab.client.callTool({
+          name: "android_sequence",
+          arguments: {
+            session: sessionId,
+            expectedDisplayEpoch: "wrong-instance:99",
+            steps: [{ kind: "tap", x: 10, y: 20 }],
+          },
+        }),
+      );
+      expect(daemonMismatch.ok).toBe(false);
+    } finally {
+      await daemon.close();
+    }
   });
 });
