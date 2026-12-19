@@ -18,7 +18,7 @@ use serde::Serialize;
 #[command(
     name = "brontes",
     about = "Pickforge integration and evidence CLI for Linux x86_64 and macOS arm64",
-    after_help = "Packs: flutter (Dart MCP + Flutter workflow), android (Google Android CLI + workflow),\n       nextjs (Next.js 16+ runtime MCP + workflow), base (framework-neutral receipt and evidence).\nHarnesses: Claude Code, Codex and Pi (pi-mcp-adapter required for MCP packs).\nThe separate pickforge-lab is Linux-only; macOS has no lab support.\nSee https://github.com/pickforge/brontes#support-matrix",
+    after_help = "Packs: flutter (Dart MCP + Flutter workflow), android (Google Android CLI + workflow),\n       nextjs (Next.js 16+ runtime MCP + workflow), react (React 19 JSX source map + Unslop),\n       react-native (React Native mobile + Unslop), base (framework-neutral receipt and evidence).\nHarnesses: Claude Code, Codex and Pi (pi-mcp-adapter required for MCP packs).\nThe separate pickforge-lab is Linux-only; macOS has no lab support.\nSee https://github.com/pickforge/brontes#support-matrix",
     version,
     disable_help_subcommand = true
 )]
@@ -35,7 +35,7 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         project_dir: Option<PathBuf>,
         /// Choose a pack instead of detecting it from the project.
-        #[arg(long, value_name = "PACK", value_parser = ["flutter", "android", "nextjs", "base"])]
+        #[arg(long, value_name = "PACK", value_parser = ["flutter", "android", "nextjs", "react", "react-native", "base"])]
         pack: Option<String>,
         /// Emit machine-readable JSON.
         #[arg(long)]
@@ -46,13 +46,13 @@ enum Command {
         #[command(subcommand)]
         command: EvidenceCommand,
     },
-    /// Plan or apply a Pickforge integration (Flutter, Android, Next.js 16+, or base) for the selected harnesses.
+    /// Plan or apply a Pickforge integration (Flutter, Android, Next.js 16+, React, React Native, or base) for the selected harnesses.
     Init {
         /// Project directory (defaults to the current directory).
         #[arg(long, value_name = "PATH")]
         project_dir: Option<PathBuf>,
         /// Choose a pack instead of detecting it from the project.
-        #[arg(long, value_name = "PACK", value_parser = ["flutter", "android", "nextjs", "base"])]
+        #[arg(long, value_name = "PACK", value_parser = ["flutter", "android", "nextjs", "react", "react-native", "base"])]
         pack: Option<String>,
         /// Configure this harness. Repeat for additional harnesses.
         #[arg(long, value_name = "HARNESS", value_parser = ["claude-code", "codex", "pi"])]

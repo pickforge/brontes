@@ -11,6 +11,10 @@ import type { UnslopBounds, UnslopNode, UnslopSourceLocation } from "./unslop.js
  * host paths outside `projectRoot`.
  */
 
+const MAX_LABEL_CHARS = 120;
+const MAX_COMPONENT_CHARS = 80;
+const MAX_DESCENDANT_DEPTH = 6;
+
 export interface FlutterInspectorNode {
   valueId?: string;
   description?: string;
@@ -37,7 +41,9 @@ function confineSourceFile(rawFile: string, projectRoot?: string): string | unde
   }
   if (filePath === "") return undefined;
   if (projectRoot === undefined) {
-    return filePath.startsWith("/") ? path.basename(filePath) : filePath;
+    const normalized = filePath.replaceAll("\\", "/");
+    if (normalized.split("/").some((seg) => seg === "..")) return undefined;
+    return normalized.startsWith("/") ? path.posix.basename(normalized) : path.posix.normalize(normalized);
   }
   const absRoot = path.resolve(projectRoot);
   const absFile = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(absRoot, filePath);
@@ -75,28 +81,60 @@ function parseBounds(raw: FlutterInspectorNode["bounds"]): UnslopBounds | undefi
 }
 
 const CLICKABLE_WIDGET_RE = /(Button|InkWell|GestureDetector|Switch|Checkbox|Radio|ListTile|Tab|IconButton|FloatingActionButton)$/i;
+const DISABLED_PROP_RE = /^(onPressed|onTap|onChanged|enabled)$/i;
+
+function extractDescendantLabel(node: FlutterInspectorNode, depth: number): string | undefined {
+  if (node.textPreview !== undefined && node.textPreview.trim() !== "") {
+    return node.textPreview.trim();
+  }
+  if (depth <= 0 || node.children === undefined) return undefined;
+  for (const child of node.children) {
+    const found = extractDescendantLabel(child, depth - 1);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+function inferFlutterEnabled(node: FlutterInspectorNode): boolean | undefined {
+  for (const prop of node.properties ?? []) {
+    if (prop.name === undefined || !DISABLED_PROP_RE.test(prop.name)) continue;
+    const desc = (prop.description ?? "").trim().toLowerCase();
+    if (desc === "null" || desc === "false" || desc === "disabled") return false;
+    if (desc === "true" || desc === "enabled") return true;
+  }
+  return undefined;
+}
+
+function redactBounded(value: string | undefined, maxChars: number): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : redactSecrets(trimmed).slice(0, maxChars);
+}
 
 function buildFlutterNode(
   node: FlutterInspectorNode,
   seq: number,
   projectRoot?: string,
 ): UnslopNode | undefined {
-  const component = node.widgetRuntimeType ?? node.description;
+  const component = redactBounded(node.widgetRuntimeType ?? node.description, MAX_COMPONENT_CHARS);
   const source = parseCreationLocation(node.creationLocation, projectRoot);
-  const label = node.textPreview ? redactSecrets(node.textPreview) : undefined;
   const clickable = component !== undefined && CLICKABLE_WIDGET_RE.test(component);
+  const rawLabel = clickable ? extractDescendantLabel(node, MAX_DESCENDANT_DEPTH) : node.textPreview;
+  const label = redactBounded(rawLabel, MAX_LABEL_CHARS);
+  const enabled = inferFlutterEnabled(node);
   if (source === undefined && label === undefined && !clickable) return undefined;
-  return {
+  const out: UnslopNode = {
     ref: node.valueId ?? `f${seq}`,
     role: clickable ? "button" : "widget",
-    ...(label === undefined ? {} : { label }),
     bounds: parseBounds(node.bounds),
     clickable,
-    enabled: true,
     framework: "flutter",
-    ...(component === undefined ? {} : { component }),
-    ...(source === undefined ? {} : { source }),
   };
+  if (label !== undefined) out.label = label;
+  if (enabled !== undefined) out.enabled = enabled;
+  if (component !== undefined) out.component = component;
+  if (source !== undefined) out.source = source;
+  return out;
 }
 
 /** Flatten a Flutter Inspector summary tree into bounded, redacted `UnslopNode[]`. */
@@ -125,33 +163,71 @@ export function parseFlutterSummaryTree(
 }
 
 const RENDERFLEX_OVERFLOW_RE = /A RenderFlex overflowed by ([\d.]+) pixels on the (right|left|top|bottom)/i;
-const DART_LOC_RE = /(?:file:\/\/|package:[^/]+\/)?([A-Za-z0-9_./-]+\.dart):(\d+)(?::(\d+))?/;
+const DART_URI_LOC_RE = /(file:\/\/[^\s)'"]+|package:([A-Za-z0-9_]+)\/([^\s:'")]+)|(?:^|[\s(])([A-Za-z0-9_./-]+\.dart)):(\d+)(?::(\d+))?/g;
+const HOST_PATH_RE = /file:\/\/[^\s)'"]+|(?<![A-Za-z0-9_.-])\/(?:[A-Za-z0-9_.%+-]+\/)+[A-Za-z0-9_.%+-]+/g;
+
+function resolveDartUriMatch(
+  match: RegExpExecArray,
+  projectRoot?: string,
+  appPackageName?: string,
+): UnslopSourceLocation | undefined {
+  const fullToken = match[1]!;
+  const pkgName = match[2];
+  const pkgSubpath = match[3];
+  const relDart = match[4];
+  const line = Number(match[5]);
+  const col = match[6] === undefined ? undefined : Number(match[6]);
+  if (!Number.isInteger(line) || line < 1) return undefined;
+
+  let rawTarget: string | undefined;
+  if (pkgName !== undefined && pkgSubpath !== undefined) {
+    if (appPackageName === undefined || pkgName !== appPackageName) return undefined;
+    rawTarget = `lib/${pkgSubpath}`;
+  } else if (fullToken.startsWith("file://")) {
+    rawTarget = fullToken;
+  } else if (relDart !== undefined) {
+    rawTarget = relDart;
+  }
+  if (rawTarget === undefined) return undefined;
+  const file = confineSourceFile(rawTarget, projectRoot);
+  if (file === undefined) return undefined;
+  return {
+    file,
+    line,
+    ...(col !== undefined && Number.isInteger(col) && col >= 1 ? { column: col } : {}),
+    confidence: "exact",
+  };
+}
+
+function sanitizeHostPaths(text: string, projectRoot?: string): string {
+  if (projectRoot === undefined) return text;
+  return text.replace(HOST_PATH_RE, (token) => {
+    const confined = confineSourceFile(token, projectRoot);
+    return confined ?? "<external-path>";
+  });
+}
 
 /** Parse a `Flutter.Error` log line into a structured overflow or runtime error with Dart `file:line`. */
 export function parseFlutterRuntimeError(
   rawMessage: string,
   projectRoot?: string,
+  opts: { appPackageName?: string } = {},
 ): { kind: "overflow" | "runtime-error"; message: string; source?: UnslopSourceLocation } {
-  const safe = redactSecrets(rawMessage);
-  const overflowMatch = RENDERFLEX_OVERFLOW_RE.exec(safe);
-  const locMatch = DART_LOC_RE.exec(safe);
+  const redacted = redactSecrets(rawMessage);
+  const overflowMatch = RENDERFLEX_OVERFLOW_RE.exec(redacted);
   let source: UnslopSourceLocation | undefined;
-  if (locMatch !== null) {
-    const file = confineSourceFile(locMatch[1]!, projectRoot);
-    const line = Number(locMatch[2]);
-    const col = locMatch[3] === undefined ? undefined : Number(locMatch[3]);
-    if (file !== undefined && Number.isInteger(line) && line >= 1) {
-      source = {
-        file,
-        line,
-        ...(col !== undefined && Number.isInteger(col) && col >= 1 ? { column: col } : {}),
-        confidence: "exact",
-      };
+  DART_URI_LOC_RE.lastIndex = 0;
+  for (let match = DART_URI_LOC_RE.exec(redacted); match !== null; match = DART_URI_LOC_RE.exec(redacted)) {
+    const candidate = resolveDartUriMatch(match, projectRoot, opts.appPackageName);
+    if (candidate !== undefined) {
+      source = candidate;
+      break;
     }
   }
+  const safeMessage = sanitizeHostPaths(redacted, projectRoot).slice(0, 240);
   return {
     kind: overflowMatch !== null ? "overflow" : "runtime-error",
-    message: safe.slice(0, 240),
+    message: safeMessage,
     ...(source === undefined ? {} : { source }),
   };
 }

@@ -161,7 +161,7 @@ fn resolve_framework_check(
                 CheckStatus::Pass,
                 "React Native pack selected (--pack react-native)",
             ),
-            &[],
+            &ANDROID_TOOLS,
         ),
         Some(PackChoice::Base) => (
             Some("base".to_string()),

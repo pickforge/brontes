@@ -6,9 +6,9 @@ import { redactSecrets } from "./redact.js";
  * Principles (#350):
  * - Every finding is backed by measured tree, lossless pixel, or runtime-error
  *   evidence — never subjective LLM aesthetic scores.
- * - Any check lacking required inputs (e.g. no lossless pixels for contrast,
- *   no density for dp sizing) reports `unknown`, never `pass`.
- * - Labels are redacted before quoting or truncating.
+ * - Any check lacking required inputs (e.g. no lossless pixels, invalid scale,
+ *   no bounded nodes, omitted runtime errors) reports `unknown`, never `passed`.
+ * - Labels and components are redacted before quoting or truncating.
  */
 
 export type UnslopFramework =
@@ -47,6 +47,7 @@ export interface UnslopNode {
   clickable?: boolean;
   enabled?: boolean;
   focused?: boolean;
+  inScrollable?: boolean;
   framework: UnslopFramework;
   component?: string;
   source?: UnslopSourceLocation;
@@ -117,6 +118,10 @@ export interface DesignTokenPalette {
 
 export interface UnslopEvaluationInput {
   viewport: { width: number; height: number };
+  /** Coordinate unit of `viewport` and `nodes[].bounds` (default `"physical"`). */
+  boundsUnit?: "physical" | "logical";
+  /** Device pixel ratio required to map logical bounds onto a physical RGBA frame. */
+  pixelRatio?: number;
   densityDpi?: number | null;
   nodes: readonly UnslopNode[];
   frame?: LosslessRgbaFrame;
@@ -141,6 +146,7 @@ const LARGE_TEXT_PX = 24;
 const OVERLAP_RATIO_THRESHOLD = 0.25;
 const OVERFLOW_TOLERANCE_PX = 2;
 const DEFAULT_MAX_FINDINGS = 64;
+const MAX_CONTRAST_SAMPLES = 4096;
 
 function srgbToLinear(channel: number): number {
   const c = channel / 255;
@@ -159,37 +165,55 @@ export function contrastRatio(l1: number, l2: number): number {
   return (bright + 0.05) / (dark + 0.05);
 }
 
+function isValidLosslessFrame(frame: LosslessRgbaFrame): boolean {
+  if (!frame.lossless) return false;
+  if (!Number.isInteger(frame.width) || !Number.isInteger(frame.height)) return false;
+  if (frame.width <= 0 || frame.height <= 0) return false;
+  return frame.rgba.length === frame.width * frame.height * 4;
+}
+
+function sampleRegionLuminances(
+  frame: LosslessRgbaFrame,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): number[] | null {
+  const area = (x1 - x0) * (y1 - y0);
+  const stride = Math.max(1, Math.ceil(Math.sqrt(area / MAX_CONTRAST_SAMPLES)));
+  const lums: number[] = [];
+  for (let y = y0; y < y1; y += stride) {
+    for (let x = x0; x < x1; x += stride) {
+      const idx = (y * frame.width + x) * 4;
+      if (frame.rgba[idx + 3] !== 255) return null;
+      lums.push(relativeLuminance(frame.rgba[idx]!, frame.rgba[idx + 1]!, frame.rgba[idx + 2]!));
+    }
+  }
+  return lums;
+}
+
 /**
- * Sample foreground/background contrast ratio inside `bounds` from a lossless
- * RGBA buffer using 5th/95th luminance percentiles. Returns `null` when the
- * region is empty, out of frame, or uniform.
+ * Sample full-precision foreground/background contrast ratio inside `bounds`
+ * from an opaque lossless RGBA buffer. Returns `null` when invalid,
+ * transparent, out of frame, or uniform.
  */
 export function measureContrastFromRgba(
   frame: LosslessRgbaFrame,
   bounds: UnslopBounds,
 ): number | null {
-  if (!frame.lossless || frame.width <= 0 || frame.height <= 0) return null;
+  if (!isValidLosslessFrame(frame)) return null;
   const x0 = Math.max(0, Math.floor(bounds.x));
   const y0 = Math.max(0, Math.floor(bounds.y));
   const x1 = Math.min(frame.width, Math.ceil(bounds.x + bounds.width));
   const y1 = Math.min(frame.height, Math.ceil(bounds.y + bounds.height));
   if (x1 - x0 < 2 || y1 - y0 < 2) return null;
-  const stepX = Math.max(1, Math.floor((x1 - x0) / 32));
-  const stepY = Math.max(1, Math.floor((y1 - y0) / 32));
-  const lums: number[] = [];
-  for (let y = y0; y < y1; y += stepY) {
-    for (let x = x0; x < x1; x += stepX) {
-      const idx = (y * frame.width + x) * 4;
-      if (idx + 3 >= frame.rgba.length) continue;
-      lums.push(relativeLuminance(frame.rgba[idx]!, frame.rgba[idx + 1]!, frame.rgba[idx + 2]!));
-    }
-  }
-  if (lums.length < 4) return null;
+  const lums = sampleRegionLuminances(frame, x0, y0, x1, y1);
+  if (lums === null || lums.length < 4) return null;
   lums.sort((a, b) => a - b);
   const low = lums[Math.floor(lums.length * 0.05)]!;
   const high = lums[Math.min(lums.length - 1, Math.floor(lums.length * 0.95))]!;
   if (Math.abs(high - low) < 0.005) return null;
-  return Number(contrastRatio(high, low).toFixed(2));
+  return contrastRatio(high, low);
 }
 
 function normalizeHex(value: string): string | undefined {
@@ -203,8 +227,8 @@ function normalizeHex(value: string): string | undefined {
 
 function formatNodeTag(node: UnslopNode): string {
   const safeLabel = node.label ? redactSecrets(node.label).slice(0, 60) : "";
-  const base = node.component ?? node.role;
-  return safeLabel === "" ? `${base} (${node.ref})` : `${base} "${safeLabel}" (${node.ref})`;
+  const safeComp = redactSecrets(node.component ?? node.role).slice(0, 60);
+  return safeLabel === "" ? `${safeComp} (${node.ref})` : `${safeComp} "${safeLabel}" (${node.ref})`;
 }
 
 function intersectionArea(a: UnslopBounds, b: UnslopBounds): number {
@@ -213,35 +237,62 @@ function intersectionArea(a: UnslopBounds, b: UnslopBounds): number {
   return ix * iy;
 }
 
-function isActiveClickableWithBounds(node: UnslopNode): boolean {
-  if (node.clickable !== true || node.enabled === false) return false;
+function boxContains(outer: UnslopBounds, inner: UnslopBounds): boolean {
+  return (
+    outer.x <= inner.x &&
+    outer.y <= inner.y &&
+    outer.x + outer.width >= inner.x + inner.width &&
+    outer.y + outer.height >= inner.y + inner.height
+  );
+}
+
+function isActiveClickable(node: UnslopNode): boolean {
+  return node.clickable === true && node.enabled !== false;
+}
+
+function hasValidBounds(node: UnslopNode): boolean {
   return node.bounds !== undefined && node.bounds.width > 0 && node.bounds.height > 0;
 }
 
-function checkOverlaps(nodes: readonly UnslopNode[]): UnslopFinding[] {
-  const clickables = nodes.filter(isActiveClickableWithBounds);
+function measureOverlapRatio(a: UnslopNode, b: UnslopNode): number | undefined {
+  if (boxContains(a.bounds!, b.bounds!) || boxContains(b.bounds!, a.bounds!)) return undefined;
+  const minArea = Math.min(a.bounds!.width * a.bounds!.height, b.bounds!.width * b.bounds!.height);
+  if (minArea <= 0) return undefined;
+  const ratio = intersectionArea(a.bounds!, b.bounds!) / minArea;
+  return ratio >= OVERLAP_RATIO_THRESHOLD ? ratio : undefined;
+}
+
+function checkOverlaps(
+  nodes: readonly UnslopNode[],
+  limit: number,
+): { status: UnslopCheckStatus; findings: UnslopFinding[]; total: number } {
+  const clickables = nodes.filter((n) => isActiveClickable(n) && hasValidBounds(n));
+  if (clickables.length < 2) {
+    return { status: "unknown", findings: [], total: 0 };
+  }
   const findings: UnslopFinding[] = [];
+  let total = 0;
   for (let i = 0; i < clickables.length; i += 1) {
     const a = clickables[i]!;
-    const areaA = a.bounds!.width * a.bounds!.height;
     for (let j = i + 1; j < clickables.length; j += 1) {
       const b = clickables[j]!;
-      const overlap = intersectionArea(a.bounds!, b.bounds!);
-      const minArea = Math.min(areaA, b.bounds!.width * b.bounds!.height);
-      if (minArea > 0 && overlap / minArea >= OVERLAP_RATIO_THRESHOLD) {
+      const ratio = measureOverlapRatio(a, b);
+      if (ratio === undefined) continue;
+      total += 1;
+      if (findings.length < limit) {
         findings.push({
           kind: "overlap",
           nodeRef: a.ref,
           component: a.component,
           source: a.source,
           bounds: a.bounds,
-          measured: { overlapRatio: Number((overlap / minArea).toFixed(2)), otherRef: b.ref },
-          message: `Clickable target ${formatNodeTag(a)} overlaps ${formatNodeTag(b)} by ${Math.round((overlap / minArea) * 100)}%`,
+          measured: { overlapRatio: Number(ratio.toFixed(2)), otherRef: b.ref },
+          message: `Clickable target ${formatNodeTag(a)} overlaps ${formatNodeTag(b)} by ${Math.round(ratio * 100)}%`,
         });
       }
     }
   }
-  return findings;
+  return { status: total === 0 ? "passed" : "failed", findings, total };
 }
 
 function checkNodeOverflow(
@@ -252,93 +303,169 @@ function checkNodeOverflow(
   if (b === undefined) return undefined;
   const right = b.x + b.width;
   const bottom = b.y + b.height;
-  if (right <= viewport.width + OVERFLOW_TOLERANCE_PX && bottom <= viewport.height + OVERFLOW_TOLERANCE_PX) {
-    return undefined;
-  }
+  const horizClip = b.x < -OVERFLOW_TOLERANCE_PX || right > viewport.width + OVERFLOW_TOLERANCE_PX;
+  const vertClip =
+    node.inScrollable === true
+      ? false
+      : b.y < -OVERFLOW_TOLERANCE_PX || bottom > viewport.height + OVERFLOW_TOLERANCE_PX;
+  if (!horizClip && !vertClip) return undefined;
   return {
     kind: "overflow",
     nodeRef: node.ref,
     component: node.component,
     source: node.source,
     bounds: b,
-    measured: { right, bottom, viewportWidth: viewport.width, viewportHeight: viewport.height },
+    measured: { x: b.x, y: b.y, right, bottom, viewportWidth: viewport.width, viewportHeight: viewport.height },
     message: `${formatNodeTag(node)} overflows viewport (${viewport.width}x${viewport.height})`,
   };
 }
 
+function resolveTouchTargetDp(
+  bounds: UnslopBounds,
+  boundsUnit: "physical" | "logical",
+  densityDpi: number | null | undefined,
+): { wDp: number; hDp: number } | undefined {
+  if (boundsUnit === "logical") {
+    return { wDp: bounds.width, hDp: bounds.height };
+  }
+  if (densityDpi == null || !Number.isFinite(densityDpi) || densityDpi <= 0) return undefined;
+  return { wDp: (bounds.width * 160) / densityDpi, hDp: (bounds.height * 160) / densityDpi };
+}
+
 function checkNodeTouchSize(
   node: UnslopNode,
+  boundsUnit: "physical" | "logical",
   densityDpi: number | null | undefined,
-): UnslopFinding | undefined {
-  if (node.bounds === undefined || densityDpi == null || densityDpi <= 0) return undefined;
-  if (node.clickable !== true || node.enabled === false) return undefined;
-  const wDp = (node.bounds.width * 160) / densityDpi;
-  const hDp = (node.bounds.height * 160) / densityDpi;
-  if (wDp >= MIN_TOUCH_TARGET_DP && hDp >= MIN_TOUCH_TARGET_DP) return undefined;
+): { measured: boolean; finding?: UnslopFinding } {
+  if (!isActiveClickable(node) || !hasValidBounds(node)) return { measured: false };
+  const dp = resolveTouchTargetDp(node.bounds!, boundsUnit, densityDpi);
+  if (dp === undefined) return { measured: false };
+  if (dp.wDp >= MIN_TOUCH_TARGET_DP && dp.hDp >= MIN_TOUCH_TARGET_DP) return { measured: true };
   return {
-    kind: "small-touch-target",
+    measured: true,
+    finding: {
+      kind: "small-touch-target",
+      nodeRef: node.ref,
+      component: node.component,
+      source: node.source,
+      bounds: node.bounds,
+      measured: { widthDp: Number(dp.wDp.toFixed(1)), heightDp: Number(dp.hDp.toFixed(1)), minDp: MIN_TOUCH_TARGET_DP },
+      message: `${formatNodeTag(node)} touch target is ${dp.wDp.toFixed(1)}x${dp.hDp.toFixed(1)}dp (<${MIN_TOUCH_TARGET_DP}dp)`,
+    },
+  };
+}
+
+interface NodeGeometryResults {
+  overflow: UnslopFinding[];
+  boundedNodes: number;
+  touch: UnslopFinding[];
+  touchMeasured: number;
+  unlabeled: UnslopFinding[];
+  clickableCount: number;
+}
+
+function checkUnlabeledClickable(node: UnslopNode): UnslopFinding | undefined {
+  if (!isActiveClickable(node)) return undefined;
+  if (node.label !== undefined && node.label.trim() !== "") return undefined;
+  return {
+    kind: "unlabeled-clickable",
     nodeRef: node.ref,
     component: node.component,
     source: node.source,
     bounds: node.bounds,
-    measured: { widthDp: Number(wDp.toFixed(1)), heightDp: Number(hDp.toFixed(1)), minDp: MIN_TOUCH_TARGET_DP },
-    message: `${formatNodeTag(node)} touch target is ${wDp.toFixed(1)}x${hDp.toFixed(1)}dp (<${MIN_TOUCH_TARGET_DP}dp)`,
+    message: `Interactive ${formatNodeTag(node)} has no accessible label`,
   };
 }
 
-function checkOverflowAndTouch(
+function checkNodeGeometry(
   nodes: readonly UnslopNode[],
   viewport: { width: number; height: number },
+  boundsUnit: "physical" | "logical",
   densityDpi: number | null | undefined,
-): { overflow: UnslopFinding[]; touch: UnslopFinding[]; unlabeled: UnslopFinding[] } {
+): NodeGeometryResults {
   const overflow: UnslopFinding[] = [];
   const touch: UnslopFinding[] = [];
   const unlabeled: UnslopFinding[] = [];
+  let boundedNodes = 0;
+  let touchMeasured = 0;
+  let clickableCount = 0;
+
   for (const node of nodes) {
-    const ov = checkNodeOverflow(node, viewport);
-    if (ov !== undefined) overflow.push(ov);
-    const small = checkNodeTouchSize(node, densityDpi);
-    if (small !== undefined) touch.push(small);
-    if (node.clickable === true && node.enabled !== false && (!node.label || node.label.trim() === "")) {
-      unlabeled.push({
-        kind: "unlabeled-clickable",
-        nodeRef: node.ref,
-        component: node.component,
-        source: node.source,
-        bounds: node.bounds,
-        message: `Interactive ${formatNodeTag(node)} has no accessible label`,
-      });
+    if (hasValidBounds(node)) {
+      boundedNodes += 1;
+      const ov = checkNodeOverflow(node, viewport);
+      if (ov !== undefined) overflow.push(ov);
+    }
+    const touchRes = checkNodeTouchSize(node, boundsUnit, densityDpi);
+    if (touchRes.measured) touchMeasured += 1;
+    if (touchRes.finding !== undefined) touch.push(touchRes.finding);
+    if (isActiveClickable(node)) {
+      clickableCount += 1;
+      const missing = checkUnlabeledClickable(node);
+      if (missing !== undefined) unlabeled.push(missing);
     }
   }
-  return { overflow, touch, unlabeled };
+  return { overflow, boundedNodes, touch, touchMeasured, unlabeled, clickableCount };
+}
+
+function scaleBoundsForFrame(
+  bounds: UnslopBounds,
+  boundsUnit: "physical" | "logical",
+  pixelRatio: number | undefined,
+): UnslopBounds | undefined {
+  if (boundsUnit === "physical") return bounds;
+  if (pixelRatio === undefined || !Number.isFinite(pixelRatio) || pixelRatio <= 0) return undefined;
+  return {
+    x: bounds.x * pixelRatio,
+    y: bounds.y * pixelRatio,
+    width: bounds.width * pixelRatio,
+    height: bounds.height * pixelRatio,
+  };
+}
+
+function checkNodeContrast(
+  node: UnslopNode,
+  frame: LosslessRgbaFrame,
+  boundsUnit: "physical" | "logical",
+  pixelRatio: number | undefined,
+): { measured: boolean; finding?: UnslopFinding } {
+  if (!node.bounds || !node.label || node.label.trim() === "") return { measured: false };
+  const frameBounds = scaleBoundsForFrame(node.bounds, boundsUnit, pixelRatio);
+  if (frameBounds === undefined) return { measured: false };
+  const exactRatio = measureContrastFromRgba(frame, frameBounds);
+  if (exactRatio === null) return { measured: false };
+  const minRatio = (node.textSizePx ?? 14) >= LARGE_TEXT_PX ? LARGE_TEXT_CONTRAST_MIN : NORMAL_TEXT_CONTRAST_MIN;
+  if (exactRatio >= minRatio) return { measured: true };
+  const displayRatio = Number(exactRatio.toFixed(2));
+  return {
+    measured: true,
+    finding: {
+      kind: "contrast",
+      nodeRef: node.ref,
+      component: node.component,
+      source: node.source,
+      bounds: node.bounds,
+      measured: { ratio: displayRatio, minRatio },
+      message: `${formatNodeTag(node)} contrast ${displayRatio}:1 is below ${minRatio}:1`,
+    },
+  };
 }
 
 function checkContrast(
   nodes: readonly UnslopNode[],
   frame: LosslessRgbaFrame | undefined,
+  boundsUnit: "physical" | "logical",
+  pixelRatio: number | undefined,
 ): { status: UnslopCheckStatus; findings: UnslopFinding[]; measuredCount: number } {
-  if (frame === undefined || !frame.lossless) {
+  if (frame === undefined || !isValidLosslessFrame(frame)) {
     return { status: "unknown", findings: [], measuredCount: 0 };
   }
   const findings: UnslopFinding[] = [];
   let measuredCount = 0;
   for (const node of nodes) {
-    if (!node.bounds || !node.label || node.label.trim() === "") continue;
-    const ratio = measureContrastFromRgba(frame, node.bounds);
-    if (ratio === null) continue;
-    measuredCount += 1;
-    const minRatio = (node.textSizePx ?? 14) >= LARGE_TEXT_PX ? LARGE_TEXT_CONTRAST_MIN : NORMAL_TEXT_CONTRAST_MIN;
-    if (ratio < minRatio) {
-      findings.push({
-        kind: "contrast",
-        nodeRef: node.ref,
-        component: node.component,
-        source: node.source,
-        bounds: node.bounds,
-        measured: { ratio, minRatio },
-        message: `${formatNodeTag(node)} contrast ${ratio}:1 is below ${minRatio}:1`,
-      });
-    }
+    const res = checkNodeContrast(node, frame, boundsUnit, pixelRatio);
+    if (res.measured) measuredCount += 1;
+    if (res.finding !== undefined) findings.push(res.finding);
   }
   if (measuredCount === 0) return { status: "unknown", findings: [], measuredCount: 0 };
   return { status: findings.length === 0 ? "passed" : "failed", findings, measuredCount };
@@ -415,7 +542,11 @@ function checkTokenDrift(
   return { status: findings.length === 0 ? "passed" : "failed", findings };
 }
 
-/** Detect a dead interactive control when neither semantic tree nor lossless frame changed. */
+function isNonEmptyDigest(value: string): boolean {
+  return value.trim().length > 0;
+}
+
+/** Detect a dead interactive control when valid before/after tree and frame digests are unchanged. */
 export function detectDeadControl(params: {
   node: UnslopNode;
   beforeTreeDigest: string;
@@ -423,6 +554,9 @@ export function detectDeadControl(params: {
   beforeFrameDigest: string;
   afterFrameDigest: string;
 }): UnslopFinding | null {
+  if (!isActiveClickable(params.node)) return null;
+  if (!isNonEmptyDigest(params.beforeTreeDigest) || !isNonEmptyDigest(params.afterTreeDigest)) return null;
+  if (!isNonEmptyDigest(params.beforeFrameDigest) || !isNonEmptyDigest(params.afterFrameDigest)) return null;
   if (params.beforeTreeDigest !== params.afterTreeDigest) return null;
   if (params.beforeFrameDigest !== params.afterFrameDigest) return null;
   return {
@@ -435,27 +569,44 @@ export function detectDeadControl(params: {
   };
 }
 
-export function evaluateUnslopSnapshot(input: UnslopEvaluationInput): UnslopReport {
-  const { overflow, touch, unlabeled } = checkOverflowAndTouch(input.nodes, input.viewport, input.densityDpi);
-  const overlaps = checkOverlaps(input.nodes);
-  const contrast = checkContrast(input.nodes, input.frame);
-  const drift = checkTokenDrift(input.nodes, input.palette);
-  const runtimeFindings: UnslopFinding[] = (input.runtimeErrors ?? []).map((err) => ({
-    kind: err.kind ?? "runtime-error",
-    source: err.source,
-    message: redactSecrets(err.message).slice(0, 240),
-  }));
+function resolveFindingLimit(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw)) return DEFAULT_MAX_FINDINGS;
+  return Math.max(1, Math.min(1024, Math.floor(raw)));
+}
 
-  const checks: UnslopCheckSummary[] = [
-    {
-      name: "unslop:overflow",
-      status: overflow.length === 0 && !runtimeFindings.some((f) => f.kind === "overflow") ? "passed" : "failed",
-      summary: `${overflow.length} viewport overflow(s)`,
-    },
+function makeMeasuredCheck(
+  name: string,
+  measured: boolean,
+  failCount: number,
+  unknownSummary: string,
+  measuredSummary: string,
+): UnslopCheckSummary {
+  if (!measured) return { name, status: "unknown", summary: unknownSummary };
+  return { name, status: failCount === 0 ? "passed" : "failed", summary: measuredSummary };
+}
+
+function buildUnslopChecks(params: {
+  geom: NodeGeometryResults;
+  overlaps: { status: UnslopCheckStatus; total: number };
+  contrast: { status: UnslopCheckStatus; findings: UnslopFinding[]; measuredCount: number };
+  drift: { status: UnslopCheckStatus; findings: UnslopFinding[] };
+  runtimeObserved: boolean;
+  runtimeFindings: readonly UnslopFinding[];
+}): UnslopCheckSummary[] {
+  const { geom, overlaps, contrast, drift, runtimeObserved, runtimeFindings } = params;
+  const overflowFails = geom.overflow.length + runtimeFindings.filter((f) => f.kind === "overflow").length;
+  return [
+    makeMeasuredCheck(
+      "unslop:overflow",
+      geom.boundedNodes > 0 || runtimeObserved || overflowFails > 0,
+      overflowFails,
+      "no bounded nodes or runtime observations",
+      `${geom.overflow.length} viewport overflow(s)`,
+    ),
     {
       name: "unslop:overlap",
-      status: overlaps.length === 0 ? "passed" : "failed",
-      summary: `${overlaps.length} clickable overlap(s)`,
+      status: overlaps.status,
+      summary: overlaps.status === "unknown" ? "fewer than two bounded clickables" : `${overlaps.total} clickable overlap(s)`,
     },
     {
       name: "unslop:contrast",
@@ -465,42 +616,73 @@ export function evaluateUnslopSnapshot(input: UnslopEvaluationInput): UnslopRepo
           ? "no lossless text regions measured"
           : `${contrast.findings.length} low-contrast node(s) across ${contrast.measuredCount} measured`,
     },
-    {
-      name: "unslop:touch-target",
-      status: input.densityDpi == null ? "unknown" : touch.length === 0 ? "passed" : "failed",
-      summary: input.densityDpi == null ? "screen density unknown" : `${touch.length} small touch target(s)`,
-    },
-    {
-      name: "unslop:unlabeled-clickable",
-      status: unlabeled.length === 0 ? "passed" : "failed",
-      summary: `${unlabeled.length} unlabeled clickable(s)`,
-    },
+    makeMeasuredCheck(
+      "unslop:touch-target",
+      geom.touchMeasured > 0,
+      geom.touch.length,
+      "no scaled clickable targets measured",
+      `${geom.touch.length} small touch target(s)`,
+    ),
+    makeMeasuredCheck(
+      "unslop:unlabeled-clickable",
+      geom.clickableCount > 0,
+      geom.unlabeled.length,
+      "no active clickable controls observed",
+      `${geom.unlabeled.length} unlabeled clickable(s)`,
+    ),
     {
       name: "unslop:token-drift",
       status: drift.status,
       summary: drift.status === "unknown" ? "no design token palette or token metadata supplied" : `${drift.findings.length} off-token node(s)`,
     },
-    {
-      name: "unslop:runtime-errors",
-      status: runtimeFindings.length === 0 ? "passed" : "failed",
-      summary: `${runtimeFindings.length} runtime error(s)`,
-    },
+    makeMeasuredCheck(
+      "unslop:runtime-errors",
+      runtimeObserved,
+      runtimeFindings.length,
+      "runtime error log not observed",
+      `${runtimeFindings.length} runtime error(s)`,
+    ),
   ];
+}
 
-  const all = [...runtimeFindings, ...overflow, ...overlaps, ...contrast.findings, ...touch, ...unlabeled, ...drift.findings];
-  const limit = input.maxFindings ?? DEFAULT_MAX_FINDINGS;
-  const findings = all.slice(0, limit);
+export function evaluateUnslopSnapshot(input: UnslopEvaluationInput): UnslopReport {
+  const limit = resolveFindingLimit(input.maxFindings);
+  const boundsUnit = input.boundsUnit ?? "physical";
+  const geom = checkNodeGeometry(input.nodes, input.viewport, boundsUnit, input.densityDpi);
+  const overlaps = checkOverlaps(input.nodes, limit);
+  const contrast = checkContrast(input.nodes, input.frame, boundsUnit, input.pixelRatio);
+  const drift = checkTokenDrift(input.nodes, input.palette);
+  const runtimeObserved = input.runtimeErrors !== undefined;
+  const runtimeFindings: UnslopFinding[] = (input.runtimeErrors ?? []).map((err) => ({
+    kind: err.kind ?? "runtime-error",
+    source: err.source,
+    message: redactSecrets(err.message).slice(0, 240),
+  }));
+
+  const checks = buildUnslopChecks({ geom, overlaps, contrast, drift, runtimeObserved, runtimeFindings });
+  const nonOverlapTotal =
+    runtimeFindings.length + geom.overflow.length + contrast.findings.length + geom.touch.length + geom.unlabeled.length + drift.findings.length;
+  const totalFindings = nonOverlapTotal + overlaps.total;
+  const findings = [
+    ...runtimeFindings,
+    ...geom.overflow,
+    ...overlaps.findings,
+    ...contrast.findings,
+    ...geom.touch,
+    ...geom.unlabeled,
+    ...drift.findings,
+  ].slice(0, limit);
   const counts = {
     passed: checks.filter((c) => c.status === "passed").length,
     failed: checks.filter((c) => c.status === "failed").length,
     unknown: checks.filter((c) => c.status === "unknown").length,
   };
   return {
-    passed: counts.failed === 0,
+    passed: counts.failed === 0 && counts.passed > 0,
     counts,
     findings,
-    totalFindings: all.length,
-    truncated: all.length > limit,
+    totalFindings,
+    truncated: totalFindings > limit,
     checks,
   };
 }

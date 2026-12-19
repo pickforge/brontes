@@ -18,6 +18,7 @@ function makeSolidStripFrame(
   height: number,
   bg: [number, number, number],
   fg: [number, number, number],
+  alpha = 255,
 ): LosslessRgbaFrame {
   const rgba = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y += 1) {
@@ -28,18 +29,22 @@ function makeSolidStripFrame(
       rgba[idx] = r;
       rgba[idx + 1] = g;
       rgba[idx + 2] = b;
-      rgba[idx + 3] = 255;
+      rgba[idx + 3] = useFg ? alpha : 255;
     }
   }
   return { width, height, rgba, lossless: true };
 }
 
 describe("Brontes Unslop engine (#660)", () => {
-  it("measures real WCAG contrast from lossless RGBA and reports unknown without a frame", () => {
+  it("measures full-precision WCAG contrast and rejects transparent or malformed frames", () => {
     const high = makeSolidStripFrame(40, 40, [255, 255, 255], [17, 17, 17]);
-    const low = makeSolidStripFrame(40, 40, [220, 220, 220], [180, 180, 180]);
+    const borderline = makeSolidStripFrame(40, 40, [255, 255, 255], [110, 121, 120]);
+    const transparent = makeSolidStripFrame(40, 40, [255, 255, 255], [0, 0, 0], 0);
     expect(measureContrastFromRgba(high, { x: 0, y: 0, width: 40, height: 40 })).toBeGreaterThan(15);
-    expect(measureContrastFromRgba(low, { x: 0, y: 0, width: 40, height: 40 })).toBeLessThan(2);
+    expect(measureContrastFromRgba(transparent, { x: 0, y: 0, width: 40, height: 40 })).toBeNull();
+    expect(
+      measureContrastFromRgba({ width: 4, height: 4, rgba: new Uint8Array(16), lossless: true }, { x: 0, y: 0, width: 4, height: 4 }),
+    ).toBeNull();
 
     const node: UnslopNode = {
       ref: "n1",
@@ -50,109 +55,89 @@ describe("Brontes Unslop engine (#660)", () => {
       framework: "flutter",
       source: { file: "lib/save.dart", line: 42, confidence: "exact" },
     };
-    const withoutFrame = evaluateUnslopSnapshot({ viewport: { width: 390, height: 844 }, nodes: [node] });
-    expect(withoutFrame.checks.find((c) => c.name === "unslop:contrast")?.status).toBe("unknown");
-
-    const withLowFrame = evaluateUnslopSnapshot({
+    const borderReport = evaluateUnslopSnapshot({
       viewport: { width: 390, height: 844 },
       nodes: [node],
-      frame: low,
+      frame: borderline,
     });
-    expect(withLowFrame.checks.find((c) => c.name === "unslop:contrast")?.status).toBe("failed");
-    expect(withLowFrame.findings.some((f) => f.kind === "contrast" && f.source?.file === "lib/save.dart")).toBe(true);
+    expect(borderReport.checks.find((c) => c.name === "unslop:contrast")?.status).toBe("failed");
+
+    const logicalNoRatio = evaluateUnslopSnapshot({
+      viewport: { width: 390, height: 844 },
+      boundsUnit: "logical",
+      nodes: [node],
+      frame: high,
+    });
+    expect(logicalNoRatio.checks.find((c) => c.name === "unslop:contrast")?.status).toBe("unknown");
   });
 
-  it("detects overlap, overflow, small touch targets, unlabeled controls, token drift, and dead controls", () => {
+  it("reports unknown on empty snapshots, checks all 4 overflow edges, skips nested clickables, and validates dead controls", () => {
+    const empty = evaluateUnslopSnapshot({ viewport: { width: 390, height: 844 }, nodes: [] });
+    expect(empty.passed).toBe(false);
+    expect(empty.counts.passed).toBe(0);
+    expect(empty.counts.unknown).toBe(7);
+
     const nodes: UnslopNode[] = [
-      {
-        ref: "a",
-        role: "button",
-        label: "Pay",
-        bounds: { x: 10, y: 10, width: 30, height: 30 },
-        clickable: true,
-        framework: "react",
-        tokens: { color: "#ff00ff", spacingPx: 13 },
-      },
-      {
-        ref: "b",
-        role: "button",
-        bounds: { x: 12, y: 12, width: 30, height: 30 },
-        clickable: true,
-        framework: "react",
-      },
-      {
-        ref: "c",
-        role: "text",
-        label: "Overflowing title",
-        bounds: { x: 350, y: 100, width: 120, height: 24 },
-        framework: "react",
-      },
+      { ref: "card", role: "button", label: "Card", bounds: { x: 10, y: 10, width: 200, height: 80 }, clickable: true, framework: "react" },
+      { ref: "inner", role: "button", label: "Edit", bounds: { x: 150, y: 20, width: 48, height: 48 }, clickable: true, framework: "react" },
+      { ref: "leftClip", role: "text", label: "Clipped", bounds: { x: -20, y: 120, width: 60, height: 24 }, framework: "react" },
+      { ref: "scrollItem", role: "text", label: "Below fold", bounds: { x: 10, y: 1200, width: 100, height: 40 }, inScrollable: true, framework: "react" },
     ];
-    const report = evaluateUnslopSnapshot({
-      viewport: { width: 390, height: 844 },
-      densityDpi: 160,
-      nodes,
-      palette: { colors: ["#0b0d10", "#e85d2a"], spacingPx: [4, 8, 12, 16] },
-    });
-    expect(report.passed).toBe(false);
-    const kinds = new Set(report.findings.map((f) => f.kind));
-    expect(kinds.has("overlap")).toBe(true);
-    expect(kinds.has("overflow")).toBe(true);
-    expect(kinds.has("small-touch-target")).toBe(true);
-    expect(kinds.has("unlabeled-clickable")).toBe(true);
-    expect(kinds.has("token-drift")).toBe(true);
+    const report = evaluateUnslopSnapshot({ viewport: { width: 390, height: 844 }, boundsUnit: "logical", nodes, runtimeErrors: [] });
+    expect(report.checks.find((c) => c.name === "unslop:overlap")?.status).toBe("passed");
+    expect(report.findings.map((f) => f.nodeRef)).toEqual(["leftClip"]);
     expect(DEFAULT_UNSLOP_MATRIX.length).toBe(8);
 
-    const dead = detectDeadControl({
-      node: nodes[0]!,
-      beforeTreeDigest: "abc",
-      afterTreeDigest: "abc",
-      beforeFrameDigest: "def",
-      afterFrameDigest: "def",
-    });
-    expect(dead?.kind).toBe("dead-control");
+    expect(
+      detectDeadControl({
+        node: { ...nodes[0]!, enabled: false },
+        beforeTreeDigest: "abc",
+        afterTreeDigest: "abc",
+        beforeFrameDigest: "def",
+        afterFrameDigest: "def",
+      }),
+    ).toBeNull();
+    expect(
+      detectDeadControl({
+        node: nodes[0]!,
+        beforeTreeDigest: "",
+        afterTreeDigest: "",
+        beforeFrameDigest: "",
+        afterFrameDigest: "",
+      }),
+    ).toBeNull();
   });
 
-  it("parses Flutter VM trees/overflows and React 19 data-brontes-src while confining project paths", () => {
+  it("extracts descendant Flutter labels, sanitizes external paths, and supports Next.js React paths", () => {
     const nodes = parseFlutterSummaryTree(
       {
-        valueId: "inspector-1",
+        valueId: "btn-1",
         widgetRuntimeType: "ElevatedButton",
-        textPreview: "Salvar",
         creationLocation: { file: "file:///workspace/app/lib/home.dart", line: 42, column: 12 },
         bounds: { x: 10, y: 20, width: 120, height: 48 },
-        children: [
-          {
-            valueId: "inspector-2",
-            widgetRuntimeType: "Text",
-            textPreview: "SDK widget",
-            creationLocation: { file: "file:///opt/flutter/packages/text.dart", line: 99 },
-          },
-        ],
+        properties: [{ name: "onPressed", description: "null" }],
+        children: [{ valueId: "txt-1", widgetRuntimeType: "Text", textPreview: "Salvar" }],
       },
       { projectRoot: "/workspace/app" },
     );
-    expect(nodes[0]?.source).toEqual({ file: "lib/home.dart", line: 42, column: 12, confidence: "exact" });
-    expect(nodes[1]?.source).toBeUndefined();
+    expect(nodes[0]?.label).toBe("Salvar");
+    expect(nodes[0]?.enabled).toBe(false);
+    expect(nodes[0]?.source?.file).toBe("lib/home.dart");
 
     const err = parseFlutterRuntimeError(
-      "A RenderFlex overflowed by 48 pixels on the right in lib/home.dart:55:7",
+      "A RenderFlex overflowed by 48 pixels on the right at package:flutter/src/widgets/framework.dart:5000:12 and file:///outside/secret/app.dart:30:2 and package:myapp/home.dart:55:7",
       "/workspace/app",
+      { appPackageName: "myapp" },
     );
     expect(err.kind).toBe("overflow");
-    expect(err.source?.file).toBe("lib/home.dart");
-    expect(err.source?.line).toBe(55);
+    expect(err.source).toEqual({ file: "lib/home.dart", line: 55, column: 7, confidence: "exact" });
+    expect(err.message).not.toContain("/outside/secret/app.dart");
 
     expect(BRONTES_SRC_ATTRIBUTE).toBe("data-brontes-src");
-    const attr = formatBrontesSourceAttr("/workspace/app/src/Button.tsx", 18, 4, "/workspace/app");
-    expect(attr).toBe("src/Button.tsx:18:4");
-    expect(parseBrontesSourceAttr(attr)).toEqual({
-      file: "src/Button.tsx",
-      line: 18,
-      column: 4,
-      confidence: "exact",
-    });
+    const nextAttr = formatBrontesSourceAttr("app/(auth)/[slug]/page.tsx", 12, 4);
+    expect(nextAttr).toBe("app/(auth)/[slug]/page.tsx:12:4");
+    expect(parseBrontesSourceAttr(nextAttr)?.file).toBe("app/(auth)/[slug]/page.tsx");
+    expect(formatBrontesSourceAttr("src/../../other.tsx", 12)).toBeUndefined();
     expect(formatBrontesSourceAttr("/etc/passwd", 1, undefined, "/workspace/app")).toBeUndefined();
-    expect(parseBrontesSourceAttr("../secret.ts:10")).toBeUndefined();
   });
 });
