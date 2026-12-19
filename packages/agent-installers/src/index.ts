@@ -109,7 +109,9 @@ export {
   checkChezmoiManaged,
   findChezmoiBinary,
   maybeChezmoiSnippetResult,
+  maybeChezmoiUnlinkResult,
   type ChezmoiCheckResult,
+  type ChezmoiCheckStatus,
 } from "./chezmoi.js";
 
 export {

@@ -10,7 +10,7 @@ import { registerTakeoverTools } from "./takeover.js";
 /**
  * Compact target-polymorphic MCP surface (`BRONTES_MCP_PROFILE=compact`, #661).
  *
- * Collapses the ~50 full-profile Brontes tools into 7 compact verbs
+ * Collapses the full-profile Brontes tools into 7 compact verbs
  * (`brontes_session`, `brontes_observe`, `brontes_act`, `brontes_wait`,
  * `brontes_takeover`, `brontes_evidence`, `brontes_unslop`) plus
  * `request_user_input`, while validating every forwarded payload through the
@@ -19,7 +19,7 @@ import { registerTakeoverTools } from "./takeover.js";
  * invariants.
  */
 
-interface CapturedTool {
+export interface CapturedTool {
   schema: Record<string, z.ZodTypeAny>;
   handler: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult> | CallToolResult;
 }
@@ -73,7 +73,6 @@ const ACT_MAP: Record<"desktop" | "android", Record<string, string>> = {
     launch_app: "android_launch_app",
     device_state: "android_device_state",
     run_adb: "android_run_adb",
-    sequence: "android_sequence",
   },
 };
 
@@ -89,7 +88,21 @@ const EVIDENCE_MAP: Record<string, string> = {
   outcome: "evidence_outcome",
 };
 
-function captureCanonicalTools(ctx: ServerContext): Map<string, CapturedTool> {
+/** Return every canonical tool name referenced by the compact dispatch maps. */
+export function listMappedCanonicalTools(): string[] {
+  return [
+    ...Object.values(SESSION_MAP),
+    ...Object.values(OBSERVE_MAP.desktop),
+    ...Object.values(OBSERVE_MAP.android),
+    ...Object.values(ACT_MAP.desktop),
+    ...Object.values(ACT_MAP.android),
+    "desktop_wait",
+    ...Object.values(TAKEOVER_MAP),
+    ...Object.values(EVIDENCE_MAP),
+  ];
+}
+
+export function captureCanonicalTools(ctx: ServerContext): Map<string, CapturedTool> {
   const captured = new Map<string, CapturedTool>();
   const proxy = {
     registerTool(
@@ -151,7 +164,7 @@ function registerCompactCoreVerbs(
     {
       title: "Manage Brontes sessions",
       description:
-        "Create, inspect, title, destroy sessions, or list browser profiles (actions: create, status, title, destroy, profiles).",
+        "Session lifecycle. Actions: create ({type, title?, width?, height?, avdName?, url?, profile?}), status ({session?}), title ({session?, title}), destroy ({session}), profiles ({}).",
       inputSchema: {
         action: z.enum(["create", "status", "title", "destroy", "profiles"]),
         params: paramsField,
@@ -172,7 +185,7 @@ function registerCompactCoreVerbs(
     {
       title: "Observe a Brontes target",
       description:
-        "Inspect desktop (screenshot, region, windows) or android (screenshot, ui_tree, logcat).",
+        "Inspect desktop: screenshot ({session?, out?, runSlug?, inline?}), region ({session?, x, y, width, height}), windows ({session?}). Inspect android: screenshot ({session?, serial?, out?, runSlug?}), ui_tree ({session?, serial?, maxChars?}), logcat ({session?, serial?, clear?, lines?}).",
       inputSchema: {
         target: z.enum(["desktop", "android"]),
         kind: z.enum(["screenshot", "region", "windows", "ui_tree", "logcat"]),
@@ -193,7 +206,8 @@ function registerCompactCoreVerbs(
     "brontes_wait",
     {
       title: "Wait for a Brontes visual condition",
-      description: "Wait for a desktop display to change or settle (delegates to desktop_wait).",
+      description:
+        "Wait for a desktop display to change or settle. Params: {session?, mode?, timeoutMs?, baseline?, intervalMs?}.",
       inputSchema: {
         target: z.enum(["desktop"]).default("desktop"),
         params: paramsField,
@@ -219,7 +233,7 @@ function registerCompactActAndMetaVerbs(
     {
       title: "Act on a Brontes target",
       description:
-        "Execute an interaction on desktop (click, double_click, move, drag, scroll, type, key, focus, launch, exec, sequence, steer, record_start, record_stop) or android (start, tap, swipe, type, back, home, install_apk, launch_app, device_state, run_adb, sequence).",
+        "Desktop actions: click/double_click/move: {session?, x, y}; drag: {session?, fromX, fromY, toX, toY}; scroll: {session?, deltaX?, deltaY?, x?, y?}; type: {session?, text}; key: {session?, key}; focus: {session?, windowId}; launch: {session?, command, args?, waitWindow?}; exec: {session?, command, args?}; sequence: {session?, steps}; steer: {session?, ...}; record_start/record_stop: {session?}. Android actions: start: {avdName?}; tap: {session?, serial?, x, y}; swipe: {session?, serial?, fromX, fromY, toX, toY, durationMs?}; type: {session?, serial?, text}; back/home: {session?, serial?}; install_apk: {session?, serial?, apkPath}; launch_app: {session?, serial?, packageName}; device_state: {session?, serial?, ...}; run_adb: {session?, serial?, args}.",
       inputSchema: {
         target: z.enum(["desktop", "android"]),
         action: z.enum([
@@ -264,7 +278,8 @@ function registerCompactActAndMetaVerbs(
     "brontes_takeover",
     {
       title: "Coordinate human takeover",
-      description: "Request, check status, or wait for human control return (actions: request, status, wait).",
+      description:
+        "Human control handoff. Actions: request ({session?, message, timeoutMs?}), status ({session?}), wait ({session?, timeoutMs?}).",
       inputSchema: {
         action: z.enum(["request", "status", "wait"]),
         params: paramsField,
@@ -284,7 +299,8 @@ function registerCompactActAndMetaVerbs(
     "brontes_evidence",
     {
       title: "Inspect or record Brontes evidence",
-      description: "List artifacts, write an artifact report, or record an evidence outcome (actions: list, report, outcome).",
+      description:
+        "Evidence runs. Actions: list ({runId?}), report ({runId}), outcome ({runId, verdict, summary, inspectedScreenshots?, checks?}).",
       inputSchema: {
         action: z.enum(["list", "report", "outcome"]),
         params: paramsField,

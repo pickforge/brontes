@@ -46,6 +46,21 @@ function registerProfileTools(server: McpServer, ctx: ServerContext, profile: Mc
   registerUserTools(server);
 }
 
+const COMPACT_PROFILE_INSTRUCTIONS = [
+  "Compact Brontes MCP profile loaded (7 target-polymorphic verbs + request_user_input).",
+  "Map standard workflow steps onto these exact tools:",
+  '- Session lifecycle: brontes_session({action: "create"|"status"|"title"|"destroy"|"profiles", params})',
+  '- Observe desktop/android: brontes_observe({target: "desktop"|"android", kind: "screenshot"|"region"|"windows"|"ui_tree"|"logcat", params})',
+  '- Act on desktop/android: brontes_act({target: "desktop"|"android", action: "...", params})',
+  '- Visual wait (desktop): brontes_wait({target: "desktop", params})',
+  '- Human takeover: brontes_takeover({action: "request"|"status"|"wait", params})',
+  '- Evidence & acceptance: brontes_evidence({action: "list"|"report"|"outcome", params})',
+  "- Measured UI/UX Unslop checks: brontes_unslop({...})",
+  "- Human input blocker: request_user_input({...})",
+  "",
+  "Do not call unregistered desktop_*, android_*, session_*, takeover_* or artifact_* tool names in compact mode.",
+].join("\n");
+
 export function createMcpServer(
   opts: CreateMcpServerOptions = {},
 ): McpServer {
@@ -55,7 +70,7 @@ export function createMcpServer(
     profile === "all"
       ? DEVICE_PASS_SUMMARY
       : profile === "compact"
-        ? `Compact Brontes MCP profile loaded (7 target-polymorphic verbs + request_user_input). Pass action/target and canonical params.\n${DEVICE_PASS_SUMMARY}`
+        ? COMPACT_PROFILE_INSTRUCTIONS
         : `Only the ${profile} tool profile is loaded. Use the available tools for ${profile} sessions.\n${DEVICE_PASS_SUMMARY}`;
   const server = new McpServer(
     { name: "pickforge-lab", version },

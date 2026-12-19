@@ -224,10 +224,47 @@ function registerFlutterComponentPreviewPrompt(server: McpServer): void {
   );
 }
 
+function registerCompactDevicePassPrompt(server: McpServer): void {
+  server.registerPrompt(
+    "device_pass",
+    {
+      title: "Run a device pass (compact profile)",
+      description: "Interact with a rendered journey using compact Brontes verbs, inspect screenshots, run Unslop checks, and record acceptance.",
+      argsSchema: {
+        scenario: z.string().describe("Scoped user journey to test"),
+        revision: z.string().optional().describe("Revision under test"),
+        device: z.string().optional().describe("Target device and viewports"),
+      },
+    },
+    ({ scenario, revision, device }) =>
+      userMessage(
+        [
+          `Scenario: ${scenario}`,
+          `Revision: ${revision ?? "unknown"}`,
+          `Device: ${device ?? "unknown"}`,
+          "",
+          '1. Create a session with `brontes_session` (`action: "create"`, `params: { type: "desktop" | "browser" | "android" }`).',
+          '2. Observe screens with `brontes_observe` (`target: "desktop" | "android"`, `kind: "screenshot" | "ui_tree" | "windows"`).',
+          '3. Drive interactions with `brontes_act` (`target`, `action`, `params`) and settle frames with `brontes_wait`.',
+          "4. Run measured UI checks with `brontes_unslop` and coordinate human handoff with `brontes_takeover` if needed.",
+          '5. Record evidence and verdict with `brontes_evidence` (`action: "report"` and `action: "outcome"`), then destroy the session with `brontes_session` (`action: "destroy"`).',
+          "",
+          CAPTCHA_GUIDELINE,
+          "",
+          HUMAN_BLOCKER_GUIDELINE,
+        ].join("\n"),
+      ),
+  );
+}
+
 export function registerPrompts(
   server: McpServer,
   profile: "all" | "desktop" | "android" | "compact",
 ): void {
+  if (profile === "compact") {
+    registerCompactDevicePassPrompt(server);
+    return;
+  }
   if (profile !== "android") registerPrompt1(server);
   if (profile !== "desktop") registerPrompt2(server);
   if (profile !== "android") registerPrompt3(server);

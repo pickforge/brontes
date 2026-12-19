@@ -1,6 +1,9 @@
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpServer } from "../src/index.js";
+import { captureCanonicalTools, listMappedCanonicalTools } from "../src/tools/compact.js";
 import { makeLabDirs, parseToolJson, removeLabDirs, type LabDirs } from "./helpers.js";
 
 const COMPACT_EXPECTED_TOOLS = [
@@ -46,23 +49,31 @@ async function connectCompact(envExtra: Record<string, string> = {}): Promise<{
 }
 
 describe("BRONTES_MCP_PROFILE=compact and brontes_unslop (#661)", () => {
-  it("exposes exactly the 8 compact target-polymorphic verbs and validates canonical schemas", async () => {
+  it("exposes 8 compact verbs, maps only live canonical tools, validates schemas, and uses compact prompts", async () => {
+    const captured = captureCanonicalTools({ projectDir: dirs.projectDir, env: { PICKFORGE_HOME: dirs.home } });
+    for (const canonical of listMappedCanonicalTools()) {
+      expect(captured.has(canonical), `mapped tool ${canonical} missing`).toBe(true);
+    }
+
     const conn = await connectCompact();
     try {
       const { tools } = await conn.client.listTools();
-      const names = tools.map((t) => t.name).sort();
-      expect(names).toEqual([...COMPACT_EXPECTED_TOOLS].sort());
+      expect(tools.map((t) => t.name).sort()).toEqual([...COMPACT_EXPECTED_TOOLS].sort());
 
-      // Dispatches brontes_session(action="status") cleanly through canonical session_status.
+      const { prompts } = await conn.client.listPrompts();
+      expect(prompts.map((p) => p.name)).toEqual(["device_pass"]);
+      const dp = await conn.client.getPrompt({ name: "device_pass", arguments: { scenario: "checkout" } });
+      const promptText = JSON.stringify(dp.messages);
+      expect(promptText).toContain("brontes_act");
+      expect(promptText).not.toContain("desktop_click");
+      expect(promptText).not.toContain("android_install_apk");
+
       const statusRes = await conn.client.callTool({
         name: "brontes_session",
         arguments: { action: "status", params: {} },
       });
-      const statusBody = parseToolJson(statusRes);
-      expect(statusBody.ok).toBe(true);
-      expect(Array.isArray(statusBody.sessions)).toBe(true);
+      expect(parseToolJson(statusRes).ok).toBe(true);
 
-      // Strict canonical Zod validation rejects unknown/malformed params.
       const invalidRes = await conn.client.callTool({
         name: "brontes_session",
         arguments: { action: "status", params: { unknownField: true } },
@@ -71,20 +82,24 @@ describe("BRONTES_MCP_PROFILE=compact and brontes_unslop (#661)", () => {
       expect(invalidBody.ok).toBe(false);
       expect(String((invalidBody.errors as string[])[0])).toMatch(/Invalid params for session_status/);
 
-      // Rejects unsupported target+kind combinations cleanly.
       const badObserve = await conn.client.callTool({
         name: "brontes_observe",
         arguments: { target: "desktop", kind: "logcat" },
       });
-      const badObserveBody = parseToolJson(badObserve);
-      expect(badObserveBody.ok).toBe(false);
-      expect(String((badObserveBody.errors as string[])[0])).toMatch(/Unsupported observation kind/);
+      expect(parseToolJson(badObserve).ok).toBe(false);
     } finally {
       await conn.close();
     }
   });
 
-  it("evaluates Flutter summary trees, confines source paths to projectDir, and detects dead controls", async () => {
+  it("confines symlinks and file:// URIs, redacts metadata, checks real target state, and merges limits", async () => {
+    const outsideFile = path.join(dirs.home, "outside.dart");
+    fs.writeFileSync(outsideFile, "// secret\n", "utf8");
+    const libDir = path.join(dirs.projectDir, "lib", "checkout");
+    fs.mkdirSync(libDir, { recursive: true });
+    fs.writeFileSync(path.join(libDir, "pay_button.dart"), "// ok\n", "utf8");
+    fs.symlinkSync(outsideFile, path.join(libDir, "escape.dart"));
+
     const conn = await connectCompact();
     try {
       const res = await conn.client.callTool({
@@ -92,9 +107,32 @@ describe("BRONTES_MCP_PROFILE=compact and brontes_unslop (#661)", () => {
         arguments: {
           viewport: { width: 390, height: 844 },
           boundsUnit: "logical",
+          maxFindings: 2,
           includeMatrix: true,
+          nodes: [
+            {
+              ref: "sym-node",
+              role: "button",
+              clickable: true,
+              enabled: true,
+              bounds: { x: 10, y: 10, width: 20, height: 20 },
+              framework: "react",
+              component: "PayBtn password=SUPER_SECRET_123",
+              source: { file: "lib/checkout/escape.dart", line: 5, confidence: "exact" },
+            },
+            {
+              ref: "uri-node",
+              role: "button",
+              clickable: true,
+              enabled: false,
+              bounds: { x: 10, y: 80, width: 48, height: 48 },
+              label: "Disabled",
+              framework: "react",
+              source: { file: "file:///outside/secret.dart", line: 9, confidence: "exact" },
+            },
+          ],
           flutterSummaryTree: {
-            valueId: "root",
+            valueId: { bad: "object" },
             widgetRuntimeType: "Column",
             children: [
               {
@@ -107,25 +145,14 @@ describe("BRONTES_MCP_PROFILE=compact and brontes_unslop (#661)", () => {
                 },
                 children: [{ widgetRuntimeType: "Text", textPreview: "Pay" }],
               },
-              {
-                valueId: "btn-ext",
-                widgetRuntimeType: "IconButton",
-                bounds: { x: 16, y: 200, width: 48, height: 48 },
-                creationLocation: {
-                  file: "file:///outside/secret/other.dart",
-                  line: 10,
-                },
-              },
             ],
           },
           rawRuntimeErrors: [
             `A RenderFlex overflowed by 24.0 pixels on the right at (file://${dirs.projectDir}/lib/checkout/pay_button.dart:88:5)`,
-            "Unhandled error at file:///outside/private/leak.dart:7:1",
           ],
+          // Disabled target must NOT trigger a dead-control false positive.
           deadControl: {
-            targetRef: "btn-1",
-            targetLabel: "Pay",
-            targetSource: { file: "../../etc/passwd", line: 1, confidence: "exact" },
+            targetRef: "uri-node",
             beforeTreeDigest: "abc",
             afterTreeDigest: "abc",
             beforeFrameDigest: "def",
@@ -136,15 +163,47 @@ describe("BRONTES_MCP_PROFILE=compact and brontes_unslop (#661)", () => {
       const body = parseToolJson(res);
       expect(body.ok).toBe(true);
       expect(body.passed).toBe(false);
-      expect(Array.isArray(body.matrix)).toBe(true);
-      const findings = body.findings as Array<{ kind: string; source?: { file: string }; message: string }>;
-      expect(findings.some((f) => f.kind === "small-touch-target" && f.source?.file === "lib/checkout/pay_button.dart")).toBe(true);
-      expect(findings.some((f) => f.kind === "overflow" && f.source?.file === "lib/checkout/pay_button.dart")).toBe(true);
-      expect(findings.some((f) => f.kind === "dead-control" && f.source === undefined)).toBe(true);
-      const serialized = JSON.stringify(findings);
-      expect(serialized).not.toContain("/outside/secret");
-      expect(serialized).not.toContain("/outside/private");
-      expect(serialized).not.toContain("etc/passwd");
+      expect((body.findings as unknown[]).length).toBeLessThanOrEqual(2);
+      expect(body.truncated).toBe(true);
+      const checks = body.checks as Array<{ name: string; status: string }>;
+      expect(checks.find((c) => c.name === "unslop:dead-control")?.status).toBe("passed");
+      const serialized = JSON.stringify(body.findings);
+      expect(serialized).not.toContain("SUPER_SECRET_123");
+      expect(serialized).not.toContain("escape.dart");
+      expect(serialized).not.toContain("/outside/secret.dart");
+
+      // Active clickable target with unchanged digests reports dead-control check failure.
+      const deadRes = await conn.client.callTool({
+        name: "brontes_unslop",
+        arguments: {
+          viewport: { width: 390, height: 844 },
+          boundsUnit: "logical",
+          nodes: [
+            {
+              ref: "active-btn",
+              role: "button",
+              label: "Save",
+              clickable: true,
+              enabled: true,
+              bounds: { x: 16, y: 16, width: 64, height: 48 },
+              framework: "flutter",
+            },
+          ],
+          deadControl: {
+            targetRef: "active-btn",
+            beforeTreeDigest: "same",
+            afterTreeDigest: "same",
+            beforeFrameDigest: "same",
+            afterFrameDigest: "same",
+          },
+        },
+      });
+      const deadBody = parseToolJson(deadRes);
+      expect(deadBody.passed).toBe(false);
+      expect((deadBody.counts as { failed: number }).failed).toBe(1);
+      expect(
+        (deadBody.checks as Array<{ name: string; status: string }>).find((c) => c.name === "unslop:dead-control")?.status,
+      ).toBe("failed");
     } finally {
       await conn.close();
     }

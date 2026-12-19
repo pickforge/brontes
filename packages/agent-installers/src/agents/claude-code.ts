@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { runCommand, type EnvLike } from "@pickforge/lab-core";
-import { maybeChezmoiSnippetResult } from "../chezmoi.js";
+import { maybeChezmoiSnippetResult, maybeChezmoiUnlinkResult } from "../chezmoi.js";
 import {
   jsonFileMcpServerState,
   jsonFileRetainedMcpServerNames,
@@ -292,6 +292,8 @@ export async function unlinkClaudeCode(
   configPath: string,
   env: EnvLike = process.env,
 ): Promise<ChangeResult> {
+  const managed = await maybeChezmoiUnlinkResult(configPath, env);
+  if (managed !== undefined) return managed;
   const claudeBin = findClaudeBinary(env);
   if (claudeBin !== undefined) {
     return {
