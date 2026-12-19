@@ -1,11 +1,21 @@
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { SessionRecord } from "@pickforge/lab-core";
 import type { HumanTakeoverHandle, startHumanTakeover, StartHumanTakeoverOptions, X11DaemonRequest } from "@pickforge/lab-desktop-linux";
 import { startRemoteHub, type RemoteHub } from "../src/remote/hub.js";
-import { packBinaryJpegFrame, unpackBinaryJpegFrame, validateRemoteText } from "../src/remote/contract.js";
-import { RemoteControlManager } from "../src/remote/control.js";
+import {
+  isAllowedOrigin,
+  packBinaryJpegFrame,
+  sanitizeDeviceName,
+  timingSafeTokenEqual,
+  unpackBinaryJpegFrame,
+  validateRemoteText,
+} from "../src/remote/contract.js";
+import { buildDaemonInputRpc, RemoteControlManager, type RemoteControlDeps } from "../src/remote/control.js";
 
 const HUB_TOKEN = "a".repeat(48);
 const SAMPLE_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
@@ -275,4 +285,522 @@ describe("Brontes Remote Hub security, auth, streaming, and exclusive control", 
     expect(passedKeepLease).toBe(true);
     expect(watchdogKill).not.toHaveBeenCalled();
   });
+
+  it("validates contract helpers and tolerates malformed frames", () => {
+    expect(unpackBinaryJpegFrame(Buffer.from("BRJF"))).toBeUndefined();
+    expect(unpackBinaryJpegFrame(Buffer.alloc(40))).toBeUndefined();
+    const huge = packBinaryJpegFrame({ sessionWidth: 0, sessionHeight: 1e9, frameWidth: 1, frameHeight: 1, seq: -1, jpeg: SAMPLE_JPEG });
+    expect(unpackBinaryJpegFrame(huge)).toMatchObject({ sessionWidth: 1, sessionHeight: 0xffff });
+    expect(validateRemoteText("a\r\nb\rc")).toBe("a\nb\nc");
+    expect(validateRemoteText("\n")).toBeUndefined();
+    expect(validateRemoteText(5)).toBeUndefined();
+    expect(validateRemoteText("a\x7f")).toBeUndefined();
+    expect(sanitizeDeviceName(undefined)).toBe("Dispositivo remoto");
+    expect(sanitizeDeviceName("\x01\x02 ")).toBe("Dispositivo remoto");
+    expect([...sanitizeDeviceName("x".repeat(100))]).toHaveLength(64);
+    expect(timingSafeTokenEqual(undefined, "a")).toBe(false);
+    expect(timingSafeTokenEqual("a", "")).toBe(false);
+    expect(timingSafeTokenEqual("ab", "abc")).toBe(false);
+    expect(timingSafeTokenEqual("abc", "abc")).toBe(true);
+    expect(isAllowedOrigin(undefined, "127.0.0.1:1", 1)).toBe(false);
+    expect(isAllowedOrigin("http://127.0.0.1:1", "evil:1", 1)).toBe(false);
+    expect(isAllowedOrigin("https://127.0.0.1:1", "127.0.0.1:1", 1)).toBe(true);
+    expect(isAllowedOrigin("http://evil", "127.0.0.1:1", 1)).toBe(false);
+  });
+
+  it("maps remote input actions to bounded daemon RPCs", () => {
+    expect(buildDaemonInputRpc({ kind: "move", x: 1.4, y: 2 })).toEqual({ op: "move", x: 1, y: 2 });
+    expect(buildDaemonInputRpc({ kind: "move", x: -1, y: 2 })).toBeUndefined();
+    expect(buildDaemonInputRpc({ kind: "move", x: NaN, y: 2 })).toBeUndefined();
+    expect(buildDaemonInputRpc({ kind: "click", x: 1, y: 2 })).toEqual({ op: "click", x: 1, y: 2, button: 1 });
+    expect(buildDaemonInputRpc({ kind: "doubleClick", x: 1, y: 2, button: 3 })).toEqual({ op: "doubleClick", x: 1, y: 2, button: 3 });
+    expect(buildDaemonInputRpc({ kind: "click", x: 1, y: 2, button: 9 })).toBeUndefined();
+    expect(buildDaemonInputRpc({ kind: "scroll", deltaX: 0, deltaY: 0 })).toBeUndefined();
+    expect(buildDaemonInputRpc({ kind: "scroll", deltaX: 0, deltaY: 100000 })).toBeUndefined();
+    expect(buildDaemonInputRpc({ kind: "scroll", deltaX: NaN, deltaY: 1 })).toBeUndefined();
+    expect(buildDaemonInputRpc({ kind: "scroll", deltaX: 1, deltaY: 2, x: 3 })).toBeUndefined();
+    expect(buildDaemonInputRpc({ kind: "scroll", deltaX: 1, deltaY: 2 })).toEqual({ op: "scroll", deltaX: 1, deltaY: 2 });
+    expect(buildDaemonInputRpc({ kind: "scroll", deltaX: 1, deltaY: 2, x: 3, y: 4 })).toEqual({ op: "scroll", deltaX: 1, deltaY: 2, x: 3, y: 4 });
+    expect(buildDaemonInputRpc({ kind: "scroll", deltaX: 1, deltaY: 2, x: -3, y: 4 })).toBeUndefined();
+    const drag = { kind: "drag", fromX: 1, fromY: 2, toX: 3, toY: 4 } as const;
+    expect(buildDaemonInputRpc(drag)).toMatchObject({ op: "drag", button: 1, durationMs: 250 });
+    expect(buildDaemonInputRpc({ ...drag, durationMs: 60_000 })).toBeUndefined();
+    expect(buildDaemonInputRpc({ ...drag, button: 0 })).toBeUndefined();
+    expect(buildDaemonInputRpc({ ...drag, toX: -1 })).toBeUndefined();
+    expect(buildDaemonInputRpc({ kind: "typeText", text: "ola" })).toEqual({ op: "typeText", text: "ola" });
+    expect(buildDaemonInputRpc({ kind: "paste", text: "a\0" })).toBeUndefined();
+    expect(buildDaemonInputRpc({ kind: "pressKey", key: "Return" })).toEqual({ op: "pressKey", key: "Return" });
+    expect(buildDaemonInputRpc({ kind: "pressKey", key: "" })).toBeUndefined();
+    expect(buildDaemonInputRpc({ kind: "pressKey", key: "a\0" })).toBeUndefined();
+    expect(buildDaemonInputRpc({ kind: "bogus" } as never)).toBeUndefined();
+  });
+
+  describe("control manager lease lifecycle", () => {
+    function makeMgr(over: Partial<RemoteControlDeps> = {}, nowRef = { now: 1_000 }) {
+      const calls: X11DaemonRequest[] = [];
+      const ended: string[] = [];
+      const mgr = new RemoteControlManager({
+        nowMs: () => nowRef.now,
+        heartbeatTimeoutMs: 5_000,
+        leaseSafetyMarginMs: 1_000,
+        ensureDaemon: async () => "/tmp/sock",
+        startTakeover: (async (sid: string) => fakeTakeoverHandle(sid, 60_000)) as unknown as typeof startHumanTakeover,
+        endTakeover: (async (_h: unknown, o?: { reason?: string }) => {
+          ended.push(o?.reason ?? "");
+          return {} as never;
+        }) as never,
+        enterPlain: async () => ({}) as never,
+        restoreCdp: async () => ({}) as never,
+        releaseStuck: async () => {},
+        spawnWatchdog: () => ({ kill: vi.fn() }),
+        callDaemon: async (_s, _e, req) => {
+          calls.push(req);
+          return { status: "ok", response: { ok: true } };
+        },
+        ...over,
+      });
+      return { mgr, calls, ended, nowRef };
+    }
+    const acq = (mgr: RemoteControlManager, id = "dev-1") =>
+      mgr.acquire({ sessionId: "brw-1", env: {}, controllerId: id, controllerDevice: "D", callbacks: { onRevoked: () => {} } });
+    const click = { kind: "click", x: 1, y: 1 } as const;
+
+    it("is idempotent for the same controller and reports snapshots", async () => {
+      const { mgr } = makeMgr();
+      expect(mgr.snapshot("brw-1")).toMatchObject({ hasControl: false, generation: 0 });
+      const a = await acq(mgr);
+      const again = await acq(mgr);
+      expect(again).toMatchObject({ ok: true, generation: (a as { generation: number }).generation });
+      expect(mgr.snapshot("brw-1")).toMatchObject({ hasControl: true, controllerId: "dev-1" });
+      expect(mgr.isController("brw-1", "dev-1")).toBe(true);
+      expect(mgr.isController("brw-1", "dev-2")).toBe(false);
+      expect(mgr.heartbeat("brw-1", "dev-1", 1)).toBe(true);
+      expect(mgr.heartbeat("brw-1", "dev-1", 99)).toBe(false);
+      expect(mgr.heartbeat("brw-1", "other", 1)).toBe(false);
+      await mgr.release({ sessionId: "brw-1", controllerId: "other", reason: "returned" });
+      expect(mgr.isController("brw-1", "dev-1")).toBe(true);
+      await mgr.releaseAll();
+      expect(mgr.snapshot("brw-1").hasControl).toBe(false);
+      expect(mgr.snapshot("brw-1").generation).toBe(1);
+    });
+
+    it("fails closed when the daemon or takeover is unavailable", async () => {
+      const noDaemon = makeMgr({ ensureDaemon: async () => undefined });
+      expect(await acq(noDaemon.mgr)).toMatchObject({ ok: false });
+      const noLease = makeMgr({ startTakeover: (async () => { throw new Error("busy"); }) as never });
+      expect(await acq(noLease.mgr)).toMatchObject({ ok: false });
+    });
+
+    it("rejects inputs from non-controllers, stale generations and invalid actions", async () => {
+      const { mgr, calls } = makeMgr();
+      const base = { sessionId: "brw-1", controllerId: "dev-1", generation: 1, seq: 1, action: click };
+      expect(await mgr.dispatchInput(base)).toMatchObject({ ok: false, code: "NO_CONTROL" });
+      await acq(mgr);
+      expect(await mgr.dispatchInput({ ...base, generation: 7 })).toMatchObject({ code: "STALE_GENERATION" });
+      expect(await mgr.dispatchInput({ ...base, seq: 1.5 })).toMatchObject({ code: "STALE_SEQ" });
+      expect(await mgr.dispatchInput({ ...base, seq: 0 })).toMatchObject({ code: "STALE_SEQ" });
+      expect(await mgr.dispatchInput({ ...base, action: { kind: "move", x: -1, y: 0 } })).toMatchObject({ code: "INVALID_INPUT" });
+      expect(calls).toEqual([]);
+      expect(await mgr.dispatchInput(base)).toEqual({ ok: true });
+      expect(calls).toHaveLength(1);
+    });
+
+    it("revokes after heartbeat expiry and reports daemon failures", async () => {
+      const { mgr, ended, nowRef } = makeMgr();
+      await acq(mgr);
+      nowRef.now += 6_000;
+      const res = await mgr.dispatchInput({ sessionId: "brw-1", controllerId: "dev-1", generation: 1, seq: 1, action: click });
+      expect(res).toMatchObject({ ok: false, code: "HEARTBEAT_EXPIRED" });
+      expect(ended).toEqual(["timeout"]);
+      expect(mgr.snapshot("brw-1").hasControl).toBe(false);
+
+      let fail = false;
+      const failing = makeMgr({
+        callDaemon: async (_s, _e, req) => (fail && req.op !== "releaseAll" ? { status: "unavailable" } : { status: "ok", response: { ok: true } }),
+      });
+      await acq(failing.mgr);
+      fail = true;
+      expect(await failing.mgr.dispatchInput({ sessionId: "brw-1", controllerId: "dev-1", generation: 2 - 1, seq: 1, action: click })).toMatchObject({ code: "INPUT_FAILED" });
+    });
+
+    it("never ends the takeover when stuck input cannot be released, and survives callback errors", async () => {
+      const { mgr, ended } = makeMgr({
+        callDaemon: async () => { throw new Error("socket"); },
+        releaseStuck: async () => { throw new Error("x11"); },
+      });
+      const revoked: string[] = [];
+      await mgr.acquire({
+        sessionId: "brw-1", env: {}, controllerId: "dev-1", controllerDevice: "D",
+        callbacks: { onRevoked: (r) => { revoked.push(r); throw new Error("cb"); }, onStateChanged: () => { throw new Error("cb"); } },
+      }).catch(() => {});
+      await mgr.release({ sessionId: "brw-1", reason: "disconnected" });
+      expect(ended).toEqual([]);
+      expect(revoked).toEqual(["disconnected"]);
+    });
+
+    it("accepts stuck-key release through the daemon when the X11 fallback fails, and ends the takeover on error", async () => {
+      const a = makeMgr({ releaseStuck: async () => { throw new Error("x11"); } });
+      await acq(a.mgr);
+      await a.mgr.release({ sessionId: "brw-1", reason: "returned" });
+      expect(a.ended).toEqual(["return"]);
+      const b = makeMgr({ endTakeover: (async () => { throw new Error("hook"); }) as never });
+      await acq(b.mgr);
+      await b.mgr.release({ sessionId: "brw-1", reason: "lease-lost" });
+      expect(b.mgr.snapshot("brw-1").hasControl).toBe(false);
+    });
+  });
 });
+
+describe("Remote Hub HTTP API and WebSocket protocol", () => {
+  const hubs: RemoteHub[] = [];
+  const sockets: WebSocket[] = [];
+  const dirs: string[] = [];
+  const bearer = { Authorization: `Bearer ${HUB_TOKEN}` };
+  afterEach(async () => {
+    for (const ws of sockets.splice(0)) ws.terminate();
+    while (hubs.length > 0) await hubs.pop()!.close();
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  interface Setup {
+    hub: RemoteHub;
+    daemonCalls: X11DaemonRequest[];
+    frames: { calls: number; next: () => Record<string, unknown> | undefined };
+    gate: { hold: Promise<void> | undefined };
+  }
+
+  async function setup(sessionIds: string[] = ["brow-abc123"]): Promise<Setup> {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "pf-remote-hub-"));
+    dirs.push(home);
+    fs.mkdirSync(path.join(home, "sessions"), { recursive: true });
+    for (const id of sessionIds) {
+      fs.writeFileSync(path.join(home, "sessions", `${id}.json`), JSON.stringify(fakeSession(id)));
+    }
+    fs.writeFileSync(path.join(home, "sessions", "desk-abc123.json"), JSON.stringify({ ...fakeSession("desk-abc123"), type: "android" }));
+    const daemonCalls: X11DaemonRequest[] = [];
+    const frames = {
+      calls: 0,
+      next: (): Record<string, unknown> | undefined => ({
+        ok: true,
+        jpegBase64: SAMPLE_JPEG.toString("base64"),
+        width: 1280,
+        height: 800,
+        frameWidth: 640,
+        frameHeight: 400,
+        damageSeq: 3,
+      }),
+    };
+    const gate: Setup["gate"] = { hold: undefined };
+    const hub = await startRemoteHub({
+      port: 0,
+      token: HUB_TOKEN,
+      registryEnv: { PICKFORGE_HOME: home },
+      fetchFrameJpeg: async () => {
+        frames.calls += 1;
+        return frames.next() as never;
+      },
+      controlDeps: {
+        ensureDaemon: async () => "/tmp/sock",
+        startTakeover: (async (sid: string) => fakeTakeoverHandle(sid, 60_000)) as unknown as typeof startHumanTakeover,
+        endTakeover: async () => ({}) as never,
+        enterPlain: async () => ({}) as never,
+        restoreCdp: async () => ({}) as never,
+        releaseStuck: async () => {},
+        spawnWatchdog: () => ({ kill: vi.fn() }),
+        callDaemon: async (_s, _e, req) => {
+          daemonCalls.push(req);
+          await gate.hold;
+          return { status: "ok", response: { ok: true } };
+        },
+      },
+    });
+    hubs.push(hub);
+    return { hub, daemonCalls, frames, gate };
+  }
+
+  const api = (hub: RemoteHub, method: string, route: string, body?: unknown, headers: Record<string, string> = bearer) =>
+    httpReq(hub.port, method, route, headers, body);
+  const json = (r: { raw: Buffer }): Record<string, any> => JSON.parse(r.raw.toString("utf8"));
+
+  class Client {
+    readonly events: Array<Record<string, any>> = [];
+    readonly binary: Buffer[] = [];
+    closeCode?: number;
+    private waiters: Array<() => void> = [];
+    constructor(readonly ws: WebSocket) {
+      sockets.push(ws);
+      ws.on("message", (data, isBinary) => {
+        if (isBinary) this.binary.push(data as Buffer);
+        else this.events.push(JSON.parse(data.toString()));
+        this.waiters.splice(0).forEach((w) => w());
+      });
+      ws.on("close", (code) => {
+        this.closeCode = code;
+        this.waiters.splice(0).forEach((w) => w());
+      });
+    }
+    async until(pred: () => boolean, ms = 4_000): Promise<void> {
+      const end = Date.now() + ms;
+      while (!pred()) {
+        if (Date.now() > end) throw new Error(`timeout; events=${JSON.stringify(this.events)} close=${this.closeCode}`);
+        await new Promise<void>((r) => {
+          this.waiters.push(r);
+          setTimeout(r, 50);
+        });
+      }
+    }
+    send(msg: unknown): void {
+      this.ws.send(JSON.stringify(msg));
+    }
+    find(type: string, extra?: (e: Record<string, any>) => boolean): Record<string, any> | undefined {
+      return this.events.find((e) => e.type === type && (extra?.(e) ?? true));
+    }
+    async waitFor(type: string, extra?: (e: Record<string, any>) => boolean): Promise<Record<string, any>> {
+      await this.until(() => this.find(type, extra) !== undefined);
+      return this.find(type, extra)!;
+    }
+  }
+
+  async function connect(hub: RemoteHub, sid: string, headers: Record<string, string> = bearer): Promise<Client> {
+    const ws = new WebSocket(`ws://127.0.0.1:${hub.port}/ws/sessions/${sid}`, { headers: { Origin: `http://127.0.0.1:${hub.port}`, ...headers } });
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    return new Client(ws);
+  }
+
+  async function upgradeStatus(hub: RemoteHub, route: string, headers: Record<string, string>): Promise<number> {
+    return new Promise((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${hub.port}${route}`, { headers });
+      ws.on("unexpected-response", (_q, res) => resolve(res.statusCode ?? 0));
+      ws.on("open", () => resolve(101));
+      ws.on("error", () => {});
+      sockets.push(ws);
+    });
+  }
+
+  async function webGrant(hub: RemoteHub, sessionId?: string) {
+    const { code } = json(await api(hub, "POST", "/api/launch", sessionId === undefined ? {} : { sessionId }));
+    const ex = await httpReq(hub.port, "POST", "/api/launch/exchange", { Origin: `http://127.0.0.1:${hub.port}` }, { code });
+    const g = json(ex) as { sessionToken: string; csrfToken: string };
+    const cookie = (ex.headers["set-cookie"]?.[0] ?? "").split(";")[0]!;
+    return { ...g, cookie };
+  }
+
+  it("serves static assets, health and rejects bad routes and bodies", async () => {
+    const { hub } = await setup();
+    expect((await api(hub, "GET", "/s/brow-abc123", undefined, {})).status).toBe(200);
+    const head = await api(hub, "HEAD", "/assets/remote.js", undefined, {});
+    expect(head.status).toBe(200);
+    expect(head.raw.length).toBe(0);
+    expect((await api(hub, "GET", "/assets/remote.css", undefined, {})).headers["content-type"]).toContain("text/css");
+    expect((await api(hub, "GET", "/api/health", undefined, {})).status).toBe(401);
+    expect(json(await api(hub, "GET", "/api/health"))).toMatchObject({ ok: true, port: hub.port });
+    expect((await api(hub, "GET", "/api/nope")).status).toBe(404);
+    expect((await api(hub, "POST", "/api/launch", {}, {})).status).toBe(401);
+    expect((await api(hub, "POST", "/api/launch", { sessionId: "../x" })).status).toBe(400);
+    const sloppy = await httpReq(hub.port, "POST", "/api/launch", { ...bearer, "Content-Type": "application/json" }, undefined);
+    expect(sloppy.status).toBe(200);
+    expect(json(sloppy).sessionId).toBeNull();
+    expect((await api(hub, "POST", "/api/launch", [1])).status).toBe(400);
+    expect((await api(hub, "POST", "/api/launch", { pad: "x".repeat(20_000) })).status).toBe(500);
+    expect((await api(hub, "POST", "/api/launch/exchange", { code: "short" })).status).toBe(400);
+    expect((await api(hub, "POST", "/api/launch/exchange", { code: "x".repeat(40) }, { Origin: "http://evil.example" })).status).toBe(403);
+    expect((await api(hub, "POST", "/api/launch/exchange", { code: "x".repeat(40) }, {})).status).toBe(401);
+    expect(() => hub.mintLaunchCode({ sessionId: "bad id" })).toThrow("Invalid sessionId");
+    await expect(startRemoteHub({ port: 0, token: "short" })).rejects.toThrow("at least 32");
+  });
+
+  it("limits pending launch codes and lists only capable running sessions", async () => {
+    const { hub } = await setup(["brow-abc123", "brow-def456"]);
+    const first = hub.mintLaunchCode();
+    for (let i = 0; i < 130; i++) hub.mintLaunchCode();
+    expect((await httpReq(hub.port, "POST", "/api/launch/exchange", {}, { code: first.code })).status).toBe(401);
+    const list = json(await api(hub, "GET", "/api/sessions"));
+    expect(list.sessions.map((s: { id: string }) => s.id).sort()).toEqual(["brow-abc123", "brow-def456"]);
+    expect(list.sessions[0]).toMatchObject({ projectName: "demo", hasControl: false });
+  });
+
+  it("serves frames and enforces CSRF and scope on session routes", async () => {
+    const { hub, frames } = await setup(["brow-abc123", "brow-def456"]);
+    const ok = await api(hub, "GET", "/api/sessions/brow-abc123/frame.jpg?quality=5&maxWidth=100000");
+    expect(ok.status).toBe(200);
+    expect(ok.headers["x-brontes-frame-width"]).toBe("640");
+    expect(ok.headers["x-brontes-damage-seq"]).toBe("3");
+    expect(ok.raw.equals(SAMPLE_JPEG)).toBe(true);
+    frames.next = () => ({ ok: false });
+    expect((await api(hub, "GET", "/api/sessions/brow-abc123/frame.jpg")).status).toBe(503);
+    expect((await api(hub, "GET", "/api/sessions/brow-zzz999/frame.jpg")).status).toBe(404);
+    expect((await api(hub, "GET", "/api/sessions/brow-abc123/frame.jpg", undefined, {})).status).toBe(401);
+    expect((await api(hub, "PUT", "/api/sessions/brow-abc123")).status).toBe(404);
+    expect((await api(hub, "DELETE", "/api/sessions/brow-zzz999")).status).toBe(404);
+    expect((await api(hub, "POST", "/api/sessions", { isolation: "container" })).status).toBe(400);
+    expect((await api(hub, "POST", "/api/sessions", undefined, {})).status).toBe(401);
+
+    const g = await webGrant(hub, "brow-abc123");
+    const web = { Cookie: g.cookie, "X-Brontes-Remote-Token": g.sessionToken, Origin: `http://127.0.0.1:${hub.port}`, "X-Brontes-Csrf": g.csrfToken };
+    expect((await api(hub, "GET", "/api/sessions/brow-def456/frame.jpg", undefined, web)).status).toBe(403);
+    expect((await api(hub, "DELETE", "/api/sessions/brow-abc123", undefined, web)).status).toBe(403);
+    const badCsrf = { ...web, "X-Brontes-Csrf": "nope" };
+    expect((await api(hub, "POST", "/api/sessions/brow-abc123/control", { op: "take" }, badCsrf)).status).toBe(401);
+    const badOrigin = { ...web, Origin: "http://evil.example" };
+    expect((await api(hub, "POST", "/api/sessions/brow-abc123/control", { op: "take" }, badOrigin)).status).toBe(401);
+    const badToken = { ...web, "X-Brontes-Remote-Token": "z".repeat(43) };
+    expect((await api(hub, "GET", "/api/sessions", undefined, badToken)).status).toBe(401);
+    expect((await api(hub, "GET", "/api/sessions", undefined, { Cookie: "brontes_remote_sid=unknown", "X-Brontes-Remote-Token": g.sessionToken })).status).toBe(401);
+  });
+
+  it("drives exclusive control over the HTTP control route", async () => {
+    const { hub } = await setup();
+    const ctl = (body: unknown) => api(hub, "POST", "/api/sessions/brow-abc123/control", body);
+    expect((await ctl({})).status).toBe(400);
+    expect((await ctl({ op: "bogus" })).status).toBe(400);
+    expect((await api(hub, "POST", "/api/sessions/brow-zzz999/control", { op: "take" })).status).toBe(404);
+    const take = await ctl({ op: "take", controllerId: "controller-1", deviceName: "Tablet" });
+    expect(take.status).toBe(200);
+    const gen = json(take).generation as number;
+    expect((await ctl({ op: "heartbeat", controllerId: "controller-1", generation: gen })).status).toBe(200);
+    expect((await ctl({ op: "heartbeat", controllerId: "controller-1", generation: 99 })).status).toBe(409);
+    expect((await ctl({ op: "input", controllerId: "controller-1", generation: gen, seq: 1, action: { kind: "nope" } })).status).toBe(400);
+    expect((await ctl({ op: "input", controllerId: "controller-1", generation: gen, seq: 1, action: { kind: "click", x: 5, y: 5 } })).status).toBe(200);
+    expect((await ctl({ op: "input", controllerId: "controller-1", generation: gen, seq: 1, action: { kind: "click", x: 5, y: 5 } })).status).toBe(409);
+    expect((await ctl({ op: "input", controllerId: "short", generation: gen, seq: 2, action: { kind: "click", x: 5, y: 5 } })).status).toBe(409);
+    expect(hub.control.isController("brow-abc123", "controller-1")).toBe(true);
+    expect((await ctl({ op: "release", controllerId: "controller-1" })).status).toBe(200);
+    expect(hub.control.isController("brow-abc123", "controller-1")).toBe(false);
+  });
+
+  it("rejects bad WebSocket upgrades", async () => {
+    const { hub } = await setup();
+    const origin = `http://127.0.0.1:${hub.port}`;
+    expect(await upgradeStatus(hub, "/ws/sessions/brow-abc123", { Origin: "http://evil.example" })).toBe(403);
+    expect(await upgradeStatus(hub, "/ws/other", { ...bearer, Origin: origin })).toBe(404);
+    expect(await upgradeStatus(hub, "/ws/sessions/brow-abc123?code=x", { Origin: origin })).toBe(400);
+    expect(await upgradeStatus(hub, "/ws/sessions/brow-abc123", { Origin: origin, Host: "evil.example:1" })).toBe(403);
+  });
+
+  it("streams frames, applies config, answers pings and drives control over a bearer-authenticated socket", async () => {
+    const { hub, daemonCalls } = await setup();
+    const c = await connect(hub, "brow-abc123");
+    const hello = await c.waitFor("hello");
+    expect(hello).toMatchObject({ sessionId: "brow-abc123", width: 1280, hasControl: false });
+    await c.until(() => c.binary.length > 0);
+    expect(unpackBinaryJpegFrame(c.binary[0]!)).toMatchObject({ frameWidth: 640, seq: 1 });
+
+    c.send({ type: "ping" });
+    await c.waitFor("pong");
+    c.send({ type: "frameAck", seq: 1 });
+    c.send({ type: "frameAck", seq: "x" });
+    c.send({ type: "config", fps: 99, quality: 1, maxWidth: 10, paused: true });
+    c.send({ type: "config", paused: false, forceKeyframe: true });
+    c.send({ type: "unknown" });
+    c.ws.send("not json");
+    c.ws.send("[1]");
+
+    c.send({ type: "heartbeat", generation: 1 });
+    c.send({ type: "take", deviceName: "Celular" });
+    const granted = await c.waitFor("controlGranted");
+    await c.waitFor("state", (e) => e.hasControl === true && e.controllerDevice === "Celular");
+
+    c.send({ type: "input", seq: 1, generation: granted.generation, action: { kind: "click", x: 3, y: 4 } });
+    await c.waitFor("ack", (e) => e.seq === 1 && e.ok === true);
+    c.send({ type: "input", seq: 2, generation: granted.generation, action: { kind: "bogus" } });
+    await c.waitFor("ack", (e) => e.seq === 2 && e.code === "INVALID_INPUT");
+    c.send({ type: "heartbeat", generation: granted.generation });
+    c.send({ type: "heartbeat", generation: 999 });
+    await c.waitFor("revoked", (e) => e.reason === "lease-lost");
+    expect(daemonCalls.some((r) => r.op === "click")).toBe(true);
+
+    c.send({ type: "release" });
+    await c.waitFor("revoked", (e) => e.reason === "returned");
+    await c.until(() => !hub.control.isController("brow-abc123", "x") && !hub.control.snapshot("brow-abc123").hasControl);
+
+    c.send({ type: "take" });
+    await c.until(() => c.events.filter((e) => e.type === "controlGranted").length === 2);
+    c.ws.close();
+    await c.until(() => c.closeCode !== undefined);
+    await vi.waitFor(() => expect(hub.control.snapshot("brow-abc123").hasControl).toBe(false));
+  });
+
+  it("bounds the per-socket input queue", async () => {
+    const { hub, gate } = await setup();
+    const c = await connect(hub, "brow-abc123");
+    c.send({ type: "take" });
+    const granted = await c.waitFor("controlGranted");
+    let open!: () => void;
+    gate.hold = new Promise<void>((r) => (open = r));
+    for (let seq = 1; seq <= 40; seq++) {
+      c.send({ type: "input", seq, generation: granted.generation, action: { kind: "move", x: seq, y: 1 } });
+    }
+    await c.until(() => c.events.filter((e) => e.code === "INPUT_OVERFLOW").length >= 7);
+    open();
+    await c.until(() => c.events.filter((e) => e.type === "ack" && e.ok === true).length >= 30);
+  });
+
+  it("authenticates a cookie-scoped socket through the first message", async () => {
+    const { hub } = await setup(["brow-abc123", "brow-def456"]);
+    const g = await webGrant(hub, "brow-abc123");
+    const wrongScope = await connect(hub, "brow-def456", { Cookie: g.cookie });
+    wrongScope.send({ type: "auth", token: g.sessionToken });
+    await wrongScope.until(() => wrongScope.closeCode === 4401);
+
+    const bad = await connect(hub, "brow-abc123", {});
+    bad.send({ type: "auth", token: "y".repeat(43) });
+    await bad.until(() => bad.closeCode === 4401);
+
+    const noAuth = await connect(hub, "brow-abc123", {});
+    noAuth.send({ type: "ping" });
+    await noAuth.until(() => noAuth.closeCode === 4401);
+
+    const binary = await connect(hub, "brow-abc123", {});
+    binary.ws.send(Buffer.from([1, 2, 3]));
+    await binary.until(() => binary.closeCode === 1003);
+
+    const good = await connect(hub, "brow-abc123", { Cookie: g.cookie });
+    good.send({ type: "auth", token: g.sessionToken, deviceName: "Phone" });
+    await good.waitFor("hello");
+    good.ws.close();
+
+    const hubTokenViaMsg = await connect(hub, "brow-abc123", {});
+    hubTokenViaMsg.send({ type: "auth", token: HUB_TOKEN });
+    await hubTokenViaMsg.waitFor("hello");
+    hubTokenViaMsg.ws.close();
+
+    const anyGrant = await connect(hub, "brow-abc123", {});
+    anyGrant.send({ type: "auth", token: g.sessionToken });
+    await anyGrant.waitFor("hello");
+  });
+
+  it("reports ended sessions, incompatible daemons and closes viewers on hub stop", async () => {
+    const { hub, frames } = await setup();
+    const gone = await connect(hub, "brow-999999");
+    await gone.waitFor("sessionEnded");
+    await gone.until(() => gone.closeCode === 4003);
+
+    frames.next = () => ({ ok: false, error: "unknown op frameJpeg" });
+    const c = await connect(hub, "brow-abc123");
+    await c.waitFor("error", (e) => e.code === "DAEMON_INCOMPATIBLE");
+    frames.next = () => ({ ok: true, unchanged: true, damageSeq: 4 });
+    c.send({ type: "config", forceKeyframe: true });
+    await hub.close();
+    await c.until(() => c.closeCode === 4004);
+  });
+
+  it("closes the socket and releases control when the session disappears mid-stream", async () => {
+    const { hub, frames, daemonCalls } = await setup();
+    const c = await connect(hub, "brow-abc123");
+    await c.waitFor("hello");
+    c.send({ type: "take" });
+    await c.waitFor("controlGranted");
+    daemonCalls.length = 0;
+    frames.next = () => undefined;
+    c.send({ type: "config", fps: 20 });
+    expect(c.closeCode).toBeUndefined();
+    const dir = dirs[0]!;
+    fs.rmSync(path.join(dir, "sessions", "brow-abc123.json"));
+    await c.waitFor("sessionEnded");
+    await c.until(() => c.closeCode === 4003);
+  });
+});
+

@@ -13,6 +13,7 @@ import {
   desktopWait,
   destroyDesktopSession,
   doubleClick,
+  ensureSessionX11Daemon,
   drag,
   move,
   pressKey,
@@ -162,4 +163,37 @@ describe("persistent Rust X11 session daemon", () => {
       server.close();
     }
   });
+
+  describe("ensureSessionX11Daemon", () => {
+    function homeWithSession(desktop: Record<string, unknown> | undefined): Record<string, string> {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "pf-x11-ensure-"));
+      tempDirs.push(home);
+      fs.mkdirSync(path.join(home, "sessions"), { recursive: true });
+      fs.writeFileSync(
+        path.join(home, "sessions", "desk-abc123.json"),
+        JSON.stringify({ id: "desk-abc123", type: "desktop", status: "running", projectDir: home, createdAt: new Date().toISOString(), desktop }),
+      );
+      return { PATH: "", PICKFORGE_HOME: home };
+    }
+
+    it("returns undefined when the daemon is disabled or the session is unknown", async () => {
+      const env = { ...homeWithSession(undefined), PICKFORGE_DISABLE_X11_DAEMON: "1" };
+      expect(await ensureSessionX11Daemon("desk-abc123", env)).toBeUndefined();
+      const missing = homeWithSession(undefined);
+      expect(await ensureSessionX11Daemon("desk-def456", missing)).toBeUndefined();
+    });
+
+    it("returns undefined when the session has no complete X server identity", async () => {
+      expect(await ensureSessionX11Daemon("desk-abc123", homeWithSession(undefined))).toBeUndefined();
+      expect(await ensureSessionX11Daemon("desk-abc123", homeWithSession({ display: ":99", xvfbPid: 1 }))).toBeUndefined();
+    });
+
+    it("shares one start attempt and returns undefined when no daemon binary exists", async () => {
+      const env = homeWithSession({ display: ":99", xvfbPid: 1, xvfbStartTimeTicks: 2, width: 10, height: 10 });
+      const [a, b] = await Promise.all([ensureSessionX11Daemon("desk-abc123", env), ensureSessionX11Daemon("desk-abc123", env)]);
+      expect(a).toBeUndefined();
+      expect(b).toBeUndefined();
+    });
+  });
 });
+
