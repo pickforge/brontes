@@ -1229,12 +1229,16 @@ fn target_jpeg_size(width: u32, height: u32, max_width: Option<u32>) -> (u32, u3
         return (w, h);
     };
     let dst_w = limit.clamp(160.min(w), w);
-    let dst_h = (((h as u64 * dst_w as u64) + (w as u64 / 2)) / w as u64)
-        .clamp(1, h as u64) as u32;
+    let dst_h = (((h as u64 * dst_w as u64) + (w as u64 / 2)) / w as u64).clamp(1, h as u64) as u32;
     (dst_w, dst_h)
 }
 
-fn encode_pixels_jpeg(pixels: &[u32], width: u32, height: u32, quality: u8) -> Result<Vec<u8>, String> {
+fn encode_pixels_jpeg(
+    pixels: &[u32],
+    width: u32,
+    height: u32,
+    quality: u8,
+) -> Result<Vec<u8>, String> {
     let mut rgb = Vec::with_capacity(pixels.len().saturating_mul(3));
     for &px in pixels {
         rgb.push(((px >> 16) & 0xff) as u8);
