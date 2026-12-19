@@ -772,6 +772,36 @@ function registerAndroidDiagnosticCommands(android: Command): void {
   ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidAdb)));
 }
 
+function registerAndroidPoolCommands(android: Command): void {
+  const pool = android
+    .command("pool")
+    .description("Manage the hybrid parallel Android pool (Redroid Tier 1, AVD Tier 2, Genymotion Tier 3)");
+  withJson(
+    pool
+      .command("up")
+      .description("Start N parallel Android slots under host-safe memory bounds")
+      .option("--count <n>", "number of parallel slots to start (default: 2)")
+      .addOption(
+        new Option("--backend <backend>", "pool backend tier")
+          .choices(["auto", "redroid", "avd", "genymotion"]),
+      )
+      .option("--avd-name <name>", "AVD name for Tier 2 launches")
+      .option("--gapps", "require Google Play Services (routes to AVD Tier 2)")
+      .option("--foldable", "require foldable posture support (routes to AVD Tier 2)"),
+  ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidPoolUp)));
+  withJson(
+    pool
+      .command("ls")
+      .description("List active Android pool slots"),
+  ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidPoolList)));
+  withJson(
+    pool
+      .command("down")
+      .description("Stop all Android pool slots or a single --slot")
+      .option("--slot <n>", "specific pool slot number to stop"),
+  ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidPoolDown)));
+}
+
 function registerAndroidCommands(program: Command): void {
   const android = program
     .command("android")
@@ -779,6 +809,7 @@ function registerAndroidCommands(program: Command): void {
   registerAndroidSessionCommands(android);
   registerAndroidInputCommands(android);
   registerAndroidDiagnosticCommands(android);
+  registerAndroidPoolCommands(android);
 }
 
 function registerArtifactCommands(program: Command): void {

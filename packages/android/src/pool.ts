@@ -1,16 +1,25 @@
+import fs from "node:fs";
 import os from "node:os";
-import { type EnvLike } from "@pickforge/lab-core";
+import path from "node:path";
+import { pickforgeHome, writeFileAtomic, type EnvLike } from "@pickforge/lab-core";
 import { assertPackageName, assertSerial, runAdb } from "./adb.js";
-import { detectHostGpuAvailable } from "./emulator.js";
+import { detectHostGpuAvailable, startEmulator, stopEmulator } from "./emulator.js";
 import { assertGenymotionDeviceName, detectGenymotion } from "./genymotion.js";
-import { detectRedroidEnvironment, type RedroidEnvironment } from "./redroid.js";
+import {
+  probeRedroidEnvironment,
+  REDROID_DEFAULT_MEMORY_MB,
+  startRedroidSlot,
+  stopRedroidSlot,
+  type RedroidEnvironment,
+  type RedroidSlotHandle,
+} from "./redroid.js";
 
 /**
- * Hybrid tiered parallel Android pool planner and warm-slot hygiene (#659).
+ * Hybrid tiered parallel Android pool manager and warm-slot hygiene (#659).
  *
  * Tiers:
- * - Tier 1 (`redroid`): Docker Android 15 (450–850 MB RAM, 4–8 s boot) for
- *   dense parallel UI/APK runs when `/dev/binderfs` and Docker are ready.
+ * - Tier 1 (`redroid`): Docker Android 15 (1.5 GiB capped, 4–8 s boot) for
+ *   dense parallel UI/APK runs when `/dev/binderfs` and local Docker are ready.
  * - Tier 2 (`avd`): Headless `-read-only -gpu host -no-snapshot-save` AVD pool
  *   for Google Play Services, foldables, or hosts without binderfs.
  * - Tier 3 (`genymotion`): Linked-clone Genymotion devices where `gmtool` is
@@ -21,8 +30,8 @@ export const ANDROID_POOL_TIERS = ["redroid", "avd", "genymotion"] as const;
 export type AndroidPoolTier = (typeof ANDROID_POOL_TIERS)[number];
 export type AndroidPoolBackendSelection = "auto" | AndroidPoolTier;
 
-const TIER_RAM_ESTIMATE_MB: Record<AndroidPoolTier, number> = {
-  redroid: 850,
+const TIER_RAM_CAP_MB: Record<AndroidPoolTier, number> = {
+  redroid: REDROID_DEFAULT_MEMORY_MB,
   avd: 2048,
   genymotion: 2200,
 };
@@ -47,26 +56,34 @@ export interface PoolTierDecision {
 }
 
 /**
- * Compute how many parallel instances of `tier` fit comfortably within host
- * memory while keeping at least 4 GiB reserved for desktop responsiveness.
+ * Compute how many parallel instances of `tier` fit within host memory while
+ * strictly preserving the 4 GiB host reserve. Returns `0` when host memory
+ * leaves less than one slot's effective memory cap.
  */
 export function computeSafePoolCapacity(
   tier: AndroidPoolTier,
   totalMemBytes: number = os.totalmem(),
+  slotMemoryMb?: number,
 ): number {
   const totalMb = Math.floor(totalMemBytes / (1024 * 1024));
   const usableMb = Math.max(0, totalMb - HOST_HEADROOM_MB);
-  const perSlot = TIER_RAM_ESTIMATE_MB[tier];
-  return Math.max(1, Math.min(MAX_POOL_CAPACITY, Math.floor(usableMb / perSlot)));
+  const perSlot = slotMemoryMb ?? TIER_RAM_CAP_MB[tier];
+  if (perSlot <= 0 || usableMb < perSlot) return 0;
+  return Math.min(MAX_POOL_CAPACITY, Math.floor(usableMb / perSlot));
 }
 
 async function selectExplicitPoolTier(
   requested: AndroidPoolTier,
+  opts: SelectPoolTierOptions,
   env: EnvLike,
   redroid: RedroidEnvironment,
   avdGpu: boolean,
 ): Promise<PoolTierDecision> {
   if (requested === "redroid") {
+    if (opts.requiresGapps === true || opts.requiresFoldable === true) {
+      const cap = opts.requiresFoldable === true ? "foldable posture" : "Google Play Services";
+      throw new Error(`Redroid Tier 1 does not support ${cap}; use AVD Tier 2`);
+    }
     if (!redroid.ready) {
       throw new Error(`Redroid backend requested but unavailable: ${redroid.reason}`);
     }
@@ -92,7 +109,7 @@ async function selectExplicitPoolTier(
   return {
     tier: "genymotion",
     reason: "explicitly requested Genymotion Tier 3",
-    hostGpuAvailable: true,
+    hostGpuAvailable: avdGpu,
     recommendedMaxSlots: computeSafePoolCapacity("genymotion"),
   };
 }
@@ -102,11 +119,11 @@ export async function selectAndroidPoolTier(
 ): Promise<PoolTierDecision> {
   const env = opts.env ?? process.env;
   const requested = opts.backend ?? "auto";
-  const redroid = opts.redroidEnv ?? detectRedroidEnvironment(env);
+  const redroid = opts.redroidEnv ?? (await probeRedroidEnvironment(env));
   const avdGpu = detectHostGpuAvailable(env);
 
   if (requested !== "auto") {
-    return selectExplicitPoolTier(requested, env, redroid, avdGpu);
+    return selectExplicitPoolTier(requested, opts, env, redroid, avdGpu);
   }
   if (opts.requiresGapps === true || opts.requiresFoldable === true) {
     const why = opts.requiresFoldable === true ? "foldable posture" : "Google Play Services";
@@ -131,6 +148,135 @@ export async function selectAndroidPoolTier(
     hostGpuAvailable: avdGpu,
     recommendedMaxSlots: computeSafePoolCapacity("avd"),
   };
+}
+
+export interface AndroidPoolSlotRecord {
+  slot: number;
+  tier: "redroid" | "avd";
+  serial: string;
+  startedAt: string;
+  redroid?: RedroidSlotHandle;
+  avd?: { avdName: string; pid: number; consolePort: number };
+}
+
+function poolRegistryPath(env: EnvLike): string {
+  return path.join(pickforgeHome(env), "android-pool.json");
+}
+
+export function listAndroidPoolSlots(env: EnvLike = process.env): AndroidPoolSlotRecord[] {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(poolRegistryPath(env), "utf8")) as unknown;
+    return Array.isArray(parsed) ? (parsed as AndroidPoolSlotRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveAndroidPoolSlots(
+  slots: readonly AndroidPoolSlotRecord[],
+  env: EnvLike,
+): Promise<void> {
+  const filePath = poolRegistryPath(env);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  await writeFileAtomic(filePath, `${JSON.stringify(slots, null, 2)}\n`);
+}
+
+export interface StartAndroidPoolOptions extends SelectPoolTierOptions {
+  count?: number;
+  avdName?: string;
+  sdk?: string | null;
+}
+
+export async function startAndroidPool(
+  opts: StartAndroidPoolOptions = {},
+): Promise<{ decision: PoolTierDecision; slots: AndroidPoolSlotRecord[] }> {
+  const env = opts.env ?? process.env;
+  const count = opts.count ?? 2;
+  if (!Number.isInteger(count) || count < 1 || count > MAX_POOL_CAPACITY) {
+    throw new Error(`Invalid pool count ${count}: expected integer 1..${MAX_POOL_CAPACITY}`);
+  }
+  const decision = await selectAndroidPoolTier(opts);
+  if (decision.recommendedMaxSlots === 0) {
+    throw new Error(`Insufficient host memory to start Android pool (${decision.tier}) while preserving 4 GiB headroom`);
+  }
+  if (count > decision.recommendedMaxSlots) {
+    throw new Error(`Requested ${count} ${decision.tier} slot(s), exceeding host-safe cap of ${decision.recommendedMaxSlots}`);
+  }
+  if (decision.tier === "genymotion") {
+    throw new Error("Genymotion pool provisioning requires explicit pre-cloned devices via gmtool");
+  }
+
+  const existing = listAndroidPoolSlots(env);
+  const usedSlots = new Set(existing.map((s) => s.slot));
+  const started: AndroidPoolSlotRecord[] = [];
+  const logDir = path.join(pickforgeHome(env), "pool-logs");
+  fs.mkdirSync(logDir, { recursive: true });
+
+  for (let slot = 1; started.length < count && slot <= MAX_POOL_CAPACITY; slot += 1) {
+    if (usedSlots.has(slot)) continue;
+    if (decision.tier === "redroid") {
+      const handle = await startRedroidSlot({ slot, env, registryEnv: env, sdk: opts.sdk });
+      started.push({
+        slot,
+        tier: "redroid",
+        serial: handle.serial,
+        startedAt: new Date().toISOString(),
+        redroid: handle,
+      });
+    } else {
+      const handle = await startEmulator({
+        avdName: opts.avdName,
+        sdk: opts.sdk,
+        headless: true,
+        readOnly: true,
+        noSnapshotSave: true,
+        logDir,
+        env,
+        registryEnv: env,
+      });
+      started.push({
+        slot,
+        tier: "avd",
+        serial: handle.serial,
+        startedAt: new Date().toISOString(),
+        avd: { avdName: opts.avdName ?? "pickforge-avd", pid: handle.pid, consolePort: handle.consolePort },
+      });
+    }
+  }
+  const all = [...existing, ...started];
+  await saveAndroidPoolSlots(all, env);
+  return { decision, slots: started };
+}
+
+export async function stopAndroidPool(
+  opts: { slot?: number; env?: EnvLike; sdk?: string | null } = {},
+): Promise<{ stopped: number; remaining: AndroidPoolSlotRecord[] }> {
+  const env = opts.env ?? process.env;
+  const current = listAndroidPoolSlots(env);
+  const remaining: AndroidPoolSlotRecord[] = [];
+  let stopped = 0;
+  for (const record of current) {
+    if (opts.slot !== undefined && record.slot !== opts.slot) {
+      remaining.push(record);
+      continue;
+    }
+    const ok =
+      record.tier === "redroid" && record.redroid !== undefined
+        ? await stopRedroidSlot(record.redroid, { env, registryEnv: env, sdk: opts.sdk })
+        : record.avd !== undefined
+          ? await stopEmulator({
+              serial: record.serial,
+              pid: record.avd.pid,
+              sdk: opts.sdk,
+              env,
+              registryEnv: env,
+            })
+          : true;
+    if (ok) stopped += 1;
+    else remaining.push(record);
+  }
+  await saveAndroidPoolSlots(remaining, env);
+  return { stopped, remaining };
 }
 
 /** Build `gmtool admin clone` argv array for Tier 3 Genymotion parallel worker templates. */
