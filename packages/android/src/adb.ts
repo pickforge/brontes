@@ -686,9 +686,20 @@ export async function swipe(
 export async function typeText(
   opts: AdbTargetOptions & { text: string },
 ): Promise<void> {
+  const deadline = opts.timeoutMs === undefined ? undefined : Date.now() + opts.timeoutMs;
   for (const chunk of splitInputText(opts.text)) {
+    if (opts.signal?.aborted) {
+      throw new Error("Android text input cancelled");
+    }
+    const remainingMs = deadline === undefined ? undefined : deadline - Date.now();
+    if (remainingMs !== undefined && remainingMs <= 0) {
+      throw new Error(`Android text input timed out after ${opts.timeoutMs}ms`);
+    }
     const args = buildTypeTextArgs(opts.serial, chunk);
-    const result = await execAdb(opts, args);
+    const result = await execAdb(
+      remainingMs === undefined ? opts : { ...opts, timeoutMs: remainingMs },
+      args,
+    );
     if (!result.ok) {
       throw commandFailure("text input", args, result);
     }

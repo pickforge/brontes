@@ -1592,7 +1592,7 @@ async function executeAndroidSequenceUnderPermit(params: {
   ctx: ServerContext;
   target: AndroidTarget;
   steps: readonly AndroidSequenceStep[];
-  expectedDisplayEpoch?: number;
+  expectedDisplayEpoch?: string;
   hasMutationStep: boolean;
   evidence: EvidenceOperationContext;
   signal: AbortSignal | undefined;
@@ -1640,7 +1640,12 @@ function registerAndroidSequenceTool(server: McpServer, ctx: ServerContext): voi
       inputSchema: {
         ...targetArgs,
         steps: z.array(androidSequenceStepSchema).min(1).max(32),
-        expectedDisplayEpoch: z.number().int().positive().optional(),
+        expectedDisplayEpoch: z
+          .string()
+          .min(1)
+          .max(128)
+          .optional()
+          .describe("Opaque displayEpoch.token from a prior observation"),
       },
     },
     (args, extra) =>

@@ -43,6 +43,8 @@ const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 export interface AndroidDisplayEpoch {
   instanceId: string;
   epoch: number;
+  /** Opaque instance-bound epoch token (`<instanceId>:<epoch>`) safe across restarts. */
+  token: string;
   width: number;
   height: number;
   rotation: number;
@@ -119,14 +121,14 @@ export type AndroidDaemonRequest =
   | { op: "setIntent"; x: number; y: number; bounds?: MobileGestureBounds; sourceChip?: string }
   | { op: "framePng"; sinceFrameSeq?: number }
   | { op: "frameJpeg"; quality?: number; maxWidth?: number; sinceFrameSeq?: number }
-  | { op: "tap"; x: number; y: number; expectedDisplayEpoch?: number; agent?: boolean; bounds?: MobileGestureBounds; sourceChip?: string }
-  | { op: "longPress"; x: number; y: number; durationMs?: number; expectedDisplayEpoch?: number; agent?: boolean; sourceChip?: string }
-  | { op: "swipe"; fromX: number; fromY: number; toX: number; toY: number; durationMs?: number; expectedDisplayEpoch?: number; agent?: boolean }
-  | { op: "typeText"; text: string; expectedDisplayEpoch?: number; agent?: boolean }
-  | { op: "pressKey"; key: string; expectedDisplayEpoch?: number; agent?: boolean }
-  | { op: "back"; expectedDisplayEpoch?: number; agent?: boolean }
-  | { op: "home"; expectedDisplayEpoch?: number; agent?: boolean }
-  | { op: "sequence"; steps: AndroidSequenceStep[]; expectedDisplayEpoch?: number; agent?: boolean }
+  | { op: "tap"; x: number; y: number; expectedDisplayEpoch?: string; agent?: boolean; bounds?: MobileGestureBounds; sourceChip?: string }
+  | { op: "longPress"; x: number; y: number; durationMs?: number; expectedDisplayEpoch?: string; agent?: boolean; sourceChip?: string }
+  | { op: "swipe"; fromX: number; fromY: number; toX: number; toY: number; durationMs?: number; expectedDisplayEpoch?: string; agent?: boolean }
+  | { op: "typeText"; text: string; expectedDisplayEpoch?: string; agent?: boolean }
+  | { op: "pressKey"; key: string; expectedDisplayEpoch?: string; agent?: boolean }
+  | { op: "back"; expectedDisplayEpoch?: string; agent?: boolean }
+  | { op: "home"; expectedDisplayEpoch?: string; agent?: boolean }
+  | { op: "sequence"; steps: AndroidSequenceStep[]; expectedDisplayEpoch?: string; agent?: boolean }
   | { op: "shutdown" };
 
 export interface AndroidDaemonRequestOptions {
@@ -261,6 +263,7 @@ export interface InProcessAndroidDaemonOptions {
 
 export interface AndroidDaemonServerHandle {
   socketPath: string;
+  closed: Promise<void>;
   close(): Promise<void>;
 }
 
@@ -281,9 +284,11 @@ function advanceEpoch(
   if (prev !== undefined && mappingMatchesEpoch(prev, mapping)) {
     return prev;
   }
+  const epoch = (prev?.epoch ?? 0) + 1;
   return {
     instanceId,
-    epoch: (prev?.epoch ?? 0) + 1,
+    epoch,
+    token: `${instanceId}:${epoch}`,
     width: mapping.width,
     height: mapping.height,
     rotation: mapping.rotation ?? 0,
@@ -380,7 +385,7 @@ class AndroidDaemonState {
     return this.epoch;
   }
 
-  private async checkExpectedEpoch(expected: number | undefined): Promise<AndroidDaemonResponse | undefined> {
+  private async checkExpectedEpoch(expected: string | undefined): Promise<AndroidDaemonResponse | undefined> {
     if (expected === undefined) return undefined;
     const live = await this.refreshEpoch();
     if (live === undefined) {
@@ -390,11 +395,11 @@ class AndroidDaemonState {
         error: "Unable to verify live Android display state; re-observe before acting",
       };
     }
-    if (live.epoch !== expected) {
+    if (live.token !== expected) {
       return {
         ok: false,
         code: "DISPLAY_EPOCH_MISMATCH",
-        error: `Display changed (expected epoch ${expected}, live epoch ${live.epoch}); re-observe before acting`,
+        error: `Display changed (expected epoch token ${expected}, live ${live.token}); re-observe before acting`,
         displayEpoch: live,
       };
     }
@@ -700,11 +705,16 @@ export async function startAndroidDaemonServer(
     });
   });
   let closed = false;
+  let resolveClosed!: () => void;
+  const closedPromise = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
   const closeServer = async (): Promise<void> => {
     if (closed) return;
     closed = true;
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await fs.promises.rm(socketPath, { force: true }).catch(() => {});
+    resolveClosed();
   };
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -714,5 +724,5 @@ export async function startAndroidDaemonServer(
     });
   });
   await fs.promises.chmod(socketPath, 0o600);
-  return { socketPath, close: closeServer };
+  return { socketPath, closed: closedPromise, close: closeServer };
 }

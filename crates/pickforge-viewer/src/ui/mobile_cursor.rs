@@ -16,7 +16,6 @@ const TAP_COMPRESS_SCALE: f32 = 0.92;
 const MAX_CHIP_CHARS: usize = 44;
 
 /// A viewer-only mobile gesture overlay rendered over an Android frame.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MobileGesture {
     /// Pre-tap intent: fingertip seal + semantic bounds outline + source chip.
@@ -235,7 +234,6 @@ fn draw_intent(
 }
 
 /// Convert a device pixel coordinate into viewer canvas coordinates inside `image`.
-#[allow(dead_code)]
 pub fn map_device_point(
     point: (f32, f32),
     device_size: (u32, u32),
@@ -247,6 +245,23 @@ pub fn map_device_point(
     let sx = image.w as f32 / device_size.0 as f32;
     let sy = image.h as f32 / device_size.1 as f32;
     Some((image.x as f32 + point.0 * sx, image.y as f32 + point.1 * sy))
+}
+
+/// Convert a device pixel bounding box `(x, y, w, h)` into viewer canvas coordinates.
+pub fn map_device_rect(
+    bounds: (u32, u32, u32, u32),
+    device_size: (u32, u32),
+    image: Rect,
+) -> Option<Rect> {
+    let (x0, y0) = map_device_point((bounds.0 as f32, bounds.1 as f32), device_size, image)?;
+    let (x1, y1) = map_device_point(
+        ((bounds.0 + bounds.2) as f32, (bounds.1 + bounds.3) as f32),
+        device_size,
+        image,
+    )?;
+    let w = (x1 - x0).round().max(1.0) as u32;
+    let h = (y1 - y0).round().max(1.0) as u32;
+    Some(Rect::new(x0.round() as i32, y0.round() as i32, w, h))
 }
 
 fn draw_tap(

@@ -63,6 +63,14 @@ export {
 } from "./takeover.js";
 
 export {
+  ANDROID_DAEMON_STATE_NAME,
+  startSessionAndroidDaemon,
+  stopSessionAndroidDaemonProcess,
+  type AndroidDaemonProcessHandle,
+  type StartAndroidDaemonOptions,
+} from "./daemon-process.js";
+
+export {
   ANDROID_DAEMON_SOCKET_NAME,
   callAndroidDaemonSocket,
   callSessionAndroidDaemon,

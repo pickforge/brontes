@@ -630,11 +630,16 @@ async function runAndroidFallbackRpc(
   signal: AbortSignal,
 ): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
   try {
+    const deadline = Date.now() + timeoutMs;
+    const remainingBudget = (): number => Math.max(1, deadline - Date.now());
     if (rpc.op === "click") {
       await androidTap({ serial, x: rpc.x, y: rpc.y, env, timeoutMs, signal });
     } else if (rpc.op === "doubleClick") {
-      await androidTap({ serial, x: rpc.x, y: rpc.y, env, timeoutMs: Math.floor(timeoutMs / 2), signal });
-      await androidTap({ serial, x: rpc.x, y: rpc.y, env, timeoutMs: Math.floor(timeoutMs / 2), signal });
+      await androidTap({ serial, x: rpc.x, y: rpc.y, env, timeoutMs: remainingBudget(), signal });
+      if (signal.aborted || deadline - Date.now() <= 0) {
+        return { ok: false, code: "INPUT_FAILED", error: "Tempo limite esgotado no duplo toque." };
+      }
+      await androidTap({ serial, x: rpc.x, y: rpc.y, env, timeoutMs: remainingBudget(), signal });
     } else if (rpc.op === "drag") {
       await androidSwipe({ serial, fromX: rpc.fromX, fromY: rpc.fromY, toX: rpc.toX, toY: rpc.toY, durationMs: rpc.durationMs, env, timeoutMs, signal });
     } else if (rpc.op === "typeText") {

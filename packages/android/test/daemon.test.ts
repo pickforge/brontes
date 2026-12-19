@@ -10,6 +10,7 @@ import {
   sameAndroidDeviceSerial,
   startAndroidDaemonServer,
   startAndroidHumanTakeover,
+  typeText,
   withAndroidAgentPermit,
 } from "../src/index.js";
 
@@ -59,6 +60,7 @@ EOF
     ;;`,
           ]),
       ...(opts.failText ? ['  *"input text"*) echo "FAILED typing $*" >&2; exit 1 ;;'] : []),
+      '  *"getprop ro.serialno"*) echo "RQCX701G0JP" ;;',
       "esac",
       "exit 0",
     ].join("\n"),
@@ -116,6 +118,35 @@ describe("Android canonical device identity and HumanLease takeover (#657)", () 
     const afterRelease = await withAndroidAgentPermit({ serial: "RQCX701G0JP" }, env, async () => "ok");
     expect(afterRelease).toBe("ok");
   });
+
+  it("blocks USB calls when a running session owns the same device via TCP serial", async () => {
+    const home = path.join(tmpRoot, "home-tcp-usb");
+    const adbLog = path.join(tmpRoot, "adb-tcp-usb.log");
+    const binDir = makeFakeAdbBin(adbLog);
+    const env: EnvLike = { PICKFORGE_HOME: home, PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}` };
+    const session = await createSession(
+      {
+        type: "android",
+        projectDir: tmpRoot,
+        android: {
+          avdName: "physical-tcp",
+          serial: "192.168.1.5:5555",
+          consolePort: 5555,
+          emulatorPid: process.pid,
+        },
+      },
+      env,
+    );
+    await updateSession(session.id, { status: "running" }, env);
+    const handle = await startAndroidHumanTakeover(session.id, env, { inputTransport: "viewer" });
+    try {
+      await expect(
+        withAndroidAgentPermit({ serial: "RQCX701G0JP" }, env, async () => "ran"),
+      ).rejects.toThrow(HumanControlActiveError);
+    } finally {
+      await endAndroidHumanTakeover(handle, env);
+    }
+  });
 });
 
 describe("Android resident daemon protocol (#657)", () => {
@@ -136,17 +167,19 @@ describe("Android resident daemon protocol (#657)", () => {
 
       const epochRes = await callAndroidDaemonSocket(socketDir, { op: "displayEpoch" });
       expect(epochRes.status).toBe("ok");
-      const liveEpoch = epochRes.status === "ok" ? epochRes.response.displayEpoch?.epoch : undefined;
-      expect(liveEpoch).toBe(1);
+      const liveToken = epochRes.status === "ok" ? epochRes.response.displayEpoch?.token : undefined;
+      expect(liveToken).toBeTruthy();
       if (epochRes.status === "ok") {
+        expect(epochRes.response.displayEpoch?.epoch).toBe(1);
         expect(epochRes.response.displayEpoch?.instanceId).toBeTruthy();
+        expect(liveToken).toBe(`${epochRes.response.displayEpoch?.instanceId}:1`);
       }
 
       const mismatch = await callAndroidDaemonSocket(socketDir, {
         op: "tap",
         x: 100,
         y: 200,
-        expectedDisplayEpoch: 99,
+        expectedDisplayEpoch: "stale-instance:1",
       });
       expect(mismatch.status).toBe("ok");
       if (mismatch.status === "ok") {
@@ -169,7 +202,7 @@ describe("Android resident daemon protocol (#657)", () => {
 
       const partial = await callAndroidDaemonSocket(socketDir, {
         op: "sequence",
-        expectedDisplayEpoch: liveEpoch,
+        expectedDisplayEpoch: liveToken,
         steps: [
           { kind: "tap", x: 120, y: 240, sourceChip: "Salvar · lib/save.dart:42" },
           { kind: "type", text: "my-secret-passphrase-123" },
@@ -185,6 +218,51 @@ describe("Android resident daemon protocol (#657)", () => {
     } finally {
       await server.close();
     }
+
+    // Restarting the daemon produces a new instanceId so the old epoch-1 token is rejected.
+    const restarted = await startAndroidDaemonServer({
+      serial: "emulator-5554",
+      socketDir,
+      env,
+      sdk: null,
+    });
+    try {
+      const firstEpoch = await callAndroidDaemonSocket(socketDir, { op: "displayEpoch" });
+      const newToken = firstEpoch.status === "ok" ? firstEpoch.response.displayEpoch?.token : "";
+      const stale = await callAndroidDaemonSocket(socketDir, {
+        op: "tap",
+        x: 10,
+        y: 20,
+        expectedDisplayEpoch: "previous-instance:1",
+      });
+      expect(stale.status).toBe("ok");
+      if (stale.status === "ok") {
+        expect(stale.response.ok).toBe(false);
+        expect(stale.response.code).toBe("DISPLAY_EPOCH_MISMATCH");
+        expect(stale.response.displayEpoch?.token).toBe(newToken);
+      }
+    } finally {
+      await restarted.close();
+    }
+  });
+
+  it("enforces a single total timeout across split typeText chunks", async () => {
+    const slowBin = path.join(tmpRoot, "slow-adb-bin");
+    fs.mkdirSync(slowBin, { recursive: true });
+    fs.writeFileSync(
+      path.join(slowBin, "adb"),
+      "#!/bin/sh\nsleep 0.08\nexit 0\n",
+      { mode: 0o755 },
+    );
+    await expect(
+      typeText({
+        serial: "emulator-5554",
+        text: "a%sb%sc%sd",
+        sdk: null,
+        env: { PATH: `${slowBin}:${process.env.PATH ?? "/usr/bin:/bin"}` },
+        timeoutMs: 120,
+      }),
+    ).rejects.toThrow(/timed out|text input/);
   });
 
   it("fails closed with DISPLAY_UNVERIFIABLE when live display probe fails", async () => {
@@ -202,7 +280,7 @@ describe("Android resident daemon protocol (#657)", () => {
         op: "tap",
         x: 50,
         y: 50,
-        expectedDisplayEpoch: 1,
+        expectedDisplayEpoch: "any-instance:1",
       });
       expect(res.status).toBe("ok");
       if (res.status === "ok") {

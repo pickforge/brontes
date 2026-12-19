@@ -11,7 +11,7 @@ pub const MAX_LINE: usize = 64 * 1024;
 /// Host/viewer protocol version checked by `detectNativeViewer` alongside `--version`.
 /// Bump whenever CLI flags, events, or commands change so a source CLI build never
 /// accepts an older release binary that reports the same package version (#491).
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -142,6 +142,31 @@ impl StatusCode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobileGestureKindCmd {
+    Intent,
+    Tap,
+    LongPress,
+    Swipe,
+    Pinch,
+    Focus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileGestureCmd {
+    pub kind: MobileGestureKindCmd,
+    pub x: u32,
+    pub y: u32,
+    pub to_x: Option<u32>,
+    pub to_y: Option<u32>,
+    pub second_x: Option<u32>,
+    pub second_y: Option<u32>,
+    pub bounds: Option<(u32, u32, u32, u32)>,
+    pub label: Option<String>,
+    pub agent: bool,
+    pub duration_ms: u32,
+}
+
 /// Commands from the host to the viewer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -184,6 +209,8 @@ pub enum Command {
         x: u32,
         y: u32,
     },
+    /// A viewer-only Brontes mobile touch cursor gesture (#657).
+    MobileGesture(MobileGestureCmd),
     /// A command this version does not know. It is logged and ignored.
     Unknown(String),
 }
@@ -293,6 +320,7 @@ pub fn parse_command(line: &[u8]) -> Result<Command, ParseError> {
             x: session_coordinate(object.get("x"), "x")?,
             y: session_coordinate(object.get("y"), "y")?,
         },
+        "mobileGesture" => Command::MobileGesture(mobile_gesture(object)?),
         other => Command::Unknown(truncate(other, 64)),
     })
 }
@@ -305,6 +333,98 @@ fn session_coordinate(value: Option<&Value>, field: &'static str) -> Result<u32,
         .filter(|&n| n <= MAX_LOGICAL_SIDE as u64)
         .map(|n| n as u32)
         .ok_or(ParseError::BadField(field))
+}
+
+fn optional_coordinate(
+    value: Option<&Value>,
+    field: &'static str,
+) -> Result<Option<u32>, ParseError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => session_coordinate(Some(v), field).map(Some),
+    }
+}
+
+fn mobile_bounds(value: Option<&Value>) -> Result<Option<(u32, u32, u32, u32)>, ParseError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let arr = v.as_array().ok_or(ParseError::BadField("bounds"))?;
+            if arr.len() != 4 {
+                return Err(ParseError::BadField("bounds"));
+            }
+            let x = session_coordinate(arr.first(), "bounds")?;
+            let y = session_coordinate(arr.get(1), "bounds")?;
+            let w = session_coordinate(arr.get(2), "bounds")?;
+            let h = session_coordinate(arr.get(3), "bounds")?;
+            if w == 0 || h == 0 {
+                return Err(ParseError::BadField("bounds"));
+            }
+            Ok(Some((x, y, w, h)))
+        }
+    }
+}
+
+fn mobile_label(value: Option<&Value>) -> Result<Option<String>, ParseError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let raw = v.as_str().ok_or(ParseError::BadField("label"))?;
+            if raw.chars().count() > 64 || raw.chars().any(char::is_control) {
+                return Err(ParseError::BadField("label"));
+            }
+            let clean: String = raw
+                .chars()
+                .filter(|&c| !is_bidi_control(c) && !is_format(c))
+                .collect();
+            Ok((!clean.trim().is_empty()).then_some(clean))
+        }
+    }
+}
+
+fn mobile_gesture(object: &serde_json::Map<String, Value>) -> Result<MobileGestureCmd, ParseError> {
+    let kind = match object.get("kind").and_then(Value::as_str) {
+        Some("intent") => MobileGestureKindCmd::Intent,
+        Some("tap") => MobileGestureKindCmd::Tap,
+        Some("longPress") => MobileGestureKindCmd::LongPress,
+        Some("swipe") => MobileGestureKindCmd::Swipe,
+        Some("pinch") => MobileGestureKindCmd::Pinch,
+        Some("focus") => MobileGestureKindCmd::Focus,
+        _ => return Err(ParseError::BadField("kind")),
+    };
+    let x = session_coordinate(object.get("x"), "x")?;
+    let y = session_coordinate(object.get("y"), "y")?;
+    let to_x = optional_coordinate(object.get("toX"), "toX")?;
+    let to_y = optional_coordinate(object.get("toY"), "toY")?;
+    let second_x = optional_coordinate(object.get("secondX"), "secondX")?;
+    let second_y = optional_coordinate(object.get("secondY"), "secondY")?;
+    let bounds = mobile_bounds(object.get("bounds"))?;
+    let label = mobile_label(object.get("label"))?;
+    let agent = match object.get("agent") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or(ParseError::BadField("agent"))?,
+    };
+    let duration_ms = match object.get("durationMs") {
+        None | Some(Value::Null) => 420,
+        Some(v) => v
+            .as_u64()
+            .filter(|&n| (100..=2_000).contains(&n))
+            .map(|n| n as u32)
+            .ok_or(ParseError::BadField("durationMs"))?,
+    };
+    Ok(MobileGestureCmd {
+        kind,
+        x,
+        y,
+        to_x,
+        to_y,
+        second_x,
+        second_y,
+        bounds,
+        label,
+        agent,
+        duration_ms,
+    })
 }
 
 fn attention_message(value: Option<&Value>) -> Result<String, ParseError> {
@@ -825,6 +945,36 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn parses_mobile_gesture_commands() {
+        assert_eq!(
+            parse_command(
+                br#"{"cmd":"mobileGesture","kind":"tap","x":540,"y":1200,"label":"Salvar","agent":true,"durationMs":350}"#
+            ),
+            Ok(Command::MobileGesture(MobileGestureCmd {
+                kind: MobileGestureKindCmd::Tap,
+                x: 540,
+                y: 1200,
+                to_x: None,
+                to_y: None,
+                second_x: None,
+                second_y: None,
+                bounds: None,
+                label: Some("Salvar".into()),
+                agent: true,
+                duration_ms: 350,
+            }))
+        );
+        assert_eq!(
+            parse_command(br#"{"cmd":"mobileGesture","kind":"bad","x":1,"y":2}"#),
+            Err(ParseError::BadField("kind"))
+        );
+        assert_eq!(
+            parse_command(br#"{"cmd":"mobileGesture","kind":"tap","x":1,"y":2,"durationMs":9999}"#),
+            Err(ParseError::BadField("durationMs"))
+        );
     }
 
     #[test]

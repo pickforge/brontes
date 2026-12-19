@@ -21,22 +21,30 @@ export interface AndroidPermitTarget {
   sessionId?: string;
 }
 
-async function matchTcpSerialByHardwareId(
+async function failIfAnyHumanLeaseBusy(
+  sessions: readonly SessionRecord[],
+  env: EnvLike,
+): Promise<void> {
+  for (const session of sessions) {
+    const busy = await checkHumanLeaseBusy(session.id, env);
+    if (busy !== undefined) {
+      throw new HumanControlActiveError(busy);
+    }
+  }
+}
+
+async function matchSerialByHardwareId(
   serial: string,
   runningAndroid: readonly SessionRecord[],
   env: EnvLike,
 ): Promise<SessionRecord | undefined> {
   const candidateId = await resolveCanonicalDeviceId({ serial, env, probeHardware: true });
   if (!candidateId.startsWith("hw:")) {
-    // Fail closed when a TCP alias cannot be verified while an Android session is running.
-    for (const session of runningAndroid) {
-      const busy = await checkHumanLeaseBusy(session.id, env);
-      if (busy !== undefined) {
-        throw new HumanControlActiveError(busy);
-      }
-    }
+    // Fail closed when a TCP alias (incoming or owned) cannot be verified while a lease is active.
+    await failIfAnyHumanLeaseBusy(runningAndroid, env);
     return undefined;
   }
+  const unverifiedOwned: SessionRecord[] = [];
   for (const session of runningAndroid) {
     const ownedSerial = session.android?.serial;
     if (ownedSerial === undefined) continue;
@@ -46,6 +54,12 @@ async function matchTcpSerialByHardwareId(
       probeHardware: true,
     });
     if (ownedId === candidateId) return session;
+    if (!ownedId.startsWith("hw:") && isTcpSerial(ownedSerial)) {
+      unverifiedOwned.push(session);
+    }
+  }
+  if (unverifiedOwned.length > 0) {
+    await failIfAnyHumanLeaseBusy(unverifiedOwned, env);
   }
   return undefined;
 }
@@ -53,7 +67,8 @@ async function matchTcpSerialByHardwareId(
 /**
  * Find any running owned session whose recorded Android serial resolves to the
  * same physical/virtual device as `serial` (including USB <-> wireless TLS and
- * TCP `ip:port` aliasing). Propagates registry lookup errors to fail closed.
+ * TCP `ip:port` aliasing in either direction). Propagates registry lookup
+ * errors to fail closed.
  */
 export async function findOwnedAndroidSessionForSerial(
   serial: string,
@@ -70,8 +85,11 @@ export async function findOwnedAndroidSessionForSerial(
     }
     runningAndroid.push(session);
   }
-  if (runningAndroid.length > 0 && isTcpSerial(serial)) {
-    return matchTcpSerialByHardwareId(serial, runningAndroid, env);
+  const hasTcpAliasCandidate =
+    isTcpSerial(serial) ||
+    runningAndroid.some((s) => s.android?.serial !== undefined && isTcpSerial(s.android.serial));
+  if (runningAndroid.length > 0 && hasTcpAliasCandidate) {
+    return matchSerialByHardwareId(serial, runningAndroid, env);
   }
   return undefined;
 }

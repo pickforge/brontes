@@ -8,7 +8,6 @@ import {
   checkHumanLeaseBusy,
   getSession,
   getTakeoverStatus,
-  listSessions,
   loadGlobalConfig,
   type SessionRecord,
 } from "@pickforge/lab-core";
@@ -41,17 +40,19 @@ async function resolveTakeoverSession(
 ): Promise<SessionRecord> {
   if (sessionId !== undefined) {
     const direct = await getSession(sessionId, ctx.env);
-    if (direct?.status === "running" && direct.type === "android") return direct;
+    if (direct?.status === "running" && direct.type === "android") {
+      return resolveSessionRecord(ctx, "android", sessionId);
+    }
     return resolveSessionRecord(ctx, "desktop", sessionId);
   }
   try {
     return await resolveSessionRecord(ctx, "desktop", undefined);
   } catch (desktopErr) {
-    const runningAndroid = (await listSessions(ctx.env)).filter(
-      (s) => s.status === "running" && s.type === "android",
-    );
-    if (runningAndroid.length === 1) return runningAndroid[0]!;
-    throw desktopErr;
+    try {
+      return await resolveSessionRecord(ctx, "android", undefined);
+    } catch {
+      throw desktopErr;
+    }
   }
 }
 
