@@ -164,7 +164,7 @@ export function parseFlutterSummaryTree(
 
 const RENDERFLEX_OVERFLOW_RE = /A RenderFlex overflowed by ([\d.]+) pixels on the (right|left|top|bottom)/i;
 const DART_URI_LOC_RE = /(file:\/\/[^\n)'":]+?\.dart|package:([A-Za-z0-9_]+)\/([^\s:'")]+?\.dart)|(?:^|[\s(])([A-Za-z0-9_./-]+\.dart)):(\d+)(?::(\d+))?/g;
-const HOST_PATH_RE = /file:\/\/[^\n)'":]+?(?=:\d+|[\n)'"]|$)|(?<![A-Za-z0-9_.:/-])\/[^\n)'":]+?\.dart(?=:\d+|[\s)'"]|$)|(?<![A-Za-z0-9_.:/-])\/(?:[^\s:'")/]+\/)+[^\s:'")/]+/g;
+const HOST_PATH_RE = /file:\/\/[^\n)'":]+?(?=:|[\n)'"]|$)|(?<![A-Za-z0-9_.:/-])\/[^\n)'":]+?\.dart(?=:|\s|[)'"]|$)|(?<![A-Za-z0-9_.:/-])\/(?:[^\s:'")/]+\/)+[^\s:'")/]+/g;
 
 function extractDartTarget(match: RegExpExecArray, appPackageName?: string): string | undefined {
   const fullToken = match[1]!;

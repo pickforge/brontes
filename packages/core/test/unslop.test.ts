@@ -172,6 +172,10 @@ describe("Brontes Unslop engine (#660)", () => {
     const noRootErr = parseFlutterRuntimeError("Error at /home/dev/secret/x.dart:3");
     expect(noRootErr.message).not.toContain("/home/dev/secret/x.dart");
 
+    const colonMsgErr = parseFlutterRuntimeError("Error at file:///home/dev/private/lib/main.dart: error", "/workspace/app");
+    expect(colonMsgErr.message).toBe("Error at <external-path>: error");
+    expect(colonMsgErr.source).toBeUndefined();
+
     expect(BRONTES_SRC_ATTRIBUTE).toBe("data-brontes-src");
     const nextAttr = formatBrontesSourceAttr("app/(auth)/[slug]/page.tsx", 12, 4);
     expect(nextAttr).toBe("app/(auth)/[slug]/page.tsx:12:4");
