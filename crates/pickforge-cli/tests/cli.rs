@@ -1270,3 +1270,117 @@ fn android_detection_does_not_block_on_named_pipe_gradle_file() {
     assert_eq!(doc_child_json["ready"], true);
     assert_eq!(doc_child_json["project"]["framework"], "base");
 }
+
+#[test]
+fn react_and_react_native_packs_work_across_cli_doctor_init_and_evidence() {
+    use pickforge_cli::adapters::{IntegrationPack, PackChoice};
+    use std::str::FromStr;
+
+    assert_eq!(PackChoice::from_str("react"), Ok(PackChoice::React));
+    assert_eq!(
+        PackChoice::from_str("react-native"),
+        Ok(PackChoice::ReactNative)
+    );
+    assert_eq!(PackChoice::React.to_string(), "react");
+    assert_eq!(PackChoice::ReactNative.to_string(), "react-native");
+    for pack in [IntegrationPack::react(), IntegrationPack::react_native()] {
+        pack.validate().unwrap();
+        for wf in &pack.workflows {
+            let text = String::from_utf8(wf.content.clone()).unwrap();
+            assert!(
+                text.contains(&wf.ownership_marker),
+                "missing ownership marker in {}",
+                wf.name
+            );
+        }
+    }
+
+    let temp = TempDir::new().unwrap();
+    let react_app = temp.path().join("react-app");
+    std::fs::create_dir_all(&react_app).unwrap();
+
+    // init --pack react --dry-run succeeds through Clap
+    let dry = pickforge(temp.path(), &["claude"])
+        .args([
+            "init",
+            "--pack",
+            "react",
+            "--dry-run",
+            "--json",
+            "--project-dir",
+        ])
+        .arg(&react_app)
+        .assert()
+        .success();
+    let dry_json: serde_json::Value = serde_json::from_slice(&dry.get_output().stdout).unwrap();
+    assert_eq!(dry_json["plan"]["pack"]["name"], "pickforge-react");
+
+    // init --pack react-native --dry-run plans pickforge-react-native workflow targets
+    let rn_dry = pickforge(temp.path(), &["claude", "android", "adb"])
+        .args([
+            "init",
+            "--pack",
+            "react-native",
+            "--dry-run",
+            "--json",
+            "--project-dir",
+        ])
+        .arg(&react_app)
+        .assert()
+        .success();
+    let rn_dry_json: serde_json::Value =
+        serde_json::from_slice(&rn_dry.get_output().stdout).unwrap();
+    assert_eq!(
+        rn_dry_json["plan"]["pack"]["name"],
+        "pickforge-react-native"
+    );
+
+    // doctor --pack react-native succeeds when Android tools exist
+    let doc = pickforge(temp.path(), &["claude", "android", "adb"])
+        .args([
+            "doctor",
+            "--pack",
+            "react-native",
+            "--json",
+            "--project-dir",
+        ])
+        .arg(&react_app)
+        .assert()
+        .success();
+    let doc_json: serde_json::Value = serde_json::from_slice(&doc.get_output().stdout).unwrap();
+    assert_eq!(doc_json["project"]["framework"], "react-native");
+
+    // Real init --pack react + evidence record validates the pickforge-react receipt
+    pickforge(temp.path(), &["claude"])
+        .args([
+            "init",
+            "--pack",
+            "react",
+            "--harness",
+            "claude-code",
+            "--json",
+            "--project-dir",
+        ])
+        .arg(&react_app)
+        .assert()
+        .success();
+    let evidence_json = serde_json::json!({
+        "schemaVersion": 4,
+        "scenario": "React unslop verification",
+        "outcome": "passed",
+        "before": { "summary": "Initial screen" },
+        "steps": [{ "label": "Click save button", "summary": "Saved" }],
+        "after": { "summary": "Updated screen" }
+    });
+    let input_path = temp.path().join("evidence.json");
+    std::fs::write(&input_path, evidence_json.to_string()).unwrap();
+    let rec = pickforge(temp.path(), &["claude"])
+        .args(["evidence", "record", "--json", "--project-dir"])
+        .arg(&react_app)
+        .arg("--input")
+        .arg(&input_path)
+        .assert()
+        .success();
+    let rec_json: serde_json::Value = serde_json::from_slice(&rec.get_output().stdout).unwrap();
+    assert!(rec_json["runId"].as_str().unwrap().ends_with("-react"));
+}

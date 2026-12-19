@@ -1,4 +1,39 @@
 export {
+  contrastRatio,
+  DEFAULT_UNSLOP_MATRIX,
+  detectDeadControl,
+  evaluateUnslopSnapshot,
+  measureContrastFromRgba,
+  relativeLuminance,
+  type DesignTokenPalette,
+  type LosslessRgbaFrame,
+  type UnslopBounds,
+  type UnslopCheckStatus,
+  type UnslopCheckSummary,
+  type UnslopEvaluationInput,
+  type UnslopFinding,
+  type UnslopFindingKind,
+  type UnslopFramework,
+  type UnslopMatrixCell,
+  type UnslopNode,
+  type UnslopNodeTokens,
+  type UnslopReport,
+  type UnslopSourceLocation,
+} from "./unslop.js";
+
+export {
+  parseFlutterRuntimeError,
+  parseFlutterSummaryTree,
+  type FlutterInspectorNode,
+} from "./flutter-vm.js";
+
+export {
+  BRONTES_SRC_ATTRIBUTE,
+  formatBrontesSourceAttr,
+  parseBrontesSourceAttr,
+} from "./react-source.js";
+
+export {
   DEFAULT_EXPORT_FRAME_MS,
   exportEvidenceRun,
   exportFrameMilliseconds,

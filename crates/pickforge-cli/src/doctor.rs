@@ -145,6 +145,24 @@ fn resolve_framework_check(
             ),
             &NEXTJS_TOOLS,
         ),
+        Some(PackChoice::React) => (
+            Some("react".to_string()),
+            Check::new(
+                "project.framework",
+                CheckStatus::Pass,
+                "React pack selected (--pack react)",
+            ),
+            &[],
+        ),
+        Some(PackChoice::ReactNative) => (
+            Some("react-native".to_string()),
+            Check::new(
+                "project.framework",
+                CheckStatus::Pass,
+                "React Native pack selected (--pack react-native)",
+            ),
+            &ANDROID_TOOLS,
+        ),
         Some(PackChoice::Base) => (
             Some("base".to_string()),
             Check::new(
