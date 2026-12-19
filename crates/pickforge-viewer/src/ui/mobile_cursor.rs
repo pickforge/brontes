@@ -56,17 +56,9 @@ pub enum MobileGesture {
     Focus { bounds: Rect, agent: bool },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct MobileLook {
     pub reduced_motion: bool,
-}
-
-impl Default for MobileLook {
-    fn default() -> Self {
-        Self {
-            reduced_motion: false,
-        }
-    }
 }
 
 fn accent_pair(agent: bool) -> (u32, u32) {
