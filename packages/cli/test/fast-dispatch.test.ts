@@ -27,6 +27,10 @@ describe("tryFastDispatch", () => {
     expect(await tryFastDispatch(["internal", "viewer-host", "--session", "desk-1"])).toBeUndefined();
     expect(await tryFastDispatch(["internal", "takeover-watchdog", "--session", "desk-1"])).toBeUndefined();
     expect(await tryFastDispatch(["internal", "unknown"])).toBeUndefined();
+    expect(await tryFastDispatch(["desktop", "click", "--help"])).toBeUndefined();
+    expect(await tryFastDispatch(["desktop", "click", "10"])).toBeUndefined();
+    expect(await tryFastDispatch(["desktop", "click", "10", "20", "--unknown"])).toBeUndefined();
+    expect(await tryFastDispatch(["desktop", "unknown"])).toBeUndefined();
   });
 
   it("does not forward Commander's trailing Command object into optional env parameters", async () => {

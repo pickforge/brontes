@@ -966,6 +966,57 @@ function recordUnavailableAndroidArtifact(
   evidence.record.textArtifacts.push(entry);
 }
 
+const DENSITY_CACHE_TTL_MS = 15_000;
+const DENSITY_CACHE_MAX_ENTRIES = 32;
+type DensityCache = Map<string, { density: number | null; expiresAt: number }>;
+const contextDensityCaches = new WeakMap<ServerContext, DensityCache>();
+
+function densityCacheFor(ctx: ServerContext): DensityCache {
+  let cache = contextDensityCaches.get(ctx);
+  if (cache === undefined) {
+    cache = new Map();
+    contextDensityCaches.set(ctx, cache);
+  }
+  return cache;
+}
+
+function readCachedDensity(
+  ctx: ServerContext,
+  serial: string,
+): { hit: true; density: number | null } | { hit: false } {
+  const cache = densityCacheFor(ctx);
+  const entry = cache.get(serial);
+  if (entry === undefined) return { hit: false };
+  if (entry.expiresAt <= Date.now()) {
+    cache.delete(serial);
+    return { hit: false };
+  }
+  return { hit: true, density: entry.density };
+}
+
+function writeCachedDensity(
+  ctx: ServerContext,
+  serial: string,
+  density: number | null,
+): void {
+  const cache = densityCacheFor(ctx);
+  if (cache.size >= DENSITY_CACHE_MAX_ENTRIES && !cache.has(serial)) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(serial, { density, expiresAt: Date.now() + DENSITY_CACHE_TTL_MS });
+}
+
+export function invalidateAndroidDensityCache(
+  ctx: ServerContext,
+  serial?: string,
+): void {
+  const cache = contextDensityCaches.get(ctx);
+  if (cache === undefined) return;
+  if (serial === undefined) cache.clear();
+  else cache.delete(serial);
+}
+
 async function readUiTree(
   target: AndroidTarget,
   ctx: ServerContext,
@@ -979,7 +1030,13 @@ async function readUiTree(
     recordUnavailableAndroidArtifact(evidence, "android-ui-tree", error);
     throw error;
   }
-  const density = await getScreenDensity({ serial: target.serial, env: ctx.env });
+  const cachedDensity = readCachedDensity(ctx, target.serial);
+  const density = cachedDensity.hit
+    ? cachedDensity.density
+    : await getScreenDensity({ serial: target.serial, env: ctx.env }).then((value) => {
+        writeCachedDensity(ctx, target.serial, value);
+        return value;
+      });
   // Hash only the bounded, redacted observation. Always collect fresh evidence,
   // even when the caller already has this exact tree and accessibility report.
   const observation = args.raw
@@ -1248,6 +1305,7 @@ async function handleAndroidDeviceState(
     throw new Error("Pass reset=true alone, not combined with state mutations");
   }
   if (args.reset === true) {
+    invalidateAndroidDensityCache(ctx, target.serial);
     const result =
       target.sessionId === undefined
         ? await resetDeviceState({ serial: target.serial, env: ctx.env })
@@ -1270,6 +1328,7 @@ async function handleAndroidDeviceState(
     });
     return { data: { ...targetData(target), state } };
   }
+  invalidateAndroidDensityCache(ctx, target.serial);
   const change: DeviceStateChange = {
     ...(args.fold === undefined ? {} : { fold: args.fold }),
     ...(args.posture === undefined ? {} : { posture: args.posture }),

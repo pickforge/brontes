@@ -395,7 +395,8 @@ describe("android tools (fake adb)", () => {
     expect(repeated.content).toHaveLength(1);
     expect(match.evidenceArtifact.path).not.toBe(report.evidenceArtifact.path);
     expect(fs.readFileSync(match.evidenceArtifact.path, "utf8")).toBe(content[1]!.text);
-    expect(adbLogLines(adbLog)).toHaveLength(8);
+    // Repeated dump skips redundant `wm density` via the short-TTL session cache (4 + 3 = 7).
+    expect(adbLogLines(adbLog)).toHaveLength(7);
 
     const withoutA11y = parseToolJson(
       await lab.client.callTool({

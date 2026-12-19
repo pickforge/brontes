@@ -377,6 +377,11 @@ async function tryDaemonPointerAction(
     );
   }
   if (result.response.ok) return true;
+  if (result.response.code === "OUT_OF_BOUNDS") {
+    throw new DesktopPointerOutOfBoundsError(
+      result.response.error ?? "Desktop pointer input refused: point outside screen; no input was sent",
+    );
+  }
   if (result.response.code === "UNSUPPORTED_KEY") return false;
   throw new Error(result.response.error ?? "Desktop input dispatch failed");
 }
@@ -433,6 +438,34 @@ async function dispatchDragCommand(opts: {
  * connection, a few milliseconds, can still receive the input. A RandR resize
  * in that window can likewise move a point that was on screen to the new edge.
  */
+async function runDaemonFastPath(
+  sessionId: string,
+  display: string,
+  env: EnvLike,
+  args: string[],
+  timeoutMs: number,
+  pointer: PointerDispatch,
+): Promise<OwnedDisplayIdentity> {
+  const target = await verifyOwnedPointerTarget(sessionId, display, env, false);
+  if (target === undefined) throw new DesktopInputTargetError();
+  if (pointer.signal?.aborted) {
+    throw new DesktopInputTargetError("Desktop input cancelled before dispatch");
+  }
+  if (await tryDaemonPointerAction(sessionId, env, timeoutMs, pointer)) {
+    return target.identity;
+  }
+  const fallbackTarget = await verifyOwnedPointerTarget(
+    sessionId,
+    display,
+    env,
+    pointer.points.length > 0,
+  );
+  if (fallbackTarget === undefined) throw new DesktopInputTargetError();
+  assertOnScreen(pointer.points, fallbackTarget.screen);
+  await runCommand("xdotool", args, { env: { DISPLAY: display }, timeoutMs, check: true });
+  return fallbackTarget.identity;
+}
+
 async function runXdotool(
   sessionId: string,
   display: string,
@@ -441,8 +474,16 @@ async function runXdotool(
   timeoutMs: number,
   pointer: PointerDispatch = { points: [] },
 ): Promise<OwnedDisplayIdentity> {
-  const { points, signal, drag, expected } = pointer;
+  const { points, signal, drag, expected, daemonRequest } = pointer;
   parseDisplayNumber(display);
+  if (
+    daemonRequest !== undefined &&
+    expected === undefined &&
+    drag === undefined &&
+    (await hasLiveSessionX11Daemon(sessionId, env))
+  ) {
+    return runDaemonFastPath(sessionId, display, env, args, timeoutMs, pointer);
+  }
   const target = await verifyOwnedPointerTarget(sessionId, display, env, points.length > 0);
   if (target === undefined) {
     throw new DesktopInputTargetError();

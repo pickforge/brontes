@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildCreateAvdArgs,
   buildEmulatorArgs,
+  resolveEmulatorGpu,
   buildLaunchAppArgs,
   buildLogcatArgs,
   buildPidofArgs,
@@ -65,6 +66,15 @@ describe("buildEmulatorArgs", () => {
       "-no-snapshot-load",
       "-read-only",
     ]);
+    expect(
+      buildEmulatorArgs({ avdName: "pickforge-avd", port: 5556, readOnly: true, noSnapshotSave: true, gpu: "host" }),
+    ).toEqual([
+      "-avd", "pickforge-avd", "-no-window", "-no-audio", "-no-boot-anim",
+      "-port", "5556", "-gpu", "host", "-no-snapshot-save", "-read-only",
+    ]);
+    expect(resolveEmulatorGpu({ gpu: "host" }, {})).toBe("host");
+    expect(resolveEmulatorGpu({}, { BRONTES_ANDROID_GPU: "off" })).toBe("off");
+    expect(() => resolveEmulatorGpu({}, { BRONTES_ANDROID_GPU: "bogus" })).toThrow(/Invalid Android GPU mode/);
   });
 
   it("rejects hostile avd names and invalid ports", () => {
