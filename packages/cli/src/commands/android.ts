@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import {
+  ANDROID_POOL_TIERS,
   analyzeUiHierarchyAccessibility,
   applyDeviceStateChange,
   assertUiTreeMaxChars,
@@ -19,6 +20,7 @@ import {
   installApk,
   launchApp,
   limitRawUiTree,
+  listAndroidPoolSlots,
   logcat,
   maybeWaitForGuestReady,
   mutateAndroidSessionDeviceState,
@@ -28,9 +30,12 @@ import {
   ROTATION_DEGREES,
   runAdb,
   screenshot,
+  startAndroidPool,
+  stopAndroidPool,
   swipe,
   tap,
   typeText,
+  type AndroidPoolBackendSelection,
   type DeviceDisplayState,
   type DevicePosture,
   type DeviceStateChange,
@@ -773,4 +778,60 @@ export async function runAndroidAdb(
     writeAdbFailure(message, opts);
     return 1;
   }
+}
+
+export interface AndroidPoolUpOptions extends BaseCliOptions {
+  count?: string;
+  backend?: string;
+  avdName?: string;
+  gapps?: boolean;
+  foldable?: boolean;
+}
+
+export async function runAndroidPoolUp(opts: AndroidPoolUpOptions): Promise<number> {
+  return runReported(opts, async () => {
+    const count = opts.count === undefined ? 2 : parseIntArg(opts.count, "--count");
+    const backend = (opts.backend ?? "auto") as AndroidPoolBackendSelection;
+    if (backend !== "auto" && !(ANDROID_POOL_TIERS as readonly string[]).includes(backend)) {
+      throw new Error(`Invalid --backend "${opts.backend}": expected auto, redroid, avd, or genymotion`);
+    }
+    const result = await startAndroidPool({
+      count,
+      backend,
+      avdName: opts.avdName,
+      requiresGapps: opts.gapps === true,
+      requiresFoldable: opts.foldable === true,
+    });
+    return {
+      data: result,
+      lines: [
+        `pool up (${result.decision.tier}): ${result.decision.reason}`,
+        ...result.slots.map((s) => `slot ${s.slot}: ${s.serial} (${s.tier})`),
+      ],
+    };
+  });
+}
+
+export async function runAndroidPoolList(opts: BaseCliOptions): Promise<number> {
+  return runReported(opts, async () => {
+    const slots = listAndroidPoolSlots();
+    return {
+      data: { slots },
+      lines:
+        slots.length === 0
+          ? ["no active Android pool slots"]
+          : slots.map((s) => `slot ${s.slot}: ${s.serial} (${s.tier}, started ${s.startedAt})`),
+    };
+  });
+}
+
+export async function runAndroidPoolDown(opts: BaseCliOptions & { slot?: string }): Promise<number> {
+  return runReported(opts, async () => {
+    const slot = opts.slot === undefined ? undefined : parseIntArg(opts.slot, "--slot");
+    const result = await stopAndroidPool({ slot });
+    return {
+      data: result,
+      lines: [`stopped ${result.stopped} pool slot(s); ${result.remaining.length} remaining`],
+    };
+  });
 }

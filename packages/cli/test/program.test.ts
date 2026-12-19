@@ -24,4 +24,11 @@ describe("pickforge", () => {
       "--project-dir",
     ]);
   });
+
+  it("exposes android pool up, ls, and down subcommands", () => {
+    const program = buildProgram();
+    const android = program.commands.find((command) => command.name() === "android");
+    const pool = android?.commands.find((command) => command.name() === "pool");
+    expect(pool?.commands.map((command) => command.name())).toEqual(["up", "ls", "down"]);
+  });
 });
