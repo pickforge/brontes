@@ -79,11 +79,12 @@ export function timingSafeTokenEqual(candidate: string | undefined, expected: st
 
 /**
  * Hosts allowed to reach the loopback Hub:
- * - `127.0.0.1:<port>` (Desktop T3, local browsers, companion app backend proxy)
+ * - `127.0.0.1:<port>` (CLI, local browsers, companion app backend proxy)
+ * - `localhost:<port>` (T3 environment-port preview)
  * - `t3lo.test:<port>` (T3 Mobile iOS preview tunnel rewrite host)
  */
 export function allowedRemoteHosts(port: number): ReadonlySet<string> {
-  return new Set([`${REMOTE_HOST}:${port}`, `t3lo.test:${port}`]);
+  return new Set([`${REMOTE_HOST}:${port}`, `localhost:${port}`, `t3lo.test:${port}`]);
 }
 
 export function isAllowedHost(host: string | undefined, port: number): boolean {
