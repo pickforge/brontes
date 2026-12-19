@@ -194,24 +194,29 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown, ex
   res.end(JSON.stringify(payload));
 }
 
-const REMOTE_CAPABLE_TYPES = new Set<SessionRecord["type"]>(["browser", "desktop", "desktop+android"]);
+const REMOTE_CAPABLE_TYPES = new Set<SessionRecord["type"]>(["browser", "desktop", "desktop+android", "android"]);
 
 function isRemoteCapableSession(session: SessionRecord): boolean {
-  if (session.status !== "running" || session.desktop === undefined) return false;
+  if (session.status !== "running") return false;
   if (!REMOTE_CAPABLE_TYPES.has(session.type)) return false;
-  return session.desktop.display !== undefined && session.desktop.xvfbPid !== undefined;
+  if (session.type === "android") {
+    return session.android?.serial !== undefined;
+  }
+  return session.desktop !== undefined && session.desktop.display !== undefined && session.desktop.xvfbPid !== undefined;
 }
 
 function summarizeSession(session: SessionRecord, control: RemoteControlManager): RemoteSessionSummary {
   const snap = control.snapshot(session.id);
+  const isAndroidOnly = session.type === "android";
   return {
     id: session.id,
     type: session.type,
+    surfaceKind: isAndroidOnly ? "android" : "desktop",
     status: session.status,
     title: session.title ?? null,
     projectName: path.basename(session.projectDir || "") || session.id,
-    width: session.desktop?.width ?? 1280,
-    height: session.desktop?.height ?? 800,
+    width: session.desktop?.width ?? (isAndroidOnly ? 1080 : 1280),
+    height: session.desktop?.height ?? (isAndroidOnly ? 2400 : 800),
     hasControl: snap.hasControl,
     controllerDevice: snap.controllerDevice,
     attention: null,

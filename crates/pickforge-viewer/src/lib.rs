@@ -29,7 +29,7 @@ pub mod input;
 #[cfg(target_os = "linux")]
 pub mod session_copy;
 #[cfg(target_os = "linux")]
-mod ui;
+pub mod ui;
 
 use args::Invocation;
 use std::ffi::OsString;

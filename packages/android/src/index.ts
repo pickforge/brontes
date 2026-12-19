@@ -45,6 +45,41 @@ export {
 } from "./pool.js";
 
 export {
+  clearDeviceIdentityCache,
+  normalizeSerialIdentity,
+  resolveCanonicalDeviceId,
+  sameAndroidDeviceSerial,
+} from "./device-identity.js";
+
+export {
+  endAndroidHumanTakeover,
+  findOwnedAndroidSessionForSerial,
+  startAndroidHumanTakeover,
+  withAndroidAgentPermit,
+  type AndroidHumanTakeoverHandle,
+  type AndroidPermitTarget,
+} from "./takeover.js";
+
+export {
+  ANDROID_DAEMON_SOCKET_NAME,
+  callAndroidDaemonSocket,
+  callSessionAndroidDaemon,
+  isAndroidDaemonDisabled,
+  startAndroidDaemonServer,
+  type AndroidDaemonCallResult,
+  type AndroidDaemonRequest,
+  type AndroidDaemonRequestOptions,
+  type AndroidDaemonResponse,
+  type AndroidDaemonServerHandle,
+  type AndroidDisplayEpoch,
+  type AndroidSequenceStep,
+  type InProcessAndroidDaemonOptions,
+  type MobileGestureBounds,
+  type MobileGestureKind,
+  type MobileGestureOverlay,
+} from "./daemon.js";
+
+export {
   commonSdkPaths,
   detectAndroidEnvironment,
   detectKvm,

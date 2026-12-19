@@ -1,0 +1,521 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import {
+  DirHandle,
+  getSession,
+  processIdentityMatches,
+  readPickforgeEnv,
+  sessionDataDir,
+  type EnvLike,
+} from "@pickforge/lab-core";
+import { assertSerial, back, home, pressKey, screenshot, swipe, tap, typeText } from "./adb.js";
+import { probeAndroidDisplayMapping, type AndroidDisplayMapping } from "./display-mapping.js";
+
+/**
+ * Per-session Android daemon protocol and Unix socket client/server (#657).
+ *
+ * Serves newline-delimited JSON RPCs over a mode `0600` Unix socket inside the
+ * session runtime dir (`android-daemon.sock`), mirroring `x11-daemon.ts`:
+ * - Distinguishes pre-write `unavailable` from post-write `unknown` so
+ *   non-idempotent taps/swipes/text are never replayed after a disconnect.
+ * - Tracks monotonic `displayEpoch` so foldable/rotation shifts fail closed.
+ * - Publishes viewer-only `MobileGestureOverlay` state (never drawn on-device).
+ * - Keeps lossy PiP/Hub preview frames strictly separate from lossless PNGs.
+ */
+
+export const ANDROID_DAEMON_SOCKET_NAME = "android-daemon.sock";
+const DEFAULT_RPC_TIMEOUT_MS = 15_000;
+const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
+
+export interface AndroidDisplayEpoch {
+  epoch: number;
+  width: number;
+  height: number;
+  rotation: number;
+  density: number | null;
+  uniqueId?: string;
+}
+
+export type MobileGestureKind = "intent" | "tap" | "longPress" | "swipe" | "pinch" | "focus";
+
+export interface MobileGestureBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Viewer-side Brontes mobile cursor event. Rendered only in the native PiP
+ * viewer, Remote Hub, and evidence renderer — never painted on the device.
+ */
+export interface MobileGestureOverlay {
+  seq: number;
+  kind: MobileGestureKind;
+  x: number;
+  y: number;
+  toX?: number;
+  toY?: number;
+  secondX?: number;
+  secondY?: number;
+  durationMs?: number;
+  bounds?: MobileGestureBounds;
+  /** Semantic target chip, e.g. `Salvar · lib/home/save_button.dart:42`. */
+  sourceChip?: string;
+  agent: boolean;
+  timestampMs: number;
+}
+
+export interface AndroidDaemonResponse {
+  ok: boolean;
+  error?: string;
+  code?: string;
+  serial?: string;
+  frameSeq?: number;
+  unchanged?: boolean;
+  width?: number;
+  height?: number;
+  pngBase64?: string;
+  jpegBase64?: string;
+  digest?: string;
+  displayEpoch?: AndroidDisplayEpoch;
+  gesture?: MobileGestureOverlay | null;
+  stepsCompleted?: number;
+}
+
+export type AndroidDaemonCallResult =
+  | { status: "ok"; response: AndroidDaemonResponse }
+  | { status: "unavailable" }
+  | { status: "unknown"; reason: string };
+
+export type AndroidSequenceStep =
+  | { kind: "tap"; x: number; y: number; bounds?: MobileGestureBounds; sourceChip?: string }
+  | { kind: "longPress"; x: number; y: number; durationMs?: number; sourceChip?: string }
+  | { kind: "swipe"; fromX: number; fromY: number; toX: number; toY: number; durationMs?: number }
+  | { kind: "type"; text: string }
+  | { kind: "key"; key: string }
+  | { kind: "back" }
+  | { kind: "home" }
+  | { kind: "wait"; ms: number };
+
+export type AndroidDaemonRequest =
+  | { op: "ping" }
+  | { op: "displayEpoch" }
+  | { op: "gesture" }
+  | { op: "setIntent"; x: number; y: number; bounds?: MobileGestureBounds; sourceChip?: string }
+  | { op: "framePng"; sinceFrameSeq?: number }
+  | { op: "tap"; x: number; y: number; expectedDisplayEpoch?: number; agent?: boolean; bounds?: MobileGestureBounds; sourceChip?: string }
+  | { op: "longPress"; x: number; y: number; durationMs?: number; expectedDisplayEpoch?: number; agent?: boolean; sourceChip?: string }
+  | { op: "swipe"; fromX: number; fromY: number; toX: number; toY: number; durationMs?: number; expectedDisplayEpoch?: number; agent?: boolean }
+  | { op: "typeText"; text: string; expectedDisplayEpoch?: number; agent?: boolean }
+  | { op: "pressKey"; key: string; expectedDisplayEpoch?: number; agent?: boolean }
+  | { op: "back"; expectedDisplayEpoch?: number; agent?: boolean }
+  | { op: "home"; expectedDisplayEpoch?: number; agent?: boolean }
+  | { op: "sequence"; steps: AndroidSequenceStep[]; expectedDisplayEpoch?: number; agent?: boolean }
+  | { op: "shutdown" };
+
+export interface AndroidDaemonRequestOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export function isAndroidDaemonDisabled(env: EnvLike = process.env): boolean {
+  return readPickforgeEnv(env, "DISABLE_ANDROID_DAEMON") === "1";
+}
+
+function isPrivateUserSocket(stat: fs.Stats | undefined): boolean {
+  if (stat === undefined || !stat.isSocket()) return false;
+  if ((stat.mode & 0o777) !== 0o600) return false;
+  const uid = process.getuid?.();
+  return uid === undefined || stat.uid === uid;
+}
+
+async function openVerifiedAndroidDaemonDir(socketDir: string): Promise<DirHandle | undefined> {
+  let dir: DirHandle;
+  try {
+    dir = await DirHandle.open(socketDir, { followFinal: true });
+  } catch {
+    return undefined;
+  }
+  try {
+    if (!isPrivateUserSocket(await dir.lstatChild(ANDROID_DAEMON_SOCKET_NAME))) {
+      await dir.close();
+      return undefined;
+    }
+    return dir;
+  } catch {
+    await dir.close();
+    return undefined;
+  }
+}
+
+export async function callAndroidDaemonSocket(
+  socketDir: string,
+  request: AndroidDaemonRequest,
+  opts: AndroidDaemonRequestOptions = {},
+): Promise<AndroidDaemonCallResult> {
+  if (opts.signal?.aborted) return { status: "unavailable" };
+  const dir = await openVerifiedAndroidDaemonDir(socketDir);
+  if (dir === undefined) return { status: "unavailable" };
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
+  return new Promise((resolve) => {
+    const socket = net.connect(dir.resolve(ANDROID_DAEMON_SOCKET_NAME));
+    let settled = false;
+    let wrote = false;
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const finish = (result: AndroidDaemonCallResult): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", onAbort);
+      socket.destroy();
+      void dir.close().catch(() => {});
+      resolve(result);
+    };
+    const fail = (reason: string): void => {
+      finish(wrote ? { status: "unknown", reason } : { status: "unavailable" });
+    };
+    const onAbort = (): void => fail("cancelled");
+    const timer = setTimeout(() => fail("timed out"), Math.max(1, timeoutMs));
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    socket.once("connect", () => {
+      void dir.close().catch(() => {});
+      if (opts.signal?.aborted) {
+        finish({ status: "unavailable" });
+        return;
+      }
+      wrote = true;
+      socket.write(`${JSON.stringify(request)}\n`);
+    });
+    socket.on("data", (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_RESPONSE_BYTES) {
+        fail("response too large");
+        return;
+      }
+      chunks.push(chunk);
+      if (chunk.indexOf(10) === -1) return;
+      const buf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, totalBytes);
+      const lineEnd = buf.indexOf(10);
+      try {
+        const response = JSON.parse(buf.subarray(0, lineEnd).toString("utf8")) as AndroidDaemonResponse;
+        finish({ status: "ok", response });
+      } catch {
+        fail("invalid reply");
+      }
+    });
+    socket.once("error", () => fail("socket error"));
+    socket.once("close", () => fail("socket closed"));
+  });
+}
+
+export async function callSessionAndroidDaemon(
+  sessionId: string,
+  env: EnvLike,
+  request: AndroidDaemonRequest,
+  opts: AndroidDaemonRequestOptions = {},
+): Promise<AndroidDaemonCallResult> {
+  if (isAndroidDaemonDisabled(env)) return { status: "unavailable" };
+  const record = await getSession(sessionId, env);
+  if (record?.status !== "running" || record.android === undefined) {
+    return { status: "unavailable" };
+  }
+  const socketDir = sessionDataDir(sessionId, env);
+  return callAndroidDaemonSocket(socketDir, request, opts);
+}
+
+export interface InProcessAndroidDaemonOptions {
+  serial: string;
+  socketDir: string;
+  env?: EnvLike;
+  sdk?: string | null;
+  ownerPid?: number;
+  ownerStartTicks?: number;
+}
+
+export interface AndroidDaemonServerHandle {
+  socketPath: string;
+  close(): Promise<void>;
+}
+
+function mappingMatchesEpoch(
+  prev: AndroidDisplayEpoch | undefined,
+  next: AndroidDisplayMapping,
+): boolean {
+  if (prev === undefined) return false;
+  if (prev.width !== next.width || prev.height !== next.height) return false;
+  return prev.rotation === (next.rotation ?? 0) && prev.uniqueId === next.uniqueId;
+}
+
+function makeEpoch(
+  prev: AndroidDisplayEpoch | undefined,
+  mapping: AndroidDisplayMapping | undefined,
+): AndroidDisplayEpoch {
+  if (mapping === undefined) {
+    return prev ?? { epoch: 1, width: 1080, height: 2400, rotation: 0, density: null };
+  }
+  if (prev !== undefined && mappingMatchesEpoch(prev, mapping)) {
+    return prev;
+  }
+  return {
+    epoch: (prev?.epoch ?? 0) + 1,
+    width: mapping.width,
+    height: mapping.height,
+    rotation: mapping.rotation ?? 0,
+    density: null,
+    ...(mapping.uniqueId === undefined ? {} : { uniqueId: mapping.uniqueId }),
+  };
+}
+
+class AndroidDaemonState {
+  private epoch: AndroidDisplayEpoch = { epoch: 1, width: 1080, height: 2400, rotation: 0, density: null };
+  private gestureSeq = 0;
+  private lastGesture: MobileGestureOverlay | null = null;
+  private frameSeq = 0;
+  private lastDigest = "";
+  private lastPngB64 = "";
+  private lastWidth = 1080;
+  private lastHeight = 2400;
+
+  constructor(private readonly opts: InProcessAndroidDaemonOptions) {}
+
+  private isOwnerAlive(): boolean {
+    if (this.opts.ownerPid === undefined || this.opts.ownerStartTicks === undefined) return true;
+    return processIdentityMatches({ pid: this.opts.ownerPid, startTicks: this.opts.ownerStartTicks });
+  }
+
+  private recordGesture(
+    kind: MobileGestureKind,
+    fields: Omit<MobileGestureOverlay, "seq" | "kind" | "timestampMs">,
+  ): MobileGestureOverlay {
+    this.gestureSeq += 1;
+    this.lastGesture = {
+      seq: this.gestureSeq,
+      kind,
+      ...fields,
+      timestampMs: Date.now(),
+    };
+    return this.lastGesture;
+  }
+
+  async refreshEpoch(): Promise<AndroidDisplayEpoch> {
+    const mapping = await probeAndroidDisplayMapping({
+      serial: this.opts.serial,
+      sdk: this.opts.sdk,
+      env: this.opts.env,
+      timeoutMs: 3_000,
+    }).catch(() => undefined);
+    this.epoch = makeEpoch(this.epoch, mapping);
+    return this.epoch;
+  }
+
+  private async checkExpectedEpoch(expected: number | undefined): Promise<AndroidDaemonResponse | undefined> {
+    if (expected === undefined) return undefined;
+    const live = await this.refreshEpoch();
+    if (live.epoch !== expected) {
+      return {
+        ok: false,
+        code: "DISPLAY_EPOCH_MISMATCH",
+        error: `Display changed (expected epoch ${expected}, live epoch ${live.epoch}); re-observe before acting`,
+        displayEpoch: live,
+      };
+    }
+    return undefined;
+  }
+
+  private async captureFrame(sinceFrameSeq?: number): Promise<AndroidDaemonResponse> {
+    const tmpPath = path.join(this.opts.socketDir, ".daemon-frame.png");
+    await screenshot({
+      serial: this.opts.serial,
+      outPath: tmpPath,
+      sdk: this.opts.sdk,
+      env: this.opts.env,
+      timeoutMs: 10_000,
+    });
+    const buf = await fs.promises.readFile(tmpPath);
+    await fs.promises.rm(tmpPath, { force: true }).catch(() => {});
+    const digest = createHash("sha256").update(buf).digest("hex");
+    if (digest !== this.lastDigest) {
+      this.frameSeq += 1;
+      this.lastDigest = digest;
+      this.lastPngB64 = buf.toString("base64");
+      if (buf.length >= 24) {
+        this.lastWidth = buf.readUInt32BE(16);
+        this.lastHeight = buf.readUInt32BE(20);
+      }
+    }
+    const unchanged = sinceFrameSeq !== undefined && sinceFrameSeq === this.frameSeq;
+    return {
+      ok: true,
+      serial: this.opts.serial,
+      frameSeq: this.frameSeq,
+      unchanged,
+      width: this.lastWidth,
+      height: this.lastHeight,
+      digest: this.lastDigest,
+      displayEpoch: this.epoch,
+      gesture: this.lastGesture,
+      ...(unchanged ? {} : { pngBase64: this.lastPngB64 }),
+    };
+  }
+
+  private async executeStep(step: AndroidSequenceStep, agent: boolean): Promise<void> {
+    const base = { serial: this.opts.serial, sdk: this.opts.sdk, env: this.opts.env };
+    if (step.kind === "wait") {
+      const ms = Math.max(0, Math.min(10_000, Math.round(step.ms)));
+      await new Promise((r) => setTimeout(r, ms));
+      return;
+    }
+    if (step.kind === "tap") {
+      this.recordGesture("tap", { x: step.x, y: step.y, bounds: step.bounds, sourceChip: step.sourceChip, agent });
+      await tap({ ...base, x: step.x, y: step.y });
+      return;
+    }
+    if (step.kind === "longPress") {
+      const durationMs = Math.max(400, Math.min(5_000, step.durationMs ?? 700));
+      this.recordGesture("longPress", { x: step.x, y: step.y, durationMs, sourceChip: step.sourceChip, agent });
+      await swipe({ ...base, fromX: step.x, fromY: step.y, toX: step.x, toY: step.y, durationMs });
+      return;
+    }
+    if (step.kind === "swipe") {
+      this.recordGesture("swipe", { x: step.fromX, y: step.fromY, toX: step.toX, toY: step.toY, durationMs: step.durationMs, agent });
+      await swipe({ ...base, fromX: step.fromX, fromY: step.fromY, toX: step.toX, toY: step.toY, durationMs: step.durationMs });
+      return;
+    }
+    if (step.kind === "type") {
+      await typeText({ ...base, text: step.text });
+      return;
+    }
+    if (step.kind === "key") {
+      await pressKey({ ...base, key: step.key });
+      return;
+    }
+    if (step.kind === "back") {
+      await back(base);
+      return;
+    }
+    await home(base);
+  }
+
+  async handle(req: AndroidDaemonRequest): Promise<{ response: AndroidDaemonResponse; shutdown?: boolean }> {
+    if (!this.isOwnerAlive()) {
+      return { response: { ok: false, code: "OWNER_GONE", error: "Session owner exited" }, shutdown: true };
+    }
+    if (req.op === "ping") {
+      return { response: { ok: true, serial: this.opts.serial, displayEpoch: this.epoch, gesture: this.lastGesture } };
+    }
+    if (req.op === "shutdown") {
+      return { response: { ok: true }, shutdown: true };
+    }
+    if (req.op === "displayEpoch") {
+      return { response: { ok: true, serial: this.opts.serial, displayEpoch: await this.refreshEpoch() } };
+    }
+    if (req.op === "gesture") {
+      return { response: { ok: true, serial: this.opts.serial, gesture: this.lastGesture } };
+    }
+    if (req.op === "setIntent") {
+      const gesture = this.recordGesture("intent", {
+        x: req.x,
+        y: req.y,
+        bounds: req.bounds,
+        sourceChip: req.sourceChip,
+        agent: true,
+      });
+      return { response: { ok: true, serial: this.opts.serial, gesture } };
+    }
+    if (req.op === "framePng") {
+      return { response: await this.captureFrame(req.sinceFrameSeq) };
+    }
+    const mismatch = await this.checkExpectedEpoch(req.expectedDisplayEpoch);
+    if (mismatch !== undefined) return { response: mismatch };
+    return { response: await this.handleMutation(req) };
+  }
+
+  private async handleMutation(
+    req: Exclude<AndroidDaemonRequest, { op: "ping" | "shutdown" | "displayEpoch" | "gesture" | "setIntent" | "framePng" }>,
+  ): Promise<AndroidDaemonResponse> {
+    const agent = req.agent !== false;
+    if (req.op === "tap") {
+      await this.executeStep({ kind: "tap", x: req.x, y: req.y, bounds: req.bounds, sourceChip: req.sourceChip }, agent);
+    } else if (req.op === "longPress") {
+      await this.executeStep({ kind: "longPress", x: req.x, y: req.y, durationMs: req.durationMs, sourceChip: req.sourceChip }, agent);
+    } else if (req.op === "swipe") {
+      await this.executeStep({ kind: "swipe", fromX: req.fromX, fromY: req.fromY, toX: req.toX, toY: req.toY, durationMs: req.durationMs }, agent);
+    } else if (req.op === "typeText") {
+      await this.executeStep({ kind: "type", text: req.text }, agent);
+    } else if (req.op === "pressKey") {
+      await this.executeStep({ kind: "key", key: req.key }, agent);
+    } else if (req.op === "back") {
+      await this.executeStep({ kind: "back" }, agent);
+    } else if (req.op === "home") {
+      await this.executeStep({ kind: "home" }, agent);
+    } else if (req.op === "sequence") {
+      let completed = 0;
+      for (const step of req.steps) {
+        await this.executeStep(step, agent);
+        completed += 1;
+      }
+      return { ok: true, serial: this.opts.serial, stepsCompleted: completed, displayEpoch: this.epoch, gesture: this.lastGesture };
+    }
+    return { ok: true, serial: this.opts.serial, displayEpoch: this.epoch, gesture: this.lastGesture };
+  }
+}
+
+/**
+ * Start a mode-`0600` Unix socket Android daemon server. Used both by detached
+ * session workers and directly in tests.
+ */
+export async function startAndroidDaemonServer(
+  opts: InProcessAndroidDaemonOptions,
+): Promise<AndroidDaemonServerHandle> {
+  assertSerial(opts.serial);
+  await fs.promises.mkdir(opts.socketDir, { recursive: true, mode: 0o700 });
+  const socketPath = path.join(opts.socketDir, ANDROID_DAEMON_SOCKET_NAME);
+  await fs.promises.rm(socketPath, { force: true }).catch(() => {});
+  const state = new AndroidDaemonState(opts);
+  const server = net.createServer((socket) => {
+    let raw = "";
+    socket.on("data", (chunk: Buffer) => {
+      raw += chunk.toString("utf8");
+      if (raw.length > MAX_REQUEST_BYTES) {
+        socket.end(`${JSON.stringify({ ok: false, error: "Request too large" })}\n`);
+        return;
+      }
+      const newline = raw.indexOf("\n");
+      if (newline === -1) return;
+      const line = raw.slice(0, newline);
+      raw = "";
+      void (async () => {
+        try {
+          const req = JSON.parse(line) as AndroidDaemonRequest;
+          const result = await state.handle(req);
+          socket.end(`${JSON.stringify(result.response)}\n`);
+          if (result.shutdown) void closeServer();
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          socket.end(`${JSON.stringify({ ok: false, error: msg })}\n`);
+        }
+      })();
+    });
+  });
+  let closed = false;
+  const closeServer = async (): Promise<void> => {
+    if (closed) return;
+    closed = true;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.promises.rm(socketPath, { force: true }).catch(() => {});
+  };
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  await fs.promises.chmod(socketPath, 0o600);
+  return { socketPath, close: closeServer };
+}

@@ -7,6 +7,7 @@ import { z } from "zod";
 import {
   applyDeviceStateChange,
   back,
+  callSessionAndroidDaemon,
   clearLogcat,
   compactUiTree,
   DEFAULT_COMPACT_MAX_CHARS,
@@ -40,7 +41,9 @@ import {
   tap,
   toSanitizedDisplayMapping,
   typeText,
+  withAndroidAgentPermit,
   type AndroidDisplayMapping,
+  type AndroidSequenceStep,
   type DeviceStateChange,
   type RotationDegrees,
 } from "@pickforge/lab-android";
@@ -753,26 +756,46 @@ function registerAndroidTool5(server: McpServer, ctx: ServerContext): void {
           },
           async (evidence) => {
             if (pairCaptures) {
-              await runPairedAndroidTap({
-                ctx,
-                target,
-                x: args.x,
-                y: args.y,
-                evidence,
-                artifacts,
-                signal,
-              });
+              await withAndroidAgentPermit(target, ctx.env, () =>
+                runPairedAndroidTap({
+                  ctx,
+                  target,
+                  x: args.x,
+                  y: args.y,
+                  evidence,
+                  artifacts,
+                  signal,
+                }),
+              );
             } else {
               throwIfRequestAborted(signal, "before sending tap");
-              evidence.record.inputState = "attempted";
-              await tap({
-                serial: target.serial,
-                x: args.x,
-                y: args.y,
-                env: ctx.env,
-                signal,
+              await withAndroidAgentPermit(target, ctx.env, async () => {
+                evidence.record.inputState = "attempted";
+                const daemon =
+                  target.sessionId === undefined
+                    ? { status: "unavailable" as const }
+                    : await callSessionAndroidDaemon(
+                        target.sessionId,
+                        ctx.env,
+                        { op: "tap", x: args.x, y: args.y, agent: true },
+                        { signal },
+                      );
+                if (daemon.status === "unknown") {
+                  throw new Error(`Android tap outcome unknown (${daemon.reason}); inspect screen before retrying`);
+                }
+                if (daemon.status === "ok") {
+                  if (!daemon.response.ok) throw new Error(daemon.response.error ?? "Android tap failed");
+                } else {
+                  await tap({
+                    serial: target.serial,
+                    x: args.x,
+                    y: args.y,
+                    env: ctx.env,
+                    signal,
+                  });
+                }
+                evidence.record.inputState = "completed";
               });
-              evidence.record.inputState = "completed";
             }
             return { data: { ...targetData(target), x: args.x, y: args.y } };
           },
@@ -826,7 +849,9 @@ function registerAndroidSwipe(server: McpServer, ctx: ServerContext): void {
             target: { fromX: args.fromX, fromY: args.fromY, x: args.toX, y: args.toY },
           },
           async () => {
-            await swipe({ serial: target.serial, env: ctx.env, ...gesture });
+            await withAndroidAgentPermit(target, ctx.env, () =>
+              swipe({ serial: target.serial, env: ctx.env, ...gesture }),
+            );
             return { data: { ...targetData(target), ...gesture } };
           },
         );
@@ -856,11 +881,13 @@ function registerAndroidTool6(server: McpServer, ctx: ServerContext): void {
             typedValue: { value: args.text, inputType: "text" },
           },
           async () => {
-            await typeText({
-              serial: target.serial,
-              text: args.text,
-              env: ctx.env,
-            });
+            await withAndroidAgentPermit(target, ctx.env, () =>
+              typeText({
+                serial: target.serial,
+                text: args.text,
+                env: ctx.env,
+              }),
+            );
             return { data: { ...targetData(target), length: args.text.length } };
           },
         );
@@ -883,7 +910,9 @@ function registerAndroidTool7(server: McpServer, ctx: ServerContext): void {
           ctx,
           { sessionId: target.sessionId, tool: "android_back" },
           async () => {
-            await back({ serial: target.serial, env: ctx.env });
+            await withAndroidAgentPermit(target, ctx.env, () =>
+              back({ serial: target.serial, env: ctx.env }),
+            );
             return { data: targetData(target) };
           },
         );
@@ -906,7 +935,9 @@ function registerAndroidTool8(server: McpServer, ctx: ServerContext): void {
           ctx,
           { sessionId: target.sessionId, tool: "android_home" },
           async () => {
-            await home({ serial: target.serial, env: ctx.env });
+            await withAndroidAgentPermit(target, ctx.env, () =>
+              home({ serial: target.serial, env: ctx.env }),
+            );
             return { data: targetData(target) };
           },
         );
@@ -1447,6 +1478,99 @@ function registerAndroidDeviceStateTool(
   );
 }
 
+const androidSequenceStepSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("tap"), x: z.number().int().nonnegative(), y: z.number().int().nonnegative(), sourceChip: z.string().max(80).optional() }),
+  z.object({ kind: z.literal("longPress"), x: z.number().int().nonnegative(), y: z.number().int().nonnegative(), durationMs: z.number().int().min(400).max(5_000).optional(), sourceChip: z.string().max(80).optional() }),
+  z.object({ kind: z.literal("swipe"), fromX: swipeCoordinate("Start X"), fromY: swipeCoordinate("Start Y"), toX: swipeCoordinate("End X"), toY: swipeCoordinate("End Y"), durationMs: z.number().int().min(0).max(MAX_SWIPE_DURATION_MS).optional() }),
+  z.object({ kind: z.literal("type"), text: z.string().min(1) }),
+  z.object({ kind: z.literal("key"), key: z.string().min(1) }),
+  z.object({ kind: z.literal("back") }),
+  z.object({ kind: z.literal("home") }),
+  z.object({ kind: z.literal("wait"), ms: z.number().int().min(0).max(10_000) }),
+]);
+
+async function executeFallbackAndroidStep(
+  serial: string,
+  env: ServerContext["env"],
+  step: AndroidSequenceStep,
+): Promise<void> {
+  if (step.kind === "wait") {
+    await new Promise((r) => setTimeout(r, step.ms));
+  } else if (step.kind === "tap") {
+    await tap({ serial, x: step.x, y: step.y, env });
+  } else if (step.kind === "longPress") {
+    await swipe({ serial, fromX: step.x, fromY: step.y, toX: step.x, toY: step.y, durationMs: step.durationMs ?? 700, env });
+  } else if (step.kind === "swipe") {
+    await swipe({ serial, fromX: step.fromX, fromY: step.fromY, toX: step.toX, toY: step.toY, durationMs: step.durationMs, env });
+  } else if (step.kind === "type") {
+    await typeText({ serial, text: step.text, env });
+  } else if (step.kind === "key") {
+    await runAdb({ serial, args: ["shell", "input", "keyevent", step.key], env });
+  } else if (step.kind === "back") {
+    await back({ serial, env });
+  } else {
+    await home({ serial, env });
+  }
+}
+
+function registerAndroidSequenceTool(server: McpServer, ctx: ServerContext): void {
+  server.registerTool(
+    "android_sequence",
+    {
+      title: "Android sequence",
+      description:
+        "Run up to 32 Android gestures/actions (tap, longPress, swipe, type, key, back, home, wait) in one round-trip under a single HumanLease permit.",
+      inputSchema: {
+        ...targetArgs,
+        steps: z.array(androidSequenceStepSchema).min(1).max(32),
+        expectedDisplayEpoch: z.number().int().positive().optional(),
+      },
+    },
+    (args, extra) =>
+      runTool(async () => {
+        const target = await resolveAndroidTarget(ctx, args);
+        return withMcpEvidence(
+          ctx,
+          { sessionId: target.sessionId, tool: "android_sequence", input: true },
+          async (evidence) => {
+            let stepsCompleted = 0;
+            await withAndroidAgentPermit(target, ctx.env, async () => {
+              evidence.record.inputState = "attempted";
+              const daemon =
+                target.sessionId === undefined
+                  ? { status: "unavailable" as const }
+                  : await callSessionAndroidDaemon(
+                      target.sessionId,
+                      ctx.env,
+                      {
+                        op: "sequence",
+                        steps: args.steps,
+                        expectedDisplayEpoch: args.expectedDisplayEpoch,
+                        agent: true,
+                      },
+                      { signal: extra.mcpReq.signal },
+                    );
+              if (daemon.status === "unknown") {
+                throw new Error(`Android sequence outcome unknown (${daemon.reason}); inspect screen before retrying`);
+              }
+              if (daemon.status === "ok") {
+                if (!daemon.response.ok) throw new Error(daemon.response.error ?? "Android sequence failed");
+                stepsCompleted = daemon.response.stepsCompleted ?? args.steps.length;
+              } else {
+                for (const step of args.steps) {
+                  await executeFallbackAndroidStep(target.serial, ctx.env, step);
+                  stepsCompleted += 1;
+                }
+              }
+              evidence.record.inputState = "completed";
+            });
+            return { data: { ...targetData(target), stepsCompleted } };
+          },
+        );
+      }),
+  );
+}
+
 export function registerAndroidTools(server: McpServer, ctx: ServerContext): void {
   registerAndroidTool1(server, ctx);
   registerAndroidTool2(server, ctx);
@@ -1461,4 +1585,5 @@ export function registerAndroidTools(server: McpServer, ctx: ServerContext): voi
   registerAndroidTool10(server, ctx);
   registerAndroidTool11(server, ctx);
   registerAndroidDeviceStateTool(server, ctx);
+  registerAndroidSequenceTool(server, ctx);
 }

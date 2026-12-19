@@ -2,6 +2,7 @@
 //! assets/OFL.txt. GFS Didot uses ui/OFL-Didot.txt.
 mod bust;
 pub(crate) mod cursor;
+pub mod mobile_cursor;
 
 use crate::fallback::Fallback;
 use crate::geometry::Rect;
