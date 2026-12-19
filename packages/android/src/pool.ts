@@ -1,12 +1,11 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  isPidAlive,
   pickforgeHome,
   processIdentityMatches,
   readProcessStartTicks,
+  withSessionVncLock,
   writeFileAtomic,
   type EnvLike,
 } from "@pickforge/lab-core";
@@ -191,68 +190,10 @@ function poolRegistryPath(env: EnvLike): string {
   return path.join(pickforgeHome(env), "android-pool.json");
 }
 
-function poolLockPath(env: EnvLike): string {
-  return path.join(pickforgeHome(env), "android-pool.lock");
-}
+const POOL_REGISTRY_LOCK_ID = "android-pool-registry";
 
-function isLockOwnerAlive(lockPath: string): boolean {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(lockPath, "utf8").trim();
-  } catch {
-    return false;
-  }
-  if (raw === "") {
-    // Recently created lock file whose writer may not have flushed yet.
-    const stat = fs.statSync(lockPath, { throwIfNoEntry: false });
-    return stat !== undefined && Date.now() - stat.mtimeMs < 2_000;
-  }
-  const [pidStr, ticksStr] = raw.split(":");
-  const pid = Number(pidStr);
-  const startTicks = Number(ticksStr);
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  if (Number.isInteger(startTicks) && startTicks > 0) {
-    return processIdentityMatches({ pid, startTicks });
-  }
-  return isPidAlive(pid);
-}
-
-function evictStalePoolLock(lockPath: string): void {
-  const stalePath = `${lockPath}.stale.${randomUUID()}`;
-  try {
-    fs.renameSync(lockPath, stalePath);
-    fs.rmSync(stalePath, { force: true });
-  } catch {
-    // Another process already moved or replaced the stale lock.
-  }
-}
-
-function acquirePoolRegistryLock(env: EnvLike): () => void {
-  const lockPath = poolLockPath(env);
-  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  const myTicks = readProcessStartTicks(process.pid) ?? 0;
-  const payload = `${process.pid}:${myTicks}\n`;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      fs.writeFileSync(lockPath, payload, { flag: "wx" });
-      return () => {
-        try {
-          if (fs.readFileSync(lockPath, "utf8") === payload) {
-            fs.rmSync(lockPath, { force: true });
-          }
-        } catch {
-          // Best-effort lock release.
-        }
-      };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (isLockOwnerAlive(lockPath)) {
-        throw new Error("Another Android pool operation is already in progress");
-      }
-      evictStalePoolLock(lockPath);
-    }
-  }
-  throw new Error("Unable to acquire Android pool registry lock");
+function withPoolRegistryLock<T>(env: EnvLike, fn: () => Promise<T>): Promise<T> {
+  return withSessionVncLock(POOL_REGISTRY_LOCK_ID, env, fn);
 }
 
 export function listAndroidPoolSlots(env: EnvLike = process.env): AndroidPoolSlotRecord[] {
@@ -289,10 +230,16 @@ async function stopPoolSlotRecord(
     return stopRedroidSlot(record.redroid, { env, registryEnv: env, sdk });
   }
   if (record.tier === "avd" && record.avd !== undefined) {
-    if (
-      record.avd.startTicks !== undefined &&
-      !processIdentityMatches({ pid: record.avd.pid, startTicks: record.avd.startTicks })
-    ) {
+    if (record.avd.startTicks === undefined) {
+      // Without verified start ticks, never signal a possibly-reused PID; stop by serial only.
+      return stopEmulator({
+        serial: record.serial,
+        sdk,
+        env,
+        registryEnv: env,
+      });
+    }
+    if (!processIdentityMatches({ pid: record.avd.pid, startTicks: record.avd.startTicks })) {
       // Original emulator process already exited; do not signal a reused PID or serial.
       return true;
     }
@@ -318,6 +265,68 @@ async function stopPoolSlotRecord(
   return true;
 }
 
+async function provisionGenymotionSlot(
+  slot: number,
+  deviceName: string | undefined,
+  opts: StartAndroidPoolOptions,
+  env: EnvLike,
+  logDir: string,
+): Promise<AndroidPoolSlotRecord> {
+  if (deviceName === undefined) {
+    throw new Error("No available off Genymotion device for pool slot");
+  }
+  const adbPath = resolveAdb({ sdk: opts.sdk, env });
+  const reservation = reserveGenymotionDevice(deviceName, env);
+  if (reservation === undefined) {
+    throw new Error(`Genymotion device "${deviceName}" is already reserved by another process`);
+  }
+  try {
+    const handle = await startGenymotionDevice({
+      deviceName,
+      logPath: path.join(logDir, `genymotion-slot-${slot}.log`),
+      sdk: opts.sdk,
+      env,
+    });
+    try {
+      await waitForBoot({ serial: handle.serial, adbPath, env, timeoutMs: 60_000 });
+    } catch (bootErr) {
+      const stopped = await stopGenymotionDevice({
+        deviceName: handle.deviceName,
+        serial: handle.serial,
+        pid: handle.pid,
+        startTicks: handle.startTicks,
+        uuid: handle.uuid,
+        sdk: opts.sdk,
+        env,
+      }).catch(() => false);
+      if (!stopped) {
+        throw new GenymotionStartError(bootErr, {
+          deviceName: handle.deviceName,
+          serial: handle.serial,
+          pid: handle.pid,
+          startTicks: handle.startTicks,
+          uuid: handle.uuid,
+        });
+      }
+      throw bootErr;
+    }
+    return {
+      slot,
+      tier: "genymotion",
+      serial: handle.serial,
+      startedAt: new Date().toISOString(),
+      genymotion: {
+        deviceName: handle.deviceName,
+        pid: handle.pid,
+        ...(handle.startTicks === undefined ? {} : { startTicks: handle.startTicks }),
+        ...(handle.uuid === undefined ? {} : { uuid: handle.uuid }),
+      },
+    };
+  } finally {
+    reservation.release();
+  }
+}
+
 async function provisionPoolSlot(
   slot: number,
   tier: AndroidPoolTier,
@@ -337,37 +346,7 @@ async function provisionPoolSlot(
     };
   }
   if (tier === "genymotion") {
-    if (genymotionDevice === undefined) {
-      throw new Error("No available off Genymotion device for pool slot");
-    }
-    const adbPath = resolveAdb({ sdk: opts.sdk, env });
-    const reservation = reserveGenymotionDevice(genymotionDevice, env);
-    if (reservation === undefined) {
-      throw new Error(`Genymotion device "${genymotionDevice}" is already reserved by another process`);
-    }
-    try {
-      const handle = await startGenymotionDevice({
-        deviceName: genymotionDevice,
-        logPath: path.join(logDir, `genymotion-slot-${slot}.log`),
-        sdk: opts.sdk,
-        env,
-      });
-      await waitForBoot({ serial: handle.serial, adbPath, env, timeoutMs: 60_000 });
-      return {
-        slot,
-        tier: "genymotion",
-        serial: handle.serial,
-        startedAt: new Date().toISOString(),
-        genymotion: {
-          deviceName: handle.deviceName,
-          pid: handle.pid,
-          ...(handle.startTicks === undefined ? {} : { startTicks: handle.startTicks }),
-          ...(handle.uuid === undefined ? {} : { uuid: handle.uuid }),
-        },
-      };
-    } finally {
-      reservation.release();
-    }
+    return provisionGenymotionSlot(slot, genymotionDevice, opts, env, logDir);
   }
   const handle = await startEmulator({
     avdName: opts.avdName,
@@ -495,8 +474,7 @@ export async function startAndroidPool(
 ): Promise<{ decision: PoolTierDecision; slots: AndroidPoolSlotRecord[] }> {
   const env = opts.env ?? process.env;
   const count = opts.count ?? 2;
-  const releaseLock = acquirePoolRegistryLock(env);
-  try {
+  return withPoolRegistryLock(env, async () => {
     const decision = await selectAndroidPoolTier(opts);
     const existing = listAndroidPoolSlots(env);
     const tier = assertPoolStartCapacity(count, existing, decision, opts.totalMemBytes);
@@ -523,17 +501,14 @@ export async function startAndroidPool(
       await rollbackStartedSlots(started, existing, env, opts.sdk, error, lastAttemptedSlot);
       throw error;
     }
-  } finally {
-    releaseLock();
-  }
+  });
 }
 
 export async function stopAndroidPool(
   opts: { slot?: number; env?: EnvLike; sdk?: string | null } = {},
 ): Promise<{ stopped: number; remaining: AndroidPoolSlotRecord[] }> {
   const env = opts.env ?? process.env;
-  const releaseLock = acquirePoolRegistryLock(env);
-  try {
+  return withPoolRegistryLock(env, async () => {
     const current = listAndroidPoolSlots(env);
     const remaining: AndroidPoolSlotRecord[] = [];
     let stopped = 0;
@@ -548,9 +523,7 @@ export async function stopAndroidPool(
     }
     await saveAndroidPoolSlots(remaining, env);
     return { stopped, remaining };
-  } finally {
-    releaseLock();
-  }
+  });
 }
 
 /** Build `gmtool admin clone` argv array for Tier 3 Genymotion parallel worker templates. */
