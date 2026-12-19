@@ -1437,4 +1437,59 @@ process.exit(0);
       removeLabDirs(tapDirs);
     }
   }, 30_000);
+
+  it("executes android_sequence fallback, enforces displayEpoch/wait budget, and resolves Android takeover status", async () => {
+    const okSeq = parseToolJson(
+      await lab.client.callTool({
+        name: "android_sequence",
+        arguments: {
+          session: sessionId,
+          steps: [
+            { kind: "tap", x: 10, y: 20 },
+            { kind: "longPress", x: 10, y: 20, durationMs: 400 },
+            { kind: "swipe", fromX: 1, fromY: 2, toX: 3, toY: 4 },
+            { kind: "type", text: "abc" },
+            { kind: "key", key: "KEYCODE_ENTER" },
+            { kind: "back" },
+            { kind: "home" },
+            { kind: "wait", ms: 5 },
+          ],
+        },
+      }),
+    );
+    expect(okSeq.ok).toBe(true);
+    expect(okSeq.stepsCompleted).toBe(8);
+
+    const epochRefused = parseToolJson(
+      await lab.client.callTool({
+        name: "android_sequence",
+        arguments: {
+          session: sessionId,
+          expectedDisplayEpoch: "inst:1",
+          steps: [{ kind: "tap", x: 1, y: 2 }],
+        },
+      }),
+    );
+    expect(epochRefused.ok).toBe(false);
+    expect(String((epochRefused.errors as string[])[0])).toMatch(/expectedDisplayEpoch/);
+
+    const overBudget = parseToolJson(
+      await lab.client.callTool({
+        name: "android_sequence",
+        arguments: {
+          session: sessionId,
+          steps: [
+            { kind: "wait", ms: 6000 },
+            { kind: "wait", ms: 6000 },
+          ],
+        },
+      }),
+    );
+    expect(overBudget.ok).toBe(false);
+
+    const takeoverRes = parseToolJson(
+      await lab.client.callTool({ name: "takeover_status", arguments: {} }),
+    );
+    expect(takeoverRes.ok).toBe(true);
+  });
 });

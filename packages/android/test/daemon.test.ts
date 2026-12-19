@@ -4,12 +4,19 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { createSession, HumanControlActiveError, updateSession, type EnvLike } from "@pickforge/lab-core";
 import {
+  ANDROID_DAEMON_STATE_NAME,
+  assertNoRunningAndroidHumanLease,
   callAndroidDaemonSocket,
+  callSessionAndroidDaemon,
   endAndroidHumanTakeover,
+  isAndroidDaemonDisabled,
   normalizeSerialIdentity,
   sameAndroidDeviceSerial,
   startAndroidDaemonServer,
   startAndroidHumanTakeover,
+  startSessionAndroidDaemon,
+  stopSessionAndroidDaemon,
+  stopSessionAndroidDaemonProcess,
   typeText,
   withAndroidAgentPermit,
 } from "../src/index.js";
@@ -24,12 +31,26 @@ function makeFakeAdbBin(logPath: string, opts: { failDisplay?: boolean; failText
   const binDir = path.join(tmpRoot, `bin-${Math.random().toString(36).slice(2)}`);
   fs.mkdirSync(binDir, { recursive: true });
   const adbPath = path.join(binDir, "adb");
+  const miniPngPath = path.join(binDir, "mini.png");
+  fs.writeFileSync(
+    miniPngPath,
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+  );
+  fs.writeFileSync(
+    path.join(binDir, "convert"),
+    `#!/bin/sh\nprintf '\\377\\330\\377\\340\\000\\020JFIF\\377\\331'\nexit 0\n`,
+    { mode: 0o755 },
+  );
   fs.writeFileSync(
     adbPath,
     [
       "#!/bin/sh",
       `echo "$*" >> ${JSON.stringify(logPath)}`,
       'case "$*" in',
+      `  *"screencap -p"*) cat ${JSON.stringify(miniPngPath)}; exit 0 ;;`,
       ...(opts.failDisplay
         ? ['  *"dumpsys window displays"*|*"dumpsys display"*|*"wm size"*) exit 1 ;;']
         : [
@@ -117,6 +138,28 @@ describe("Android canonical device identity and HumanLease takeover (#657)", () 
     }
     const afterRelease = await withAndroidAgentPermit({ serial: "RQCX701G0JP" }, env, async () => "ok");
     expect(afterRelease).toBe("ok");
+    await expect(assertNoRunningAndroidHumanLease(env)).resolves.toBeUndefined();
+  });
+
+  it("blocks targetless raw ADB via assertNoRunningAndroidHumanLease while a lease is held", async () => {
+    const home = path.join(tmpRoot, "home-targetless");
+    const env: EnvLike = { PICKFORGE_HOME: home };
+    const session = await createSession(
+      {
+        type: "android",
+        projectDir: tmpRoot,
+        android: { avdName: "pixel", serial: "emulator-5554", consolePort: 5554, emulatorPid: process.pid },
+      },
+      env,
+    );
+    await updateSession(session.id, { status: "running" }, env);
+    const handle = await startAndroidHumanTakeover(session.id, env, { inputTransport: "viewer" });
+    try {
+      await expect(assertNoRunningAndroidHumanLease(env)).rejects.toThrow(HumanControlActiveError);
+    } finally {
+      await endAndroidHumanTakeover(handle, env);
+    }
+    await expect(assertNoRunningAndroidHumanLease(env)).resolves.toBeUndefined();
   });
 
   it("blocks USB calls when a running session owns the same device via TCP serial", async () => {
@@ -272,6 +315,101 @@ describe("Android resident daemon protocol (#657)", () => {
         expect(res.response.ok).toBe(false);
         expect(res.response.code).toBe("DISPLAY_UNVERIFIABLE");
       }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("exercises all daemon ops, framePng/frameJpeg deduplication, session routing, and process lifecycle", async () => {
+    const home = path.join(tmpRoot, "home-full-ops");
+    const adbLog = path.join(tmpRoot, "adb-full-ops.log");
+    const binDir = makeFakeAdbBin(adbLog);
+    const env: EnvLike = { PICKFORGE_HOME: home, PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}` };
+    expect(isAndroidDaemonDisabled({ BRONTES_DISABLE_ANDROID_DAEMON: "1" })).toBe(true);
+    expect(isAndroidDaemonDisabled(env)).toBe(false);
+    expect(
+      await callSessionAndroidDaemon("missing-id", { ...env, BRONTES_DISABLE_ANDROID_DAEMON: "1" }, { op: "ping" }),
+    ).toEqual({ status: "unavailable" });
+    expect(await callSessionAndroidDaemon("missing-id", env, { op: "ping" })).toEqual({ status: "unavailable" });
+    expect(
+      await startSessionAndroidDaemon({
+        sessionId: "s-disabled",
+        serial: "emulator-5554",
+        env: { BRONTES_DISABLE_ANDROID_DAEMON: "1" },
+      }),
+    ).toBeUndefined();
+    expect(
+      await startSessionAndroidDaemon({
+        sessionId: "s-nocli",
+        serial: "emulator-5554",
+        env: { PATH: path.join(tmpRoot, "empty") },
+        registryEnv: env,
+      }),
+    ).toBeUndefined();
+
+    const session = await createSession(
+      {
+        type: "android",
+        projectDir: tmpRoot,
+        android: { avdName: "pixel", serial: "emulator-5554", consolePort: 5554, emulatorPid: process.pid },
+      },
+      env,
+    );
+    await updateSession(session.id, { status: "running" }, env);
+    const socketDir = path.join(home, "sessions", session.id);
+    const server = await startAndroidDaemonServer({
+      sessionId: session.id,
+      serial: "emulator-5554",
+      socketDir,
+      env,
+      sdk: null,
+    });
+    try {
+      expect((await callSessionAndroidDaemon(session.id, env, { op: "ping" })).status).toBe("ok");
+      expect(
+        (await callSessionAndroidDaemon(session.id, env, { op: "setIntent", x: 10, y: 20, sourceChip: "Save" })).status,
+      ).toBe("ok");
+      expect((await callSessionAndroidDaemon(session.id, env, { op: "gesture" })).status).toBe("ok");
+      expect((await callSessionAndroidDaemon(session.id, env, { op: "tap", x: 10, y: 20 })).status).toBe("ok");
+      expect((await callSessionAndroidDaemon(session.id, env, { op: "longPress", x: 10, y: 20, durationMs: 500 })).status).toBe("ok");
+      expect((await callSessionAndroidDaemon(session.id, env, { op: "swipe", fromX: 1, fromY: 2, toX: 3, toY: 4 })).status).toBe("ok");
+      expect((await callSessionAndroidDaemon(session.id, env, { op: "typeText", text: "hello" })).status).toBe("ok");
+      expect((await callSessionAndroidDaemon(session.id, env, { op: "pressKey", key: "KEYCODE_ENTER" })).status).toBe("ok");
+      expect((await callSessionAndroidDaemon(session.id, env, { op: "back" })).status).toBe("ok");
+      expect((await callSessionAndroidDaemon(session.id, env, { op: "home" })).status).toBe("ok");
+      expect(
+        (
+          await callSessionAndroidDaemon(session.id, env, {
+            op: "sequence",
+            steps: [
+              { kind: "longPress", x: 1, y: 2, durationMs: 400 },
+              { kind: "swipe", fromX: 1, fromY: 2, toX: 3, toY: 4 },
+              { kind: "key", key: "KEYCODE_TAB" },
+              { kind: "back" },
+              { kind: "home" },
+              { kind: "wait", ms: 5 },
+            ],
+          })
+        ).status,
+      ).toBe("ok");
+
+      const png1 = await callSessionAndroidDaemon(session.id, env, { op: "framePng" });
+      expect(png1).toMatchObject({ status: "ok", response: { ok: true, unchanged: false } });
+      const seq1 = png1.status === "ok" ? png1.response.frameSeq : 0;
+      const png2 = await callSessionAndroidDaemon(session.id, env, { op: "framePng", sinceFrameSeq: seq1 });
+      expect(png2).toMatchObject({ status: "ok", response: { ok: true, unchanged: true } });
+
+      const jpg1 = await callSessionAndroidDaemon(session.id, env, { op: "frameJpeg", quality: 65, maxWidth: 480 });
+      expect(jpg1).toMatchObject({ status: "ok", response: { ok: true } });
+
+      // State file with dead PID is cleaned cleanly during process stop.
+      fs.writeFileSync(
+        path.join(socketDir, ANDROID_DAEMON_STATE_NAME),
+        JSON.stringify({ pid: 999_999_999, startTicks: 1, socketPath: server.socketPath }),
+      );
+      await stopSessionAndroidDaemon(session.id, env);
+      await stopSessionAndroidDaemonProcess(session.id, env);
+      expect(fs.existsSync(path.join(socketDir, ANDROID_DAEMON_STATE_NAME))).toBe(false);
     } finally {
       await server.close();
     }

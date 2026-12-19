@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { SessionRecord } from "@pickforge/lab-core";
 import type { HumanTakeoverHandle, startHumanTakeover, StartHumanTakeoverOptions, X11DaemonRequest } from "@pickforge/lab-desktop-linux";
+import { callAndroidDaemonSocket, startAndroidDaemonServer } from "@pickforge/lab-android";
+import { runAndroidDaemonInternal } from "../src/commands/android-daemon.js";
 import { startRemoteHub, type RemoteHub } from "../src/remote/hub.js";
 import {
   isAllowedOrigin,
@@ -801,6 +803,126 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
     fs.rmSync(path.join(dir, "sessions", "brow-abc123.json"));
     await c.waitFor("sessionEnded");
     await c.until(() => c.closeCode === 4003);
+  });
+
+  it("streams pure Android sessions via daemon and fallback and dispatches Hub Android controls", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-hub-android-"));
+    dirs.push(dir);
+    const binDir = path.join(dir, "sdk", "platform-tools");
+    fs.mkdirSync(binDir, { recursive: true });
+    const miniPng = path.join(dir, "mini.png");
+    fs.writeFileSync(
+      miniPng,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    );
+    fs.writeFileSync(
+      path.join(binDir, "adb"),
+      [
+        "#!/bin/sh",
+        'case "$*" in',
+        `  *"screencap -p"*) cat ${JSON.stringify(miniPng)}; exit 0 ;;`,
+        '  *"wm size"*) echo "Physical size: 1080x2400"; exit 0 ;;',
+        '  *"dumpsys window displays"*) echo \'mDisplayInfo=DisplayInfo{"Screen", displayId 0, real 1080 x 2400, rotation 0, uniqueId "local:1"}\'; exit 0 ;;',
+        "esac",
+        "exit 0",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      path.join(binDir, "convert"),
+      `#!/bin/sh\nprintf '\\377\\330\\377\\340\\000\\020JFIF\\377\\331'\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const env = {
+      HOME: dir,
+      PICKFORGE_HOME: dir,
+      PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      ANDROID_HOME: path.join(dir, "sdk"),
+      ANDROID_SDK_ROOT: path.join(dir, "sdk"),
+    };
+    const socketDir = path.join(dir, "sessions", "andr-111111");
+    fs.mkdirSync(socketDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "sessions", "andr-111111.json"),
+      JSON.stringify({
+        id: "andr-111111",
+        type: "android",
+        status: "running",
+        projectDir: dir,
+        createdAt: new Date().toISOString(),
+        android: { avdName: "pixel", serial: "emulator-5554", consolePort: 5554, emulatorPid: process.pid },
+      }),
+    );
+
+    const hub = await startRemoteHub({ port: 0, token: HUB_TOKEN, registryEnv: env });
+    hubs.push(hub);
+    const listRes = await httpReq(hub.port, "GET", "/api/sessions", { Authorization: `Bearer ${HUB_TOKEN}` });
+    expect(listRes.status).toBe(200);
+    expect(listRes.raw.toString("utf8")).toContain("andr-111111");
+
+    const c = await connect(hub, "andr-111111");
+    await c.waitFor("hello");
+    await c.until(() => c.binary.length >= 1);
+    c.send({ type: "take" });
+    const granted = await c.waitFor("controlGranted");
+    const generation = granted.generation as number;
+    let seq = 1;
+    for (const action of [
+      { kind: "click", x: 100, y: 200 },
+      { kind: "doubleClick", x: 100, y: 200 },
+      { kind: "drag", fromX: 10, fromY: 20, toX: 30, toY: 40, durationMs: 120 },
+      { kind: "typeText", text: "hi" },
+      { kind: "pressKey", key: "Return" },
+      { kind: "pressKey", key: "Escape" },
+      { kind: "pressKey", key: "BackSpace" },
+      { kind: "pressKey", key: "Tab" },
+      { kind: "pressKey", key: "UnsupportedKey" },
+      { kind: "move", x: 5, y: 5 },
+    ]) {
+      c.send({ type: "input", generation, seq: seq++, action });
+    }
+    await c.waitFor("ack", (e) => e.code === "UNSUPPORTED");
+
+    const daemon = await startAndroidDaemonServer({
+      sessionId: "andr-111111",
+      serial: "emulator-5554",
+      socketDir,
+      env,
+      sdk: null,
+    });
+    try {
+      const beforeDaemonFrames = c.binary.length;
+      c.send({ type: "config", forceKeyframe: true });
+      await c.until(() => c.binary.length > beforeDaemonFrames);
+      const daemonActions = [
+        { kind: "click", x: 50, y: 60 },
+        { kind: "doubleClick", x: 50, y: 60 },
+        { kind: "drag", fromX: 1, fromY: 2, toX: 3, toY: 4 },
+        { kind: "typeText", text: "ok" },
+        { kind: "pressKey", key: "Return" },
+      ];
+      for (const action of daemonActions) {
+        c.send({ type: "input", generation, seq: seq++, action });
+      }
+      const lastSeq = seq - 1;
+      await c.waitFor("ack", (e) => e.seq === lastSeq);
+      c.send({ type: "release", generation });
+      await c.waitFor("revoked");
+    } finally {
+      await daemon.close();
+    }
+
+    const workerPromise = runAndroidDaemonInternal({ session: "andr-111111", serial: "emulator-5554" }, env);
+    for (let i = 0; i < 40; i += 1) {
+      const ping = await callAndroidDaemonSocket(socketDir, { op: "ping" }, { timeoutMs: 150 });
+      if (ping.status === "ok") break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await callAndroidDaemonSocket(socketDir, { op: "shutdown" }, { timeoutMs: 1_000 });
+    expect(await workerPromise).toBe(0);
   });
 });
 
