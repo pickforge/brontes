@@ -1301,7 +1301,14 @@ fn react_and_react_native_packs_work_across_cli_doctor_init_and_evidence() {
 
     // init --pack react --dry-run succeeds through Clap
     let dry = pickforge(temp.path(), &["claude"])
-        .args(["init", "--pack", "react", "--dry-run", "--json", "--project-dir"])
+        .args([
+            "init",
+            "--pack",
+            "react",
+            "--dry-run",
+            "--json",
+            "--project-dir",
+        ])
         .arg(&react_app)
         .assert()
         .success();
@@ -1310,17 +1317,33 @@ fn react_and_react_native_packs_work_across_cli_doctor_init_and_evidence() {
 
     // init --pack react-native --dry-run plans pickforge-react-native workflow targets
     let rn_dry = pickforge(temp.path(), &["claude", "android", "adb"])
-        .args(["init", "--pack", "react-native", "--dry-run", "--json", "--project-dir"])
+        .args([
+            "init",
+            "--pack",
+            "react-native",
+            "--dry-run",
+            "--json",
+            "--project-dir",
+        ])
         .arg(&react_app)
         .assert()
         .success();
     let rn_dry_json: serde_json::Value =
         serde_json::from_slice(&rn_dry.get_output().stdout).unwrap();
-    assert_eq!(rn_dry_json["plan"]["pack"]["name"], "pickforge-react-native");
+    assert_eq!(
+        rn_dry_json["plan"]["pack"]["name"],
+        "pickforge-react-native"
+    );
 
     // doctor --pack react-native succeeds when Android tools exist
     let doc = pickforge(temp.path(), &["claude", "android", "adb"])
-        .args(["doctor", "--pack", "react-native", "--json", "--project-dir"])
+        .args([
+            "doctor",
+            "--pack",
+            "react-native",
+            "--json",
+            "--project-dir",
+        ])
         .arg(&react_app)
         .assert()
         .success();
@@ -1329,7 +1352,15 @@ fn react_and_react_native_packs_work_across_cli_doctor_init_and_evidence() {
 
     // Real init --pack react + evidence record validates the pickforge-react receipt
     pickforge(temp.path(), &["claude"])
-        .args(["init", "--pack", "react", "--harness", "claude-code", "--json", "--project-dir"])
+        .args([
+            "init",
+            "--pack",
+            "react",
+            "--harness",
+            "claude-code",
+            "--json",
+            "--project-dir",
+        ])
         .arg(&react_app)
         .assert()
         .success();
