@@ -161,19 +161,17 @@ describe("Android resident daemon protocol (#657)", () => {
       env,
       sdk: null,
     });
+    let firstDaemonToken = "";
     try {
       const stat = fs.lstatSync(server.socketPath);
       expect(stat.mode & 0o777).toBe(0o600);
 
       const epochRes = await callAndroidDaemonSocket(socketDir, { op: "displayEpoch" });
       expect(epochRes.status).toBe("ok");
-      const liveToken = epochRes.status === "ok" ? epochRes.response.displayEpoch?.token : undefined;
-      expect(liveToken).toBeTruthy();
-      if (epochRes.status === "ok") {
-        expect(epochRes.response.displayEpoch?.epoch).toBe(1);
-        expect(epochRes.response.displayEpoch?.instanceId).toBeTruthy();
-        expect(liveToken).toBe(`${epochRes.response.displayEpoch?.instanceId}:1`);
-      }
+      if (epochRes.status !== "ok") throw new Error("expected ok displayEpoch");
+      const liveToken = epochRes.response.displayEpoch?.token ?? "";
+      expect(liveToken).toBe(`${epochRes.response.displayEpoch?.instanceId}:1`);
+      firstDaemonToken = liveToken;
 
       const mismatch = await callAndroidDaemonSocket(socketDir, {
         op: "tap",
@@ -181,11 +179,7 @@ describe("Android resident daemon protocol (#657)", () => {
         y: 200,
         expectedDisplayEpoch: "stale-instance:1",
       });
-      expect(mismatch.status).toBe("ok");
-      if (mismatch.status === "ok") {
-        expect(mismatch.response.ok).toBe(false);
-        expect(mismatch.response.code).toBe("DISPLAY_EPOCH_MISMATCH");
-      }
+      expect(mismatch).toMatchObject({ status: "ok", response: { ok: false, code: "DISPLAY_EPOCH_MISMATCH" } });
 
       const overBudget = await callAndroidDaemonSocket(socketDir, {
         op: "sequence",
@@ -194,11 +188,7 @@ describe("Android resident daemon protocol (#657)", () => {
           { kind: "wait", ms: 6000 },
         ],
       });
-      expect(overBudget.status).toBe("ok");
-      if (overBudget.status === "ok") {
-        expect(overBudget.response.ok).toBe(false);
-        expect(overBudget.response.code).toBe("WAIT_BUDGET_EXCEEDED");
-      }
+      expect(overBudget).toMatchObject({ status: "ok", response: { ok: false, code: "WAIT_BUDGET_EXCEEDED" } });
 
       const partial = await callAndroidDaemonSocket(socketDir, {
         op: "sequence",
@@ -208,13 +198,8 @@ describe("Android resident daemon protocol (#657)", () => {
           { kind: "type", text: "my-secret-passphrase-123" },
         ],
       });
-      expect(partial.status).toBe("ok");
-      if (partial.status === "ok") {
-        expect(partial.response.ok).toBe(false);
-        expect(partial.response.code).toBe("PARTIAL");
-        expect(partial.response.stepsCompleted).toBe(1);
-        expect(partial.response.error).not.toContain("my-secret-passphrase-123");
-      }
+      expect(partial).toMatchObject({ status: "ok", response: { ok: false, code: "PARTIAL", stepsCompleted: 1 } });
+      expect(JSON.stringify(partial)).not.toContain("my-secret-passphrase-123");
     } finally {
       await server.close();
     }
@@ -228,19 +213,19 @@ describe("Android resident daemon protocol (#657)", () => {
     });
     try {
       const firstEpoch = await callAndroidDaemonSocket(socketDir, { op: "displayEpoch" });
-      const newToken = firstEpoch.status === "ok" ? firstEpoch.response.displayEpoch?.token : "";
+      if (firstEpoch.status !== "ok") throw new Error("expected ok restarted displayEpoch");
+      const newToken = firstEpoch.response.displayEpoch?.token ?? "";
       const stale = await callAndroidDaemonSocket(socketDir, {
         op: "tap",
         x: 10,
         y: 20,
-        expectedDisplayEpoch: "previous-instance:1",
+        expectedDisplayEpoch: firstDaemonToken,
       });
-      expect(stale.status).toBe("ok");
-      if (stale.status === "ok") {
-        expect(stale.response.ok).toBe(false);
-        expect(stale.response.code).toBe("DISPLAY_EPOCH_MISMATCH");
-        expect(stale.response.displayEpoch?.token).toBe(newToken);
-      }
+      expect(stale).toMatchObject({
+        status: "ok",
+        response: { ok: false, code: "DISPLAY_EPOCH_MISMATCH", displayEpoch: { token: newToken } },
+      });
+      expect(newToken).not.toBe(firstDaemonToken);
     } finally {
       await restarted.close();
     }
@@ -262,7 +247,7 @@ describe("Android resident daemon protocol (#657)", () => {
         env: { PATH: `${slowBin}:${process.env.PATH ?? "/usr/bin:/bin"}` },
         timeoutMs: 120,
       }),
-    ).rejects.toThrow(/timed out|text input/);
+    ).rejects.toThrow(/timed out/);
   });
 
   it("fails closed with DISPLAY_UNVERIFIABLE when live display probe fails", async () => {

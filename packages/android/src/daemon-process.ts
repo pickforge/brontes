@@ -183,7 +183,15 @@ export async function stopSessionAndroidDaemonProcess(
   const persisted = await readPersistedDaemonState(socketDir);
   await callAndroidDaemonSocket(socketDir, { op: "shutdown" }, { timeoutMs: 2_000 }).catch(() => {});
   if (persisted !== undefined && processIdentityMatches({ pid: persisted.pid, startTicks: persisted.startTicks })) {
-    await stopProcessGroupVerified({ pid: persisted.pid, startTicks: persisted.startTicks }).catch(() => {});
+    const stopRes = await stopProcessGroupVerified({ pid: persisted.pid, startTicks: persisted.startTicks }).catch(
+      () => undefined,
+    );
+    const stillAlive =
+      (stopRes !== undefined && stopRes.outcome !== "terminated" && stopRes.outcome !== "already-dead") ||
+      processIdentityMatches({ pid: persisted.pid, startTicks: persisted.startTicks });
+    if (stillAlive) {
+      throw new Error(`Failed to stop Android daemon process ${persisted.pid} for session ${sessionId}`);
+    }
   }
   await fs.promises.rm(daemonStatePath(socketDir), { force: true }).catch(() => {});
 }

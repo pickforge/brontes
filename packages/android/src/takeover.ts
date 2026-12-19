@@ -54,7 +54,7 @@ async function matchSerialByHardwareId(
       probeHardware: true,
     });
     if (ownedId === candidateId) return session;
-    if (!ownedId.startsWith("hw:") && isTcpSerial(ownedSerial)) {
+    if (!ownedId.startsWith("hw:")) {
       unverifiedOwned.push(session);
     }
   }

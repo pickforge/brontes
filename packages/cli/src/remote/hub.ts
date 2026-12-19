@@ -360,7 +360,7 @@ class RemoteHubRuntime implements WsHubContext {
         unchanged: true,
       };
     }
-    const nextSeq = (prev?.seq ?? 0) + 1;
+    const nextSeq = (this.androidFrames.get(sessionId)?.seq ?? 0) + 1;
     this.androidFrames.set(sessionId, {
       seq: nextSeq,
       source: "daemon",
@@ -400,7 +400,7 @@ class RemoteHubRuntime implements WsHubContext {
         env,
       });
       if (jpeg === undefined) return undefined;
-      const nextSeq = (prev?.seq ?? 0) + 1;
+      const nextSeq = (this.androidFrames.get(sessionId)?.seq ?? 0) + 1;
       this.androidFrames.set(sessionId, { seq: nextSeq, source: "fallback", digest });
       return {
         ok: true,

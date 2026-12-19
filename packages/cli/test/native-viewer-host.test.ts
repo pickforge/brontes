@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSession, updateSession, processIdentityMatches, readProcessIdentity, acquireHumanLease, readHumanLease, releaseHumanLease } from "@pickforge/lab-core";
 import {
   startXvfb, stopXvfb, findOnPath, findNativeViewerHost, requestNativeViewerHost,
-  withSessionVncLock, followNativeViewerRequest, pulseNativeViewer, withViewerDir, writeViewerPrivateFile, sessionViewerDir,
+  withSessionVncLock, followNativeViewerRequest, pulseNativeViewer, pulseNativeViewerMobileGesture, withViewerDir, writeViewerPrivateFile, sessionViewerDir,
   lstatViewerSocket, viewerSocketIdentity,
   type NativeViewerHostIdentity, type XvfbHandle,
 } from "@pickforge/lab-desktop-linux";
@@ -793,6 +793,23 @@ describe.skipIf(!available)("native host click pulse", () => {
     }
     await sleep(50);
     expect(pulses()).toHaveLength(1);
+    expect(await readHumanLease(sessionId)).toBeUndefined();
+    expect(controlCommands()).toEqual([]);
+    await requestNativeViewerHost(host, { op: "shutdown" });
+    await running;
+  });
+
+  it("forwards a verified mobileGesture overlay and refuses mismatched Xvfb or invalid fields", async () => {
+    const host = await start();
+    const target = { display: display.display, pid: display.pid, startTicks: display.startTimeTicks };
+    const gestures = (): unknown[] => fakes.calls().filter((entry) => entry.cmd === "mobileGesture");
+    await pulseNativeViewerMobileGesture(sessionId, target, { kind: "tap", x: 120, y: 240, label: "Salvar", agent: true });
+    await until(() => gestures().length === 1);
+    expect(gestures()[0]).toMatchObject({ cmd: "mobileGesture", kind: "tap", x: 120, y: 240, label: "Salvar", agent: true });
+    const req = { op: "mobileGesture", kind: "tap", x: 10, y: 20, xvfbPid: display.pid, xvfbStartTicks: display.startTimeTicks };
+    expect(await rawRequest(host, { ...req, xvfbStartTicks: display.startTimeTicks + 1 })).toEqual({ ok: false, error: "operation-failed" });
+    expect(await rawRequest(host, { ...req, kind: "bogus" })).toEqual({ ok: false, error: "invalid-request" });
+    expect(await rawRequest(host, { ...req, durationMs: 9999 })).toEqual({ ok: false, error: "invalid-request" });
     expect(await readHumanLease(sessionId)).toBeUndefined();
     expect(controlCommands()).toEqual([]);
     await requestNativeViewerHost(host, { op: "shutdown" });

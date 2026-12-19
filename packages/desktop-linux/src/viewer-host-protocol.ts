@@ -1,6 +1,22 @@
 /** Native viewer stdio and private host socket protocol. */
 export const VIEWER_MESSAGE_MAX_BYTES = 64 * 1024;
 export type NativeViewerMode = "thumbnail" | "expanded";
+export type NativeMobileGestureKind = "intent" | "tap" | "longPress" | "swipe" | "pinch" | "focus";
+
+export interface NativeMobileGesturePayload {
+  kind: NativeMobileGestureKind;
+  x: number;
+  y: number;
+  toX?: number;
+  toY?: number;
+  secondX?: number;
+  secondY?: number;
+  bounds?: [number, number, number, number];
+  label?: string;
+  agent?: boolean;
+  durationMs?: number;
+}
+
 export type NativeViewerCommand =
   | { cmd: "setMode"; mode: NativeViewerMode; width?: number; height?: number }
   | { cmd: "status"; code: "connecting" | "sessionEnded" | "stopping" }
@@ -12,6 +28,7 @@ export type NativeViewerCommand =
   | { cmd: "setHidden"; hidden: boolean }
   | { cmd: "setStackInfo"; count: number; fanned: boolean; front: boolean }
   | { cmd: "pulse"; x: number; y: number }
+  | ({ cmd: "mobileGesture" } & NativeMobileGesturePayload)
   | { cmd: "control"; state: "granted"; leaseId: string; grantMs: number }
   | { cmd: "control"; state: "revoked"; leaseId: string; reason: ControlRevokeReason };
 export type ControlRevokeReason = "returned" | "lease-lost" | "session-ended" | "stopping" | "unavailable";
@@ -50,6 +67,7 @@ export interface ViewerHostOperations {
   cancelRequest: { requestId: string };
   subscribe: { requestId?: string };
   pulse: { x: number; y: number; xvfbPid: number; xvfbStartTicks: number };
+  mobileGesture: NativeMobileGesturePayload & { xvfbPid: number; xvfbStartTicks: number };
 }
 export type ViewerHostRequest = {
   [K in keyof ViewerHostOperations]: { op: K } & ViewerHostOperations[K]

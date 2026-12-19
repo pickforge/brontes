@@ -93,6 +93,58 @@ function validPulse(request: Record<string, unknown>): boolean {
   return keys && [request.x, request.y].every(sessionPoint) && [request.xvfbPid, request.xvfbStartTicks].every(positive);
 }
 
+const MOBILE_GESTURE_KINDS = new Set(["intent", "tap", "longPress", "swipe", "pinch", "focus"]);
+const MOBILE_GESTURE_KEYS = new Set([
+  "op", "kind", "x", "y", "toX", "toY", "secondX", "secondY",
+  "bounds", "label", "agent", "durationMs", "xvfbPid", "xvfbStartTicks",
+]);
+
+function optionalSessionPoint(value: unknown): boolean {
+  return value === undefined || sessionPoint(value);
+}
+
+function validMobileBounds(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!Array.isArray(value) || value.length !== 4) return false;
+  return value.every(sessionPoint) && (value[2] as number) > 0 && (value[3] as number) > 0;
+}
+
+function validMobileLabel(value: unknown): boolean {
+  if (value === undefined) return true;
+  return typeof value === "string" && Array.from(value).length <= 64 && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value);
+}
+
+function validMobileDuration(value: unknown): boolean {
+  return value === undefined || (Number.isSafeInteger(value) && (value as number) >= 100 && (value as number) <= 2_000);
+}
+
+function validMobileGesture(request: Record<string, unknown>): boolean {
+  if (!Object.keys(request).every((key) => MOBILE_GESTURE_KEYS.has(key))) return false;
+  if (typeof request.kind !== "string" || !MOBILE_GESTURE_KINDS.has(request.kind)) return false;
+  if (![request.x, request.y].every(sessionPoint)) return false;
+  if (![request.xvfbPid, request.xvfbStartTicks].every(positive)) return false;
+  if (![request.toX, request.toY, request.secondX, request.secondY].every(optionalSessionPoint)) return false;
+  if (request.agent !== undefined && typeof request.agent !== "boolean") return false;
+  return validMobileBounds(request.bounds) && validMobileLabel(request.label) && validMobileDuration(request.durationMs);
+}
+
+function buildMobileGestureCommand(r: Record<string, unknown>): NativeViewerCommand {
+  return {
+    cmd: "mobileGesture",
+    kind: r.kind as "intent" | "tap" | "longPress" | "swipe" | "pinch" | "focus",
+    x: r.x as number,
+    y: r.y as number,
+    ...(r.toX === undefined ? {} : { toX: r.toX as number }),
+    ...(r.toY === undefined ? {} : { toY: r.toY as number }),
+    ...(r.secondX === undefined ? {} : { secondX: r.secondX as number }),
+    ...(r.secondY === undefined ? {} : { secondY: r.secondY as number }),
+    ...(r.bounds === undefined ? {} : { bounds: r.bounds as [number, number, number, number] }),
+    ...(r.label === undefined ? {} : { label: r.label as string }),
+    ...(r.agent === undefined ? {} : { agent: r.agent as boolean }),
+    ...(r.durationMs === undefined ? {} : { durationMs: r.durationMs as number }),
+  };
+}
+
 function watchOperation(run: () => Promise<void>, serial = false): HostOperation {
   return { valid: (request) => Object.keys(request).every((key) => key === "op"), run, serial };
 }
@@ -790,6 +842,13 @@ class NativeHost {
         run: async (r: Record<string, unknown>) => {
           if (r.xvfbPid !== this.xvfb.pid || r.xvfbStartTicks !== this.xvfb.startTicks) throw new Error("Pulse display differs");
           if (this.receivedReady && !this.ended && !this.stopped) this.send({ cmd: "pulse", x: r.x as number, y: r.y as number });
+        }, serial: false,
+      },
+      mobileGesture: {
+        valid: validMobileGesture,
+        run: async (r: Record<string, unknown>) => {
+          if (r.xvfbPid !== this.xvfb.pid || r.xvfbStartTicks !== this.xvfb.startTicks) throw new Error("MobileGesture display differs");
+          if (this.receivedReady && !this.ended && !this.stopped) this.send(buildMobileGestureCommand(r));
         }, serial: false,
       },
     });
