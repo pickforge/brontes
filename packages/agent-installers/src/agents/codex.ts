@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { EnvLike } from "@pickforge/lab-core";
+import { maybeChezmoiSnippetResult } from "../chezmoi.js";
 import {
   removeTomlMarkerBlock,
   tomlFileHasMcpServer,
@@ -22,9 +23,11 @@ export async function codexIsRegistered(configPath: string): Promise<boolean> {
 
 export async function linkCodex(
   configPath: string,
-  _env?: EnvLike,
+  env?: EnvLike,
   opts: LinkOptions = {},
 ): Promise<ChangeResult> {
+  const managed = await maybeChezmoiSnippetResult(configPath, "toml", env, opts);
+  if (managed !== undefined) return managed;
   return upsertTomlMarkerBlock(configPath, undefined, opts);
 }
 

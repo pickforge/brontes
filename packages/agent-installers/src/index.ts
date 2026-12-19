@@ -106,6 +106,13 @@ export {
 } from "./agents/custom.js";
 
 export {
+  checkChezmoiManaged,
+  findChezmoiBinary,
+  maybeChezmoiSnippetResult,
+  type ChezmoiCheckResult,
+} from "./chezmoi.js";
+
+export {
   runAgentsDoctor,
   type AgentsDoctorCheck,
   type AgentsDoctorOptions,

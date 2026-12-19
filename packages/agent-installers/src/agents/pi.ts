@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { EnvLike } from "@pickforge/lab-core";
+import { maybeChezmoiSnippetResult } from "../chezmoi.js";
 import {
   jsonFileMcpServerState,
   mergeMcpServerIntoJsonFile,
@@ -24,9 +25,11 @@ export async function piIsRegistered(
 
 export async function linkPi(
   configPath: string,
-  _env?: EnvLike,
+  env?: EnvLike,
   opts: LinkOptions = {},
 ): Promise<ChangeResult> {
+  const managed = await maybeChezmoiSnippetResult(configPath, "json", env, opts);
+  if (managed !== undefined) return managed;
   return mergeMcpServerIntoJsonFile(configPath, {
     createIfMissing: true,
     browser: opts.browser,
