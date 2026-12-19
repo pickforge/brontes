@@ -1,4 +1,35 @@
 export {
+  assertRedroidImage,
+  assertRedroidSlot,
+  buildRedroidRunArgs,
+  DEFAULT_REDROID_IMAGE,
+  detectRedroidEnvironment,
+  REDROID_BASE_PORT,
+  REDROID_MAX_SLOTS,
+  redroidContainerName,
+  redroidPortForSlot,
+  redroidSerialForSlot,
+  resolveRedroidImage,
+  startRedroidSlot,
+  stopRedroidSlot,
+  type RedroidEnvironment,
+  type RedroidSlotHandle,
+  type RedroidSlotOptions,
+} from "./redroid.js";
+
+export {
+  ANDROID_POOL_TIERS,
+  buildGenymotionCloneArgs,
+  computeSafePoolCapacity,
+  recycleAndroidSlot,
+  selectAndroidPoolTier,
+  type AndroidPoolBackendSelection,
+  type AndroidPoolTier,
+  type PoolTierDecision,
+  type SelectPoolTierOptions,
+} from "./pool.js";
+
+export {
   commonSdkPaths,
   detectAndroidEnvironment,
   detectKvm,
