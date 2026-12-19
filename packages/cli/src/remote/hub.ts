@@ -1,10 +1,17 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  callSessionAndroidDaemon,
+  destroyAndroidSession,
+  encodePngFileToJpeg,
+  screenshot as androidScreenshot,
+} from "@pickforge/lab-android";
 import { createBrowserSession, destroyBrowserSession } from "@pickforge/lab-browser";
 import {
   getSession,
@@ -194,24 +201,29 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown, ex
   res.end(JSON.stringify(payload));
 }
 
-const REMOTE_CAPABLE_TYPES = new Set<SessionRecord["type"]>(["browser", "desktop", "desktop+android"]);
+const REMOTE_CAPABLE_TYPES = new Set<SessionRecord["type"]>(["browser", "desktop", "desktop+android", "android"]);
 
 function isRemoteCapableSession(session: SessionRecord): boolean {
-  if (session.status !== "running" || session.desktop === undefined) return false;
+  if (session.status !== "running") return false;
   if (!REMOTE_CAPABLE_TYPES.has(session.type)) return false;
-  return session.desktop.display !== undefined && session.desktop.xvfbPid !== undefined;
+  if (session.type === "android") {
+    return session.android?.serial !== undefined;
+  }
+  return session.desktop !== undefined && session.desktop.display !== undefined && session.desktop.xvfbPid !== undefined;
 }
 
 function summarizeSession(session: SessionRecord, control: RemoteControlManager): RemoteSessionSummary {
   const snap = control.snapshot(session.id);
+  const isAndroidOnly = session.type === "android";
   return {
     id: session.id,
     type: session.type,
+    surfaceKind: isAndroidOnly ? "android" : "desktop",
     status: session.status,
     title: session.title ?? null,
     projectName: path.basename(session.projectDir || "") || session.id,
-    width: session.desktop?.width ?? 1280,
-    height: session.desktop?.height ?? 800,
+    width: session.desktop?.width ?? (isAndroidOnly ? 1080 : 1280),
+    height: session.desktop?.height ?? (isAndroidOnly ? 2400 : 800),
     hasControl: snap.hasControl,
     controllerDevice: snap.controllerDevice,
     attention: null,
@@ -268,6 +280,10 @@ class RemoteHubRuntime implements WsHubContext {
   readonly sessionViewers = new Map<string, Set<WebSocket>>();
   private readonly launchCodes = new Map<string, LaunchCodeEntry>();
   private readonly sessionGrants = new Map<string, SessionGrant>();
+  private readonly androidFrames = new Map<
+    string,
+    { seq: number; source: "daemon" | "fallback"; daemonSeq?: number; digest?: string }
+  >();
   private readonly baseEnv: EnvLike;
   boundPort = 0;
 
@@ -315,6 +331,104 @@ class RemoteHubRuntime implements WsHubContext {
     return record !== undefined && isRemoteCapableSession(record) ? { record, env } : undefined;
   }
 
+  private async fetchAndroidJpegFromDaemon(
+    sessionId: string,
+    env: EnvLike,
+    params: { quality: number; maxWidth?: number; sinceDamageSeq?: number },
+    prev: { seq: number; source: "daemon" | "fallback"; daemonSeq?: number; digest?: string } | undefined,
+  ): Promise<X11DaemonResponse | undefined> {
+    const daemonSince =
+      prev?.source === "daemon" && prev.seq === params.sinceDamageSeq ? prev.daemonSeq : undefined;
+    const daemonRes = await callSessionAndroidDaemon(
+      sessionId,
+      env,
+      {
+        op: "frameJpeg",
+        quality: params.quality,
+        ...(params.maxWidth === undefined ? {} : { maxWidth: params.maxWidth }),
+        ...(daemonSince === undefined ? {} : { sinceFrameSeq: daemonSince }),
+      },
+      { timeoutMs: 4_000 },
+    );
+    if (daemonRes.status !== "ok" || !daemonRes.response.ok) return undefined;
+    if (daemonRes.response.unchanged && prev?.source === "daemon") {
+      return {
+        ok: true,
+        width: daemonRes.response.width,
+        height: daemonRes.response.height,
+        damageSeq: prev.seq,
+        unchanged: true,
+      };
+    }
+    const nextSeq = (this.androidFrames.get(sessionId)?.seq ?? 0) + 1;
+    this.androidFrames.set(sessionId, {
+      seq: nextSeq,
+      source: "daemon",
+      daemonSeq: daemonRes.response.frameSeq,
+    });
+    return {
+      ok: true,
+      width: daemonRes.response.width,
+      height: daemonRes.response.height,
+      damageSeq: nextSeq,
+      unchanged: false,
+      jpegBase64: daemonRes.response.jpegBase64,
+    };
+  }
+
+  private async fetchAndroidJpegFallback(
+    sessionId: string,
+    serial: string,
+    env: EnvLike,
+    params: { quality: number; maxWidth?: number; sinceDamageSeq?: number },
+    prev: { seq: number; source: "daemon" | "fallback"; daemonSeq?: number; digest?: string } | undefined,
+  ): Promise<X11DaemonResponse | undefined> {
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "brontes-hub-android-"));
+    const pngPath = path.join(tmpDir, `${randomUUID()}.png`);
+    try {
+      await androidScreenshot({ serial, outPath: pngPath, env, timeoutMs: 4_000 });
+      const pngBuf = await fsp.readFile(pngPath);
+      const width = pngBuf.length >= 24 ? pngBuf.readUInt32BE(16) : 1080;
+      const height = pngBuf.length >= 24 ? pngBuf.readUInt32BE(20) : 2400;
+      const digest = createHash("sha256").update(pngBuf).digest("hex");
+      if (prev?.source === "fallback" && prev.digest === digest && params.sinceDamageSeq === prev.seq) {
+        return { ok: true, width, height, damageSeq: prev.seq, unchanged: true };
+      }
+      const jpeg = await encodePngFileToJpeg(pngPath, {
+        quality: params.quality,
+        maxWidth: params.maxWidth,
+        env,
+      });
+      if (jpeg === undefined) return undefined;
+      const nextSeq = (this.androidFrames.get(sessionId)?.seq ?? 0) + 1;
+      this.androidFrames.set(sessionId, { seq: nextSeq, source: "fallback", digest });
+      return {
+        ok: true,
+        width,
+        height,
+        damageSeq: nextSeq,
+        unchanged: false,
+        jpegBase64: jpeg.toString("base64"),
+      };
+    } catch {
+      return undefined;
+    } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  private async fetchAndroidJpeg(
+    sessionId: string,
+    serial: string,
+    env: EnvLike,
+    params: { quality: number; maxWidth?: number; sinceDamageSeq?: number },
+  ): Promise<X11DaemonResponse | undefined> {
+    const prev = this.androidFrames.get(sessionId);
+    const fromDaemon = await this.fetchAndroidJpegFromDaemon(sessionId, env, params, prev);
+    if (fromDaemon !== undefined) return fromDaemon;
+    return this.fetchAndroidJpegFallback(sessionId, serial, env, params, prev);
+  }
+
   async fetchJpeg(
     sessionId: string,
     env: EnvLike,
@@ -322,6 +436,10 @@ class RemoteHubRuntime implements WsHubContext {
   ): Promise<X11DaemonResponse | undefined> {
     if (this.options.fetchFrameJpeg !== undefined) {
       return this.options.fetchFrameJpeg(sessionId, env, params);
+    }
+    const record = await getSession(sessionId, env).catch(() => undefined);
+    if (record?.type === "android" && record.android?.serial !== undefined) {
+      return this.fetchAndroidJpeg(sessionId, record.android.serial, env, params);
     }
     if ((await ensureSessionX11Daemon(sessionId, env)) === undefined) return undefined;
     const res = await callSessionX11Daemon(
@@ -582,6 +700,7 @@ class RemoteHubRuntime implements WsHubContext {
     }
     await this.control.release({ sessionId, reason: "session-ended" });
     if (loaded.record.type === "browser") await destroyBrowserSession(sessionId, loaded.env);
+    else if (loaded.record.type === "android") await destroyAndroidSession(sessionId, loaded.env);
     else await destroyDesktopSession(sessionId, loaded.env);
     sendJson(res, 200, { ok: true, id: sessionId });
   }

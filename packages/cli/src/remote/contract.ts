@@ -43,6 +43,7 @@ export interface RemoteHubStateRecord {
 export interface RemoteSessionSummary {
   id: string;
   type: string;
+  surfaceKind?: "desktop" | "android";
   status: string;
   title: string | null;
   projectName: string;

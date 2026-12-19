@@ -180,16 +180,11 @@ export async function findNativeViewerHost(sessionId: string, env: EnvLike = pro
 /** The longest a pulse socket stays open when its write cannot finish. */
 const VIEWER_PULSE_TIMEOUT_MS = 300;
 
-/**
- * Asks the session's native viewer to show a click at a point on the Xvfb that
- * verified for that click. It returns once the request is written and never
- * waits for a reply, so a stuck host cannot delay the click. Best effort: no
- * viewer, a dead host or any error is ignored.
- */
-export async function pulseNativeViewer(
-  sessionId: string, target: OwnedDisplayIdentity, point: { x: number; y: number }, env: EnvLike = process.env,
+async function sendBestEffortViewerRequest(
+  sessionId: string,
+  request: ViewerHostRequest,
+  env: EnvLike,
 ): Promise<void> {
-  const request: ViewerHostRequest = { op: "pulse", x: point.x, y: point.y, xvfbPid: target.pid, xvfbStartTicks: target.startTicks };
   try {
     const host = await readNativeViewerHost(sessionId, env);
     if (host === undefined) return;
@@ -201,7 +196,39 @@ export async function pulseNativeViewer(
       socket.once("error", done);
       socket.once("connect", () => socket.end(`${JSON.stringify(request)}\n`, done));
     });
-  } catch { /* A pulse never changes the click result. */ }
+  } catch { /* Best-effort overlay cues never change the input result. */ }
+}
+
+/**
+ * Asks the session's native viewer to show a click at a point on the Xvfb that
+ * verified for that click. It returns once the request is written and never
+ * waits for a reply, so a stuck host cannot delay the click. Best effort: no
+ * viewer, a dead host or any error is ignored.
+ */
+export async function pulseNativeViewer(
+  sessionId: string, target: OwnedDisplayIdentity, point: { x: number; y: number }, env: EnvLike = process.env,
+): Promise<void> {
+  const request: ViewerHostRequest = { op: "pulse", x: point.x, y: point.y, xvfbPid: target.pid, xvfbStartTicks: target.startTicks };
+  await sendBestEffortViewerRequest(sessionId, request, env);
+}
+
+/**
+ * Asks the session's native viewer (protocol v6+) to render a viewer-only
+ * mobile touch cursor gesture (never injected on-device). Best effort.
+ */
+export async function pulseNativeViewerMobileGesture(
+  sessionId: string,
+  target: OwnedDisplayIdentity,
+  gesture: import("./viewer-host-protocol.js").NativeMobileGesturePayload,
+  env: EnvLike = process.env,
+): Promise<void> {
+  const request: ViewerHostRequest = {
+    op: "mobileGesture",
+    ...gesture,
+    xvfbPid: target.pid,
+    xvfbStartTicks: target.startTicks,
+  };
+  await sendBestEffortViewerRequest(sessionId, request, env);
 }
 
 export async function stopNativeViewerHost(sessionId: string, env: EnvLike = process.env): Promise<void> {

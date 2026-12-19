@@ -10,7 +10,8 @@ use crate::geometry::{self, Rect};
 use crate::input::{self, InjectError, Injector};
 use crate::keysyms::{self, named};
 use crate::protocol::{
-    self, Backend, Command, Event, HostMode, Line, LineReader, Mode, StatusCode,
+    self, Backend, Command, Event, HostMode, Line, LineReader, MobileGestureCmd,
+    MobileGestureKindCmd, Mode, StatusCode,
 };
 use crate::pulse::Pulse;
 use crate::scale::Scaler;
@@ -163,6 +164,134 @@ enum UserEvent {
     SessionCopied(session_copy::Owned),
     /// The copy to the host clipboard finished.
     Copied(Result<(), Refusal>),
+}
+
+/// Active animated mobile gesture overlay received over the viewer protocol.
+struct ActiveMobileGesture {
+    cmd: MobileGestureCmd,
+    started: Instant,
+    duration: Duration,
+    next_frame: Instant,
+}
+
+struct MobileOverlayCtx {
+    image: Rect,
+    session: (u32, u32),
+    now: Instant,
+    reduced_motion: bool,
+}
+
+fn draw_mobile_overlay(
+    canvas: &mut Canvas,
+    text: &mut Text,
+    m: Metrics,
+    active: Option<&ActiveMobileGesture>,
+    ctx: MobileOverlayCtx,
+) {
+    let Some(gesture) = active.and_then(|g| g.to_overlay(ctx.session, ctx.image, ctx.now)) else {
+        return;
+    };
+    crate::ui::mobile_cursor::draw(
+        canvas,
+        text,
+        m,
+        ctx.image,
+        &gesture,
+        crate::ui::mobile_cursor::MobileLook {
+            reduced_motion: ctx.reduced_motion,
+        },
+    );
+}
+
+impl ActiveMobileGesture {
+    fn progress(&self, now: Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+        let total = self.duration.as_secs_f32().max(0.001);
+        (elapsed / total).clamp(0.0, 1.0)
+    }
+
+    fn done(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) >= self.duration
+    }
+
+    fn to_overlay(
+        &self,
+        session: (u32, u32),
+        image: Rect,
+        now: Instant,
+    ) -> Option<crate::ui::mobile_cursor::MobileGesture> {
+        use crate::ui::mobile_cursor::{map_device_point, map_device_rect, MobileGesture};
+        let center = map_device_point((self.cmd.x as f32, self.cmd.y as f32), session, image)?;
+        let progress = self.progress(now);
+        let agent = self.cmd.agent;
+        Some(match self.cmd.kind {
+            MobileGestureKindCmd::Intent => MobileGesture::Intent {
+                center,
+                bounds: self
+                    .cmd
+                    .bounds
+                    .and_then(|b| map_device_rect(b, session, image)),
+                chip: self.cmd.label.clone(),
+                agent,
+            },
+            MobileGestureKindCmd::Tap => MobileGesture::Tap {
+                center,
+                progress,
+                agent,
+            },
+            MobileGestureKindCmd::LongPress => MobileGesture::LongPress {
+                center,
+                progress,
+                agent,
+            },
+            MobileGestureKindCmd::Swipe => {
+                let to = map_device_point(
+                    (
+                        self.cmd.to_x.unwrap_or(self.cmd.x) as f32,
+                        self.cmd.to_y.unwrap_or(self.cmd.y) as f32,
+                    ),
+                    session,
+                    image,
+                )?;
+                MobileGesture::Swipe {
+                    from: center,
+                    to,
+                    progress,
+                    agent,
+                }
+            }
+            MobileGestureKindCmd::Pinch => {
+                let second = map_device_point(
+                    (
+                        self.cmd.second_x.unwrap_or(self.cmd.x) as f32,
+                        self.cmd.second_y.unwrap_or(self.cmd.y) as f32,
+                    ),
+                    session,
+                    image,
+                )?;
+                MobileGesture::Pinch {
+                    first: center,
+                    second,
+                    agent,
+                }
+            }
+            MobileGestureKindCmd::Focus => {
+                let bounds = self
+                    .cmd
+                    .bounds
+                    .and_then(|b| map_device_rect(b, session, image))
+                    .unwrap_or_else(|| {
+                        Rect::new(
+                            center.0.round() as i32 - 20,
+                            center.1.round() as i32 - 12,
+                            40,
+                            24,
+                        )
+                    });
+                MobileGesture::Focus { bounds, agent }
+            }
+        })
+    }
 }
 
 /// A paste in progress. Its text never leaves this process.
@@ -400,6 +529,8 @@ struct App {
     step: u64,
     /// The ring of the last completed agent click, while it runs.
     pulse: Option<Pulse>,
+    /// Active viewer-side Brontes mobile cursor gesture (never painted on-device).
+    mobile_gesture: Option<ActiveMobileGesture>,
 
     pointer: Option<(f64, f64)>,
     hover: Option<Button>,
@@ -527,6 +658,7 @@ impl App {
             next_step: Instant::now(),
             step: 0,
             pulse: None,
+            mobile_gesture: None,
             pointer: None,
             hover: None,
             pressed: None,
@@ -1881,6 +2013,7 @@ impl App {
             Command::SessionEnded => self.end_session(),
             Command::Shutdown => self.quit(),
             Command::Pulse { x, y } => self.start_pulse(x, y, Instant::now()),
+            Command::MobileGesture(cmd) => self.start_mobile_gesture(cmd, Instant::now()),
             Command::SetTitle { title } => self.set_title(title),
             Command::SetHidden { hidden } => self.apply_user_hidden(hidden, false),
             Command::SetStackInfo {
@@ -1913,8 +2046,46 @@ impl App {
 
     fn clear_agent_motion(&mut self) {
         self.pulse = None;
+        if self.mobile_gesture.as_ref().is_some_and(|g| g.cmd.agent) {
+            self.mobile_gesture = None;
+        }
         self.cursor_moved = None;
         self.cursor_glide = None;
+    }
+
+    fn start_mobile_gesture(&mut self, cmd: MobileGestureCmd, now: Instant) {
+        if self.ended || self.control.is_paused() || (cmd.agent && self.controller.controlling()) {
+            return;
+        }
+        let duration = Duration::from_millis(cmd.duration_ms as u64);
+        self.mobile_gesture = Some(ActiveMobileGesture {
+            cmd,
+            started: now,
+            duration,
+            next_frame: now,
+        });
+        self.damage_rows(self.image.y, self.image.bottom());
+    }
+
+    fn tick_mobile_gesture(&mut self, now: Instant) -> Option<Instant> {
+        let (done, frame_due, next_frame) = {
+            let active = self.mobile_gesture.as_mut()?;
+            if active.done(now) {
+                (true, true, None)
+            } else if now >= active.next_frame {
+                active.next_frame = (now + HOVER_ANIM_FRAME).min(active.started + active.duration);
+                (false, true, Some(active.next_frame))
+            } else {
+                (false, false, Some(active.next_frame))
+            }
+        };
+        if done {
+            self.mobile_gesture = None;
+        }
+        if frame_due {
+            self.damage_rows(self.image.y, self.image.bottom());
+        }
+        next_frame
     }
 
     /// Shows a ring at a session pixel. There is none while the human holds
@@ -2295,6 +2466,18 @@ impl App {
             if let Some(rect) = cursor {
                 cursor::draw(&mut canvas, &mut self.text, m, rect, self.image, look);
             }
+            draw_mobile_overlay(
+                &mut canvas,
+                &mut self.text,
+                m,
+                self.mobile_gesture.as_ref(),
+                MobileOverlayCtx {
+                    image: self.image,
+                    session: self.session,
+                    now,
+                    reduced_motion: self.reduced_motion,
+                },
+            );
         }
         // Hidden cards have no banner or control bar.
         let control_clip = gutter.map_or(clip, |area| clip.intersect(&area));
@@ -2517,6 +2700,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.check_paste_read(now),
             self.controller.deadline(),
             self.tick_pulse(now),
+            self.tick_mobile_gesture(now),
             self.tick_cursor(now),
             self.tick_hover(now),
             self.tick_tooltip(now),
