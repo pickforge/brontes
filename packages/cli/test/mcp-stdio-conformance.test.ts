@@ -51,6 +51,7 @@ const EXPECTED_TOOLS = [
   "android_type",
   "artifact_list",
   "artifact_report",
+  "brontes_unslop",
   "desktop_click",
   "desktop_double_click",
   "desktop_drag",

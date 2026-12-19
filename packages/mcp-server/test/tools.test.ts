@@ -74,6 +74,7 @@ const EXPECTED_TOOLS = [
   "learn_edit",
   "learn_undo",
   "learn_export",
+  "brontes_unslop",
   "request_user_input",
 ];
 
