@@ -77,6 +77,15 @@ function copyVncGateScript(): void {
   );
 }
 
+function copyRemoteAssets(): void {
+  const remoteDir = path.join(packageDir, "dist", "remote", "page");
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+  for (const name of ["index.html", "remote.js", "remote.css"]) {
+    const from = path.join(packageDir, "src", "remote", "page", name);
+    fs.cpSync(from, path.join(remoteDir, name));
+  }
+}
+
 export default defineConfig({
   entry: ["src/pickforge-lab.ts", "src/pickforge-mcp.ts"],
   format: ["esm"],
@@ -86,6 +95,7 @@ export default defineConfig({
   noExternal: [/^@pickforge\//],
   onSuccess: async () => {
     copyViewerAssets();
+    copyRemoteAssets();
     copySupervisorScript();
     copyBrowserContainerContext();
     copyVncGateScript();

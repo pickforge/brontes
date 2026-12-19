@@ -73,6 +73,10 @@ export interface X11DaemonResponse {
   tileSize?: number;
   digest?: string;
   pngBase64?: string;
+  jpegBase64?: string;
+  frameWidth?: number;
+  frameHeight?: number;
+  unchanged?: boolean;
   windows?: X11DaemonWindow[];
   reason?: "stable" | "changed" | "timeout";
   elapsedMs?: number;
@@ -97,6 +101,8 @@ export type X11DaemonRequest =
   | { op: "windows" }
   | { op: "digest" }
   | { op: "screenshot" }
+  | { op: "frameJpeg"; quality?: number; maxWidth?: number; sinceDamageSeq?: number }
+  | { op: "releaseAll" }
   | {
       op: "waitStable";
       stableMs: number;
@@ -364,4 +370,68 @@ export async function requestSessionX11Daemon(
 ): Promise<X11DaemonResponse | undefined> {
   const result = await callSessionX11Daemon(sessionId, env, request, opts);
   return result.status === "ok" ? result.response : undefined;
+}
+
+const pendingDaemonStarts = new Map<string, Promise<string | undefined>>();
+
+/**
+ * Ensure a running desktop/browser session has a live Rust X11 daemon and
+ * return its socket directory, or undefined when unavailable.
+ */
+export async function ensureSessionX11Daemon(
+  sessionId: string,
+  env: EnvLike = process.env,
+): Promise<string | undefined> {
+  const existing = await liveSessionDaemonDir(sessionId, env);
+  if (existing !== undefined) return existing;
+  if (isX11DaemonDisabled(env)) return undefined;
+  const inflight = pendingDaemonStarts.get(sessionId);
+  if (inflight !== undefined) return inflight;
+  const startPromise = startAndPersistSessionX11Daemon(sessionId, env).finally(() => {
+    pendingDaemonStarts.delete(sessionId);
+  });
+  pendingDaemonStarts.set(sessionId, startPromise);
+  return startPromise;
+}
+
+async function startAndPersistSessionX11Daemon(
+  sessionId: string,
+  env: EnvLike,
+): Promise<string | undefined> {
+  const record = await getSession(sessionId, env).catch(() => undefined);
+  const desktop = record?.desktop;
+  if (
+    desktop?.display === undefined ||
+    desktop.xvfbPid === undefined ||
+    desktop.xvfbStartTimeTicks === undefined
+  ) {
+    return undefined;
+  }
+  const dataDir = sessionDataDir(sessionId, env);
+  const runtimeDir = desktop.runtimeDir ?? desktopRuntimeLayout(dataDir).runtimeDir;
+  const logDir = path.join(dataDir, "logs");
+  fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
+  const handle = await startSessionX11Daemon({
+    display: desktop.display,
+    xvfbPid: desktop.xvfbPid,
+    xvfbStartTimeTicks: desktop.xvfbStartTimeTicks,
+    runtimeDir,
+    logDir,
+    env,
+  });
+  if (handle === undefined) return undefined;
+  const { updateSession } = await import("@pickforge/lab-core");
+  await updateSession(
+    sessionId,
+    {
+      desktop: {
+        ...desktop,
+        daemonPid: handle.pid,
+        daemonStartTimeTicks: handle.startTimeTicks,
+      },
+    },
+    env,
+  ).catch(() => {});
+  return runtimeDir;
 }

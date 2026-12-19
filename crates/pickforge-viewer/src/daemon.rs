@@ -12,6 +12,7 @@ use crate::geometry::Rect;
 use crate::input::Injector;
 use crate::keysyms::{codepoint_to_keysym, function_key, named};
 use crate::procstat;
+use crate::scale::Scaler;
 use crate::{EXIT_DISPLAY, EXIT_USAGE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -141,6 +142,14 @@ enum Request {
     Windows,
     Digest,
     Screenshot,
+    FrameJpeg {
+        quality: Option<u8>,
+        #[serde(rename = "maxWidth")]
+        max_width: Option<u32>,
+        #[serde(rename = "sinceDamageSeq")]
+        since_damage_seq: Option<u64>,
+    },
+    ReleaseAll,
     WaitStable {
         #[serde(rename = "stableMs")]
         stable_ms: u64,
@@ -228,6 +237,14 @@ struct OkResponse {
     digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", rename = "pngBase64")]
     png_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "jpegBase64")]
+    jpeg_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "frameWidth")]
+    frame_width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "frameHeight")]
+    frame_height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unchanged: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     windows: Option<Vec<WindowEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -254,6 +271,10 @@ impl OkResponse {
             tile_size: None,
             digest: None,
             png_base64: None,
+            jpeg_base64: None,
+            frame_width: None,
+            frame_height: None,
+            unchanged: None,
             windows: None,
             reason: None,
             elapsed_ms: None,
@@ -292,6 +313,9 @@ struct DaemonState {
     fetched_seq: u64,
     cached_digest: Option<(u64, String)>,
     cached_png_b64: Option<(String, String)>,
+    cached_jpeg_b64: Option<(u64, u32, u8, u32, u32, String)>,
+    jpeg_scaler: Option<Scaler>,
+    jpeg_scaled_buf: Vec<u32>,
     net_wm_name_atom: u32,
     should_exit: bool,
 }
@@ -312,6 +336,9 @@ impl DaemonState {
             fetched_seq: 0,
             cached_digest: None,
             cached_png_b64: None,
+            cached_jpeg_b64: None,
+            jpeg_scaler: None,
+            jpeg_scaled_buf: Vec::new(),
             net_wm_name_atom,
             should_exit: false,
         })
@@ -382,6 +409,80 @@ impl DaemonState {
         Ok((digest, b64, dirty_tiles))
     }
 
+    fn encode_frame_jpeg_rpc(
+        &mut self,
+        quality: Option<u8>,
+        max_width: Option<u32>,
+        since_damage_seq: Option<u64>,
+    ) -> Result<OkResponse, String> {
+        let dirty_tiles = self.sync_frame()?;
+        let (w, h) = self.capture.size();
+        if since_damage_seq == Some(self.damage_seq) && dirty_tiles == 0 {
+            let mut res = OkResponse::empty();
+            res.width = Some(w);
+            res.height = Some(h);
+            res.damage_seq = Some(self.damage_seq);
+            res.dirty_tiles = Some(0);
+            res.unchanged = Some(true);
+            return Ok(res);
+        }
+        let q = quality.unwrap_or(72).clamp(30, 95);
+        let (dst_w, dst_h) = target_jpeg_size(w, h, max_width);
+        if let Some((seq, cw, cq, fw, fh, ref b64)) = self.cached_jpeg_b64 {
+            if seq == self.damage_seq && cw == dst_w && cq == q {
+                let mut res = OkResponse::empty();
+                res.width = Some(w);
+                res.height = Some(h);
+                res.frame_width = Some(fw);
+                res.frame_height = Some(fh);
+                res.damage_seq = Some(self.damage_seq);
+                res.dirty_tiles = Some(dirty_tiles);
+                res.unchanged = Some(false);
+                res.jpeg_base64 = Some(b64.clone());
+                return Ok(res);
+            }
+        }
+        let pixels: &[u32] = if dst_w == w && dst_h == h {
+            &self.frame.pixels
+        } else {
+            let needs_scaler = self
+                .jpeg_scaler
+                .as_ref()
+                .map(|s| s.src_size() != (w, h) || s.dst_size() != (dst_w, dst_h))
+                .unwrap_or(true);
+            if needs_scaler {
+                self.jpeg_scaler = Some(Scaler::new(w, h, dst_w, dst_h));
+            }
+            let len = (dst_w as usize).saturating_mul(dst_h as usize);
+            if self.jpeg_scaled_buf.len() != len {
+                self.jpeg_scaled_buf.resize(len, 0);
+            }
+            if let Some(scaler) = self.jpeg_scaler.as_mut() {
+                scaler.scale_rows(
+                    &self.frame.pixels,
+                    w as usize,
+                    &mut self.jpeg_scaled_buf,
+                    dst_w as usize,
+                    0..dst_h,
+                );
+            }
+            &self.jpeg_scaled_buf
+        };
+        let jpeg_bytes = encode_pixels_jpeg(pixels, dst_w, dst_h, q)?;
+        let b64 = base64_encode(&jpeg_bytes);
+        self.cached_jpeg_b64 = Some((self.damage_seq, dst_w, q, dst_w, dst_h, b64.clone()));
+        let mut res = OkResponse::empty();
+        res.width = Some(w);
+        res.height = Some(h);
+        res.frame_width = Some(dst_w);
+        res.frame_height = Some(dst_h);
+        res.damage_seq = Some(self.damage_seq);
+        res.dirty_tiles = Some(dirty_tiles);
+        res.unchanged = Some(false);
+        res.jpeg_base64 = Some(b64);
+        Ok(res)
+    }
+
     fn with_brief_grant<T>(
         &mut self,
         duration: Duration,
@@ -438,32 +539,16 @@ impl DaemonState {
                 res.windows = Some(windows);
                 Ok(res)
             }
-            Request::Digest => {
-                let (digest, dirty_tiles) = self.compute_digest().map_err(|e| (None, e))?;
-                let (w, h) = self.capture.size();
-                let mut res = OkResponse::empty();
-                res.width = Some(w);
-                res.height = Some(h);
-                res.digest = Some(digest);
-                res.damage_seq = Some(self.damage_seq);
-                res.dirty_tiles = Some(dirty_tiles);
-                res.tile_size = Some(TILE_SIZE);
-                Ok(res)
-            }
-            Request::Screenshot => {
-                let (digest, png_b64, dirty_tiles) =
-                    self.encode_screenshot().map_err(|e| (None, e))?;
-                let (w, h) = self.capture.size();
-                let mut res = OkResponse::empty();
-                res.width = Some(w);
-                res.height = Some(h);
-                res.digest = Some(digest);
-                res.png_base64 = Some(png_b64);
-                res.damage_seq = Some(self.damage_seq);
-                res.dirty_tiles = Some(dirty_tiles);
-                res.tile_size = Some(TILE_SIZE);
-                Ok(res)
-            }
+            Request::Digest => self.digest_rpc().map_err(|e| (None, e)),
+            Request::Screenshot => self.screenshot_rpc().map_err(|e| (None, e)),
+            Request::FrameJpeg {
+                quality,
+                max_width,
+                since_damage_seq,
+            } => self
+                .encode_frame_jpeg_rpc(quality, max_width, since_damage_seq)
+                .map_err(|e| (None, e)),
+            Request::ReleaseAll => self.release_all_rpc().map_err(|e| (None, e)),
             Request::WaitStable {
                 stable_ms,
                 timeout_ms,
@@ -647,6 +732,38 @@ impl DaemonState {
             send_wheel_axis(inj, delta_x, 7, 6, client_fd)?;
             send_wheel_axis(inj, delta_y, 5, 4, client_fd)
         })?;
+        Ok(OkResponse::empty())
+    }
+
+    fn digest_rpc(&mut self) -> Result<OkResponse, String> {
+        let (digest, dirty_tiles) = self.compute_digest()?;
+        let (w, h) = self.capture.size();
+        let mut res = OkResponse::empty();
+        res.width = Some(w);
+        res.height = Some(h);
+        res.digest = Some(digest);
+        res.damage_seq = Some(self.damage_seq);
+        res.dirty_tiles = Some(dirty_tiles);
+        res.tile_size = Some(TILE_SIZE);
+        Ok(res)
+    }
+
+    fn screenshot_rpc(&mut self) -> Result<OkResponse, String> {
+        let (digest, png_b64, dirty_tiles) = self.encode_screenshot()?;
+        let (w, h) = self.capture.size();
+        let mut res = OkResponse::empty();
+        res.width = Some(w);
+        res.height = Some(h);
+        res.digest = Some(digest);
+        res.png_base64 = Some(png_b64);
+        res.damage_seq = Some(self.damage_seq);
+        res.dirty_tiles = Some(dirty_tiles);
+        res.tile_size = Some(TILE_SIZE);
+        Ok(res)
+    }
+
+    fn release_all_rpc(&mut self) -> Result<OkResponse, String> {
+        self.injector.revoke().map_err(|e| e.to_string())?;
         Ok(OkResponse::empty())
     }
 
@@ -1105,6 +1222,38 @@ fn encode_frame_png(frame: &Frame) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn target_jpeg_size(width: u32, height: u32, max_width: Option<u32>) -> (u32, u32) {
+    let w = width.max(1);
+    let h = height.max(1);
+    let Some(limit) = max_width.filter(|&mw| mw > 0 && mw < w) else {
+        return (w, h);
+    };
+    let dst_w = limit.clamp(160.min(w), w);
+    let dst_h = (((h as u64 * dst_w as u64) + (w as u64 / 2)) / w as u64)
+        .clamp(1, h as u64) as u32;
+    (dst_w, dst_h)
+}
+
+fn encode_pixels_jpeg(pixels: &[u32], width: u32, height: u32, quality: u8) -> Result<Vec<u8>, String> {
+    let mut rgb = Vec::with_capacity(pixels.len().saturating_mul(3));
+    for &px in pixels {
+        rgb.push(((px >> 16) & 0xff) as u8);
+        rgb.push(((px >> 8) & 0xff) as u8);
+        rgb.push((px & 0xff) as u8);
+    }
+    let mut out = Vec::with_capacity(pixels.len() / 8 + 1024);
+    let encoder = jpeg_encoder::Encoder::new(&mut out, quality);
+    encoder
+        .encode(
+            &rgb,
+            u16::try_from(width).map_err(|_| "frame width exceeds JPEG limit".to_string())?,
+            u16::try_from(height).map_err(|_| "frame height exceeds JPEG limit".to_string())?,
+            jpeg_encoder::ColorType::Rgb,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 pub fn base64_encode(input: &[u8]) -> String {
@@ -1349,5 +1498,17 @@ mod tests {
         assert!(parse_key_chord("Return").is_some());
         assert!(parse_key_chord("F12").is_some());
         assert!(parse_key_chord("UnknownFancyKey").is_none());
+    }
+
+    #[test]
+    fn encodes_jpeg_and_scales_aspect() {
+        assert_eq!(target_jpeg_size(1280, 800, Some(640)), (640, 400));
+        assert_eq!(target_jpeg_size(1280, 800, Some(2000)), (1280, 800));
+        assert_eq!(target_jpeg_size(1280, 800, None), (1280, 800));
+        let pixels = vec![0x00ff_7a1a; 16 * 8];
+        let bytes = encode_pixels_jpeg(&pixels, 16, 8, 75).unwrap();
+        assert!(bytes.len() > 32);
+        assert_eq!(&bytes[..2], &[0xff, 0xd8]);
+        assert_eq!(&bytes[bytes.len() - 2..], &[0xff, 0xd9]);
     }
 }

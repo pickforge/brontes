@@ -330,6 +330,11 @@ function registerWatchAndBrowserCommands(program: Command): void {
     .action(lazy(() => import("./commands/viewer-bridge.js").then((m) => m.runViewerBridge)));
 
   internal
+    .command("remote-hub", { hidden: true })
+    .option("--port <port>", "loopback port")
+    .action(lazy(() => import("./commands/remote.js").then((m) => m.runRemoteHubInternal)));
+
+  internal
     .command("takeover-watchdog")
     .description(
       "Actively reclaim a writable VNC session if its human lease goes " +
@@ -1158,6 +1163,41 @@ function registerLearnCommands(program: Command): void {
   registerLearnDraftCommands(learn);
 }
 
+function registerRemoteCommands(program: Command): void {
+  const remote = program
+    .command("remote")
+    .description("Serve the authenticated loopback Remote Hub for mobile and web viewing/control");
+
+  withJson(
+    remote
+      .command("start")
+      .description("Start (or reuse) the loopback Brontes Remote Hub")
+      .option("--port <port>", "loopback TCP port (default 47821)")
+      .option("--no-daemon", "run in foreground instead of detaching"),
+  ).action(lazy(() => import("./commands/remote.js").then((m) => m.runRemoteStart)));
+
+  withJson(
+    remote
+      .command("stop")
+      .description("Stop the running Brontes Remote Hub and release remote control leases"),
+  ).action(lazy(() => import("./commands/remote.js").then((m) => m.runRemoteStop)));
+
+  withJson(
+    remote
+      .command("status")
+      .description("Report Brontes Remote Hub status and active sessions"),
+  ).action(lazy(() => import("./commands/remote.js").then((m) => m.runRemoteStatus)));
+
+  withJson(
+    remote
+      .command("url")
+      .description("Mint a short-lived single-use launch URL for T3 Code or mobile browser")
+      .option("--session <id>", "scope launch URL to one running session")
+      .option("--port <port>", "loopback TCP port when starting the Hub")
+      .option("--no-ensure", "fail instead of starting the Hub when inactive"),
+  ).action(lazy(() => import("./commands/remote.js").then((m) => m.runRemoteUrl)));
+}
+
 export function buildProgram(): Command {
   const program = new Command()
     .name("pickforge-lab")
@@ -1194,6 +1234,7 @@ its own. Use brontes update to install the release.
   registerProfileCommands(program);
   registerIdentityCommands(program);
   registerWatchAndBrowserCommands(program);
+  registerRemoteCommands(program);
   registerDesktopCommands(program);
   registerAndroidCommands(program);
   registerArtifactCommands(program);
