@@ -1,10 +1,17 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  callSessionAndroidDaemon,
+  destroyAndroidSession,
+  encodePngFileToJpeg,
+  screenshot as androidScreenshot,
+} from "@pickforge/lab-android";
 import { createBrowserSession, destroyBrowserSession } from "@pickforge/lab-browser";
 import {
   getSession,
@@ -273,6 +280,7 @@ class RemoteHubRuntime implements WsHubContext {
   readonly sessionViewers = new Map<string, Set<WebSocket>>();
   private readonly launchCodes = new Map<string, LaunchCodeEntry>();
   private readonly sessionGrants = new Map<string, SessionGrant>();
+  private readonly androidFrameSeqs = new Map<string, number>();
   private readonly baseEnv: EnvLike;
   boundPort = 0;
 
@@ -320,6 +328,63 @@ class RemoteHubRuntime implements WsHubContext {
     return record !== undefined && isRemoteCapableSession(record) ? { record, env } : undefined;
   }
 
+  private async fetchAndroidJpeg(
+    sessionId: string,
+    serial: string,
+    env: EnvLike,
+    params: { quality: number; maxWidth?: number; sinceDamageSeq?: number },
+  ): Promise<X11DaemonResponse | undefined> {
+    const daemonRes = await callSessionAndroidDaemon(
+      sessionId,
+      env,
+      {
+        op: "frameJpeg",
+        quality: params.quality,
+        ...(params.maxWidth === undefined ? {} : { maxWidth: params.maxWidth }),
+        ...(params.sinceDamageSeq === undefined ? {} : { sinceFrameSeq: params.sinceDamageSeq }),
+      },
+      { timeoutMs: 4_000 },
+    );
+    if (daemonRes.status === "ok" && daemonRes.response.ok) {
+      return {
+        ok: true,
+        width: daemonRes.response.width,
+        height: daemonRes.response.height,
+        damageSeq: daemonRes.response.frameSeq,
+        unchanged: daemonRes.response.unchanged,
+        jpegBase64: daemonRes.response.jpegBase64,
+      };
+    }
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "brontes-hub-android-"));
+    const pngPath = path.join(tmpDir, `${randomUUID()}.png`);
+    try {
+      await androidScreenshot({ serial, outPath: pngPath, env, timeoutMs: 4_000 });
+      const pngBuf = await fsp.readFile(pngPath);
+      const width = pngBuf.length >= 24 ? pngBuf.readUInt32BE(16) : 1080;
+      const height = pngBuf.length >= 24 ? pngBuf.readUInt32BE(20) : 2400;
+      const jpeg = await encodePngFileToJpeg(pngPath, {
+        quality: params.quality,
+        maxWidth: params.maxWidth,
+        env,
+      });
+      if (jpeg === undefined) return undefined;
+      const seq = (this.androidFrameSeqs.get(sessionId) ?? 0) + 1;
+      this.androidFrameSeqs.set(sessionId, seq);
+      return {
+        ok: true,
+        width,
+        height,
+        damageSeq: seq,
+        unchanged: false,
+        jpegBase64: jpeg.toString("base64"),
+      };
+    } catch {
+      return undefined;
+    } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
   async fetchJpeg(
     sessionId: string,
     env: EnvLike,
@@ -327,6 +392,10 @@ class RemoteHubRuntime implements WsHubContext {
   ): Promise<X11DaemonResponse | undefined> {
     if (this.options.fetchFrameJpeg !== undefined) {
       return this.options.fetchFrameJpeg(sessionId, env, params);
+    }
+    const record = await getSession(sessionId, env).catch(() => undefined);
+    if (record?.type === "android" && record.android?.serial !== undefined) {
+      return this.fetchAndroidJpeg(sessionId, record.android.serial, env, params);
     }
     if ((await ensureSessionX11Daemon(sessionId, env)) === undefined) return undefined;
     const res = await callSessionX11Daemon(
@@ -587,6 +656,7 @@ class RemoteHubRuntime implements WsHubContext {
     }
     await this.control.release({ sessionId, reason: "session-ended" });
     if (loaded.record.type === "browser") await destroyBrowserSession(sessionId, loaded.env);
+    else if (loaded.record.type === "android") await destroyAndroidSession(sessionId, loaded.env);
     else await destroyDesktopSession(sessionId, loaded.env);
     sendJson(res, 200, { ok: true, id: sessionId });
   }

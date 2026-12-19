@@ -400,6 +400,8 @@ struct App {
     step: u64,
     /// The ring of the last completed agent click, while it runs.
     pulse: Option<Pulse>,
+    /// Active viewer-side Brontes mobile cursor gesture (never painted on-device).
+    mobile_gesture: Option<crate::ui::mobile_cursor::MobileGesture>,
 
     pointer: Option<(f64, f64)>,
     hover: Option<Button>,
@@ -527,6 +529,7 @@ impl App {
             next_step: Instant::now(),
             step: 0,
             pulse: None,
+            mobile_gesture: None,
             pointer: None,
             hover: None,
             pressed: None,
@@ -2294,6 +2297,18 @@ impl App {
             }
             if let Some(rect) = cursor {
                 cursor::draw(&mut canvas, &mut self.text, m, rect, self.image, look);
+            }
+            if let Some(gesture) = &self.mobile_gesture {
+                crate::ui::mobile_cursor::draw(
+                    &mut canvas,
+                    &mut self.text,
+                    m,
+                    self.image,
+                    gesture,
+                    crate::ui::mobile_cursor::MobileLook {
+                        reduced_motion: self.reduced_motion,
+                    },
+                );
             }
         }
         // Hidden cards have no banner or control bar.

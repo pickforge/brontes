@@ -16,16 +16,20 @@ const hardwareIdCache = new Map<string, { id: string; expiresAt: number }>();
  * - Plain USB hardware serials (`RQCX701G0JP`) normalize to `hw:RQCX701G0JP`.
  * - TCP serials (`127.0.0.1:15555`) normalize to `tcp:127.0.0.1:15555`.
  */
+export function isTcpSerial(serial: string): boolean {
+  return /^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(serial) || serial.includes(":");
+}
+
 export function normalizeSerialIdentity(serial: string): string {
   assertSerial(serial);
   if (/^emulator-\d+$/.test(serial)) {
     return `emu:${serial}`;
   }
-  const tlsMatch = /^adb-([A-Za-z0-9]+)-[^.]+\._adb-tls-(?:connect|pairing)\._tcp$/.exec(serial);
+  const tlsMatch = /^adb-([A-Za-z0-9_-]+)-[^.-]+\._adb-tls-(?:connect|pairing)\._tcp$/.exec(serial);
   if (tlsMatch !== null) {
     return `hw:${tlsMatch[1]}`;
   }
-  if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(serial) || serial.includes(":")) {
+  if (isTcpSerial(serial)) {
     return `tcp:${serial}`;
   }
   return `hw:${serial}`;

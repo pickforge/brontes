@@ -19,7 +19,7 @@ afterAll(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
-function makeFakeAdbBin(logPath: string): string {
+function makeFakeAdbBin(logPath: string, opts: { failDisplay?: boolean; failText?: boolean } = {}): string {
   const binDir = path.join(tmpRoot, `bin-${Math.random().toString(36).slice(2)}`);
   fs.mkdirSync(binDir, { recursive: true });
   const adbPath = path.join(binDir, "adb");
@@ -29,9 +29,36 @@ function makeFakeAdbBin(logPath: string): string {
       "#!/bin/sh",
       `echo "$*" >> ${JSON.stringify(logPath)}`,
       'case "$*" in',
-      '  *"wm size"*) echo "Physical size: 1080x2400" ;;',
-      '  *"dumpsys display"*) echo "mDisplayId=0" ;;',
-      '  *"dumpsys window displays"*) echo "Display: mDisplayId=0 init=1080x2400 420dpi cur=1080x2400 app=1080x2400 rng=1080x1080-2400x2400" ;;',
+      ...(opts.failDisplay
+        ? ['  *"dumpsys window displays"*|*"dumpsys display"*|*"wm size"*) exit 1 ;;']
+        : [
+            '  *"wm size"*) echo "Physical size: 1080x2400" ;;',
+            `  *"dumpsys window displays"*) cat <<'EOF'
+WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)
+  Display: mDisplayId=0 (organized)
+    init=1080x2400 420dpi mMinSizeOfResizeableTaskDp=220 cur=1080x2400 app=1080x2400 rng=1080x1080-2400x2400
+    mDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId "local:123"}
+    mCurrentRotation=ROTATION_0
+EOF
+    ;;`,
+            `  *"dumpsys display"*) cat <<'EOF'
+DISPLAY MANAGER (dumpsys display)
+  Display Devices: size=1
+    DisplayDeviceInfo{"Built-in Screen": uniqueId="local:123", 1080 x 2400, modeId 1, density 420, type INTERNAL, address {port=0}, state ON}
+      mAdapter=LocalDisplayAdapter
+      mUniqueId=local:123
+  Logical Displays: size=1
+  Display 0:
+    mDisplayId=0
+    mIsEnabled=true
+    mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId "local:123"}
+    mOverrideDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, real 1080 x 2400, rotation 0, type INTERNAL, uniqueId "local:123"}
+  DeviceStateToLayoutMap:
+    mIsPortInDisplayLayoutEnabled=true
+EOF
+    ;;`,
+          ]),
+      ...(opts.failText ? ['  *"input text"*) echo "FAILED typing $*" >&2; exit 1 ;;'] : []),
       "esac",
       "exit 0",
     ].join("\n"),
@@ -41,12 +68,14 @@ function makeFakeAdbBin(logPath: string): string {
 }
 
 describe("Android canonical device identity and HumanLease takeover (#657)", () => {
-  it("links USB and wireless TLS ADB serials to the same hardware identity", () => {
+  it("links USB and wireless TLS ADB serials (including hyphenated serials) to the same identity", () => {
     const usb = "RQCX701G0JP";
     const tls = "adb-RQCX701G0JP-T0xOR5._adb-tls-connect._tcp";
     expect(normalizeSerialIdentity(usb)).toBe("hw:RQCX701G0JP");
     expect(normalizeSerialIdentity(tls)).toBe("hw:RQCX701G0JP");
     expect(sameAndroidDeviceSerial(usb, tls)).toBe(true);
+    expect(normalizeSerialIdentity("adb-MY-DEV-123-xyz9._adb-tls-connect._tcp")).toBe("hw:MY-DEV-123");
+    expect(sameAndroidDeviceSerial("MY-DEV-123", "adb-MY-DEV-123-xyz9._adb-tls-connect._tcp")).toBe(true);
     expect(sameAndroidDeviceSerial("emulator-5554", "emulator-5556")).toBe(false);
   });
 
@@ -90,11 +119,11 @@ describe("Android canonical device identity and HumanLease takeover (#657)", () 
 });
 
 describe("Android resident daemon protocol (#657)", () => {
-  it("tracks viewer-only gestures, enforces displayEpoch, and executes atomic sequences", async () => {
+  it("tracks viewer-only gestures, enforces displayEpoch, bounds waits, and sanitizes partial failures", async () => {
     const socketDir = path.join(tmpRoot, "sock-1");
     const adbLog = path.join(tmpRoot, "adb.log");
-    const binDir = makeFakeAdbBin(adbLog);
-    const env: EnvLike = { PATH: binDir };
+    const binDir = makeFakeAdbBin(adbLog, { failText: true });
+    const env: EnvLike = { PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}` };
     const server = await startAndroidDaemonServer({
       serial: "emulator-5554",
       socketDir,
@@ -105,21 +134,19 @@ describe("Android resident daemon protocol (#657)", () => {
       const stat = fs.lstatSync(server.socketPath);
       expect(stat.mode & 0o777).toBe(0o600);
 
-      const ping = await callAndroidDaemonSocket(socketDir, { op: "ping" });
-      expect(ping.status).toBe("ok");
-      if (ping.status !== "ok") return;
-      expect(ping.response.ok).toBe(true);
-
       const epochRes = await callAndroidDaemonSocket(socketDir, { op: "displayEpoch" });
       expect(epochRes.status).toBe("ok");
       const liveEpoch = epochRes.status === "ok" ? epochRes.response.displayEpoch?.epoch : undefined;
-      expect(liveEpoch).toBeGreaterThanOrEqual(1);
+      expect(liveEpoch).toBe(1);
+      if (epochRes.status === "ok") {
+        expect(epochRes.response.displayEpoch?.instanceId).toBeTruthy();
+      }
 
       const mismatch = await callAndroidDaemonSocket(socketDir, {
         op: "tap",
         x: 100,
         y: 200,
-        expectedDisplayEpoch: (liveEpoch ?? 1) + 99,
+        expectedDisplayEpoch: 99,
       });
       expect(mismatch.status).toBe("ok");
       if (mismatch.status === "ok") {
@@ -127,19 +154,60 @@ describe("Android resident daemon protocol (#657)", () => {
         expect(mismatch.response.code).toBe("DISPLAY_EPOCH_MISMATCH");
       }
 
-      const seq = await callAndroidDaemonSocket(socketDir, {
+      const overBudget = await callAndroidDaemonSocket(socketDir, {
+        op: "sequence",
+        steps: [
+          { kind: "wait", ms: 6000 },
+          { kind: "wait", ms: 6000 },
+        ],
+      });
+      expect(overBudget.status).toBe("ok");
+      if (overBudget.status === "ok") {
+        expect(overBudget.response.ok).toBe(false);
+        expect(overBudget.response.code).toBe("WAIT_BUDGET_EXCEEDED");
+      }
+
+      const partial = await callAndroidDaemonSocket(socketDir, {
         op: "sequence",
         expectedDisplayEpoch: liveEpoch,
         steps: [
           { kind: "tap", x: 120, y: 240, sourceChip: "Salvar · lib/save.dart:42" },
-          { kind: "swipe", fromX: 100, fromY: 500, toX: 100, toY: 200, durationMs: 250 },
+          { kind: "type", text: "my-secret-passphrase-123" },
         ],
       });
-      expect(seq.status).toBe("ok");
-      if (seq.status === "ok") {
-        expect(seq.response.ok).toBe(true);
-        expect(seq.response.stepsCompleted).toBe(2);
-        expect(seq.response.gesture?.kind).toBe("swipe");
+      expect(partial.status).toBe("ok");
+      if (partial.status === "ok") {
+        expect(partial.response.ok).toBe(false);
+        expect(partial.response.code).toBe("PARTIAL");
+        expect(partial.response.stepsCompleted).toBe(1);
+        expect(partial.response.error).not.toContain("my-secret-passphrase-123");
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("fails closed with DISPLAY_UNVERIFIABLE when live display probe fails", async () => {
+    const socketDir = path.join(tmpRoot, "sock-fail-display");
+    const adbLog = path.join(tmpRoot, "adb-fail.log");
+    const binDir = makeFakeAdbBin(adbLog, { failDisplay: true });
+    const server = await startAndroidDaemonServer({
+      serial: "emulator-5554",
+      socketDir,
+      env: { PATH: binDir },
+      sdk: null,
+    });
+    try {
+      const res = await callAndroidDaemonSocket(socketDir, {
+        op: "tap",
+        x: 50,
+        y: 50,
+        expectedDisplayEpoch: 1,
+      });
+      expect(res.status).toBe("ok");
+      if (res.status === "ok") {
+        expect(res.response.ok).toBe(false);
+        expect(res.response.code).toBe("DISPLAY_UNVERIFIABLE");
       }
     } finally {
       await server.close();

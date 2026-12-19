@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   applyDeviceStateChange,
+  assertNoRunningAndroidHumanLease,
   back,
   callSessionAndroidDaemon,
   clearLogcat,
@@ -24,10 +26,12 @@ import {
   launchApp,
   limitRawUiTree,
   logcat,
+  MAX_ANDROID_SEQUENCE_WAIT_MS,
   MAX_UI_TREE_MAX_CHARS,
   maybeWaitForGuestReady,
   MIN_UI_TREE_MAX_CHARS,
   mutateAndroidSessionDeviceState,
+  pressKey,
   probeAndroidDisplayMapping,
   resetAndroidSessionDeviceState,
   resetDeviceState,
@@ -48,7 +52,9 @@ import {
   type RotationDegrees,
 } from "@pickforge/lab-android";
 import {
+  checkHumanLeaseBusy,
   completePngSize,
+  HumanControlActiveError,
   isAndroidTapCapturesEnabled,
   isEvidenceTruncated,
   loadConfig,
@@ -230,7 +236,9 @@ function registerAndroidTool2(server: McpServer, ctx: ServerContext): void {
               args.waitReadySeconds,
               extra,
             );
-            await installApk({ serial: target.serial, apkPath, env: ctx.env });
+            await withAndroidAgentPermit(target, ctx.env, () =>
+              installApk({ serial: target.serial, apkPath, env: ctx.env }),
+            );
             return { data: { ...targetData(target), apkPath, ...ready } };
           },
         );
@@ -275,12 +283,14 @@ function registerAndroidTool3(server: McpServer, ctx: ServerContext): void {
               args.waitReadySeconds,
               extra,
             );
-            const launched = await launchApp({
-              serial: target.serial,
-              packageName: args.packageName,
-              activity: args.activity,
-              env: ctx.env,
-            });
+            const launched = await withAndroidAgentPermit(target, ctx.env, () =>
+              launchApp({
+                serial: target.serial,
+                packageName: args.packageName,
+                activity: args.activity,
+                env: ctx.env,
+              }),
+            );
             return {
               data: {
                 ...targetData(target),
@@ -492,6 +502,56 @@ async function publishStagedPairedPng(
   }
 }
 
+async function attachDaemonDisplayEpoch(
+  ctx: ServerContext,
+  target: AndroidTarget,
+  data: Record<string, unknown>,
+): Promise<void> {
+  if (target.sessionId === undefined) return;
+  const epochRes = await callSessionAndroidDaemon(
+    target.sessionId,
+    ctx.env,
+    { op: "displayEpoch" },
+    { timeoutMs: 2_000 },
+  ).catch(() => undefined);
+  if (epochRes?.status === "ok" && epochRes.response.ok && epochRes.response.displayEpoch !== undefined) {
+    data.displayEpoch = epochRes.response.displayEpoch;
+  }
+}
+
+async function runAndroidScreenshotTool(
+  ctx: ServerContext,
+  target: AndroidTarget,
+  args: { out?: string; runSlug?: string; inline?: boolean; maxInlineDimension?: number },
+  evidence: Pick<EvidenceOperationContext, "actionId" | "run">,
+): Promise<ToolReport> {
+  return withAndroidAgentPermit(target, ctx.env, async () => {
+    const capture = async (outPath: string): Promise<void> => {
+      await screenshot({ serial: target.serial, outPath, env: ctx.env });
+    };
+    const intoRun = evidence.run !== undefined && args.out === undefined && args.runSlug === undefined;
+    let data: Record<string, unknown>;
+    let outPath: string;
+    if (intoRun && evidence.run !== undefined) {
+      outPath = await captureRunArtifact(evidence.run, "screenshots", `${evidence.actionId}.png`, capture);
+      data = { path: outPath, runId: evidence.run.runId, runDir: evidence.run.dir };
+    } else {
+      const destination = await resolveScreenshotTarget(ctx, args, "android", target.sessionId);
+      data = await captureToTarget(destination, capture);
+      outPath = destination.outPath;
+    }
+    Object.assign(data, targetData(target));
+    await attachDaemonDisplayEpoch(ctx, target, data);
+    const image = await imageContent(outPath, {
+      inline: args.inline,
+      maxInlineDimension: args.maxInlineDimension,
+      repeatKey: `android:${target.sessionId ?? target.serial}`,
+    });
+    Object.assign(data, image.meta);
+    return { data, extraContent: image.content };
+  });
+}
+
 function registerAndroidTool4(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
     "android_screenshot",
@@ -504,16 +564,8 @@ function registerAndroidTool4(server: McpServer, ctx: ServerContext): void {
         "Tap with device pixels: divide a preview point by inlineImageScale.",
       inputSchema: {
         ...targetArgs,
-        out: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("Explicit output path instead of a run artifact"),
-        runSlug: z
-          .string()
-          .min(1)
-          .optional()
-          .describe('Run slug (default "android")'),
+        out: z.string().min(1).optional().describe("Explicit output path instead of a run artifact"),
+        runSlug: z.string().min(1).optional().describe('Run slug (default "android")'),
         inline: z
           .boolean()
           .optional()
@@ -540,50 +592,7 @@ function registerAndroidTool4(server: McpServer, ctx: ServerContext): void {
             artifacts: (result) =>
               typeof result.data?.path === "string" ? [result.data.path] : [],
           },
-          async ({ actionId, run }) => {
-            const capture = async (outPath: string): Promise<void> => {
-              await screenshot({
-                serial: target.serial,
-                outPath,
-                env: ctx.env,
-              });
-            };
-            const intoEvidenceRun =
-              run !== undefined &&
-              args.out === undefined &&
-              args.runSlug === undefined;
-            let data: Record<string, unknown>;
-            let outPath: string;
-            if (intoEvidenceRun && run !== undefined) {
-              // Bound to the evidence run's verified directory. `captureToTarget`
-              // is not used here because it finalizes its run, and the evidence
-              // run stays open for later actions.
-              outPath = await captureRunArtifact(
-                run,
-                "screenshots",
-                `${actionId}.png`,
-                capture,
-              );
-              data = { path: outPath, runId: run.runId, runDir: run.dir };
-            } else {
-              const destination = await resolveScreenshotTarget(
-                ctx,
-                args,
-                "android",
-                target.sessionId,
-              );
-              data = await captureToTarget(destination, capture);
-              outPath = destination.outPath;
-            }
-            Object.assign(data, targetData(target));
-            const image = await imageContent(outPath, {
-              inline: args.inline,
-              maxInlineDimension: args.maxInlineDimension,
-              repeatKey: `android:${target.sessionId ?? target.serial}`,
-            });
-            Object.assign(data, image.meta);
-            return { data, extraContent: image.content };
-          },
+          (evidence) => runAndroidScreenshotTool(ctx, target, args, evidence),
         );
       }),
   );
@@ -1172,7 +1181,10 @@ function registerAndroidTool9(server: McpServer, ctx: ServerContext): void {
         return withMcpEvidence(
           ctx,
           { sessionId: target.sessionId, tool: "android_get_ui_tree" },
-          (evidence) => readUiTree(target, ctx, args, evidence),
+          (evidence) =>
+            withAndroidAgentPermit(target, ctx.env, () =>
+              readUiTree(target, ctx, args, evidence),
+            ),
         );
       }),
   );
@@ -1299,26 +1311,33 @@ function registerAndroidTool11(server: McpServer, ctx: ServerContext): void {
             target: { name: args.args[0] },
           },
           async () => {
-            try {
-              const result = await runAdb({
-                args: args.args,
-                serial: target?.serial,
-                env: ctx.env,
-                timeoutMs: args.timeoutMs,
-              });
-              const data: Record<string, unknown> = {
-                ...(target === undefined ? {} : targetData(target)),
-                code: result.code,
-                stdout: redactSecrets(result.stdout),
-                stderr: redactSecrets(result.stderr),
-              };
-              return {
-                data,
-                errors: result.ok ? [] : [`adb exited with code ${result.code}`],
-              };
-            } finally {
-              invalidateAndroidDensityCache(ctx, target?.serial);
+            const execAdb = async () => {
+              try {
+                const result = await runAdb({
+                  args: args.args,
+                  serial: target?.serial,
+                  env: ctx.env,
+                  timeoutMs: args.timeoutMs,
+                });
+                const data: Record<string, unknown> = {
+                  ...(target === undefined ? {} : targetData(target)),
+                  code: result.code,
+                  stdout: redactSecrets(result.stdout),
+                  stderr: redactSecrets(result.stderr),
+                };
+                return {
+                  data,
+                  errors: result.ok ? [] : [`adb exited with code ${result.code}`],
+                };
+              } finally {
+                invalidateAndroidDensityCache(ctx, target?.serial);
+              }
+            };
+            if (target !== undefined) {
+              return withAndroidAgentPermit(target, ctx.env, execAdb);
             }
+            await assertNoRunningAndroidHumanLease(ctx.env);
+            return execAdb();
           },
         );
       }),
@@ -1472,45 +1491,143 @@ function registerAndroidDeviceStateTool(
         return withMcpEvidence(
           ctx,
           { sessionId: target.sessionId, tool: "android_device_state" },
-          () => handleAndroidDeviceState(ctx, target, args),
+          () =>
+            withAndroidAgentPermit(target, ctx.env, () =>
+              handleAndroidDeviceState(ctx, target, args),
+            ),
         );
       }),
   );
 }
+
+const ANDROID_KEYCODE_SCHEMA = z
+  .string()
+  .regex(/^(KEYCODE_[A-Z0-9_]+|\d+)$/, "Expected KEYCODE_* or numeric Android keycode");
 
 const androidSequenceStepSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("tap"), x: z.number().int().nonnegative(), y: z.number().int().nonnegative(), sourceChip: z.string().max(80).optional() }),
   z.object({ kind: z.literal("longPress"), x: z.number().int().nonnegative(), y: z.number().int().nonnegative(), durationMs: z.number().int().min(400).max(5_000).optional(), sourceChip: z.string().max(80).optional() }),
   z.object({ kind: z.literal("swipe"), fromX: swipeCoordinate("Start X"), fromY: swipeCoordinate("Start Y"), toX: swipeCoordinate("End X"), toY: swipeCoordinate("End Y"), durationMs: z.number().int().min(0).max(MAX_SWIPE_DURATION_MS).optional() }),
   z.object({ kind: z.literal("type"), text: z.string().min(1) }),
-  z.object({ kind: z.literal("key"), key: z.string().min(1) }),
+  z.object({ kind: z.literal("key"), key: ANDROID_KEYCODE_SCHEMA }),
   z.object({ kind: z.literal("back") }),
   z.object({ kind: z.literal("home") }),
-  z.object({ kind: z.literal("wait"), ms: z.number().int().min(0).max(10_000) }),
+  z.object({ kind: z.literal("wait"), ms: z.number().int().min(0).max(MAX_ANDROID_SEQUENCE_WAIT_MS) }),
 ]);
+
+function assertSequenceWaitBudget(steps: readonly AndroidSequenceStep[]): void {
+  let totalWait = 0;
+  for (const step of steps) {
+    if (step.kind === "wait") totalWait += step.ms;
+  }
+  if (totalWait > MAX_ANDROID_SEQUENCE_WAIT_MS) {
+    throw new Error(
+      `Android sequence total wait (${totalWait}ms) exceeds ${MAX_ANDROID_SEQUENCE_WAIT_MS}ms budget`,
+    );
+  }
+}
 
 async function executeFallbackAndroidStep(
   serial: string,
   env: ServerContext["env"],
   step: AndroidSequenceStep,
+  signal: AbortSignal | undefined,
 ): Promise<void> {
   if (step.kind === "wait") {
-    await new Promise((r) => setTimeout(r, step.ms));
+    await delay(step.ms, undefined, { signal });
   } else if (step.kind === "tap") {
-    await tap({ serial, x: step.x, y: step.y, env });
+    await tap({ serial, x: step.x, y: step.y, env, signal });
   } else if (step.kind === "longPress") {
-    await swipe({ serial, fromX: step.x, fromY: step.y, toX: step.x, toY: step.y, durationMs: step.durationMs ?? 700, env });
+    await swipe({ serial, fromX: step.x, fromY: step.y, toX: step.x, toY: step.y, durationMs: step.durationMs ?? 700, env, signal });
   } else if (step.kind === "swipe") {
-    await swipe({ serial, fromX: step.fromX, fromY: step.fromY, toX: step.toX, toY: step.toY, durationMs: step.durationMs, env });
+    await swipe({ serial, fromX: step.fromX, fromY: step.fromY, toX: step.toX, toY: step.toY, durationMs: step.durationMs, env, signal });
   } else if (step.kind === "type") {
-    await typeText({ serial, text: step.text, env });
+    await typeText({ serial, text: step.text, env, signal });
   } else if (step.kind === "key") {
-    await runAdb({ serial, args: ["shell", "input", "keyevent", step.key], env });
+    await pressKey({ serial, key: step.key, env, signal });
   } else if (step.kind === "back") {
-    await back({ serial, env });
+    await back({ serial, env, signal });
   } else {
-    await home({ serial, env });
+    await home({ serial, env, signal });
   }
+}
+
+async function assertSequenceLeaseFree(target: AndroidTarget, ctx: ServerContext): Promise<void> {
+  if (target.sessionId === undefined) return;
+  const busy = await checkHumanLeaseBusy(target.sessionId, ctx.env);
+  if (busy !== undefined) throw new HumanControlActiveError(busy);
+}
+
+function formatFallbackStepError(step: AndroidSequenceStep, stepsCompleted: number, error: unknown): Error {
+  const detail =
+    step.kind === "type"
+      ? "text input failed"
+      : redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 160);
+  return new Error(`Android sequence partial failure after ${stepsCompleted} step(s): ${detail}`);
+}
+
+async function runFallbackSequence(
+  target: AndroidTarget,
+  ctx: ServerContext,
+  steps: readonly AndroidSequenceStep[],
+  signal: AbortSignal | undefined,
+): Promise<{ stepsCompleted: number; mutated: boolean }> {
+  let stepsCompleted = 0;
+  let mutated = false;
+  for (const step of steps) {
+    throwIfRequestAborted(signal, `before sequence step ${stepsCompleted + 1}`);
+    await assertSequenceLeaseFree(target, ctx);
+    try {
+      await executeFallbackAndroidStep(target.serial, ctx.env, step, signal);
+    } catch (error) {
+      throw formatFallbackStepError(step, stepsCompleted, error);
+    }
+    stepsCompleted += 1;
+    if (step.kind !== "wait") mutated = true;
+  }
+  return { stepsCompleted, mutated };
+}
+
+async function executeAndroidSequenceUnderPermit(params: {
+  ctx: ServerContext;
+  target: AndroidTarget;
+  steps: readonly AndroidSequenceStep[];
+  expectedDisplayEpoch?: number;
+  hasMutationStep: boolean;
+  evidence: EvidenceOperationContext;
+  signal: AbortSignal | undefined;
+}): Promise<number> {
+  const { ctx, target, steps, expectedDisplayEpoch, hasMutationStep, evidence, signal } = params;
+  if (hasMutationStep) evidence.record.inputState = "attempted";
+  const daemon =
+    target.sessionId === undefined
+      ? { status: "unavailable" as const }
+      : await callSessionAndroidDaemon(
+          target.sessionId,
+          ctx.env,
+          { op: "sequence", steps: [...steps], expectedDisplayEpoch, agent: true },
+          { signal },
+        );
+  if (daemon.status === "unknown") {
+    throw new Error(`Android sequence outcome unknown (${daemon.reason}); inspect screen before retrying`);
+  }
+  if (daemon.status === "ok") {
+    if (!daemon.response.ok) {
+      throw new Error(
+        `${daemon.response.error ?? "Android sequence failed"} (stepsCompleted=${daemon.response.stepsCompleted ?? 0})`,
+      );
+    }
+    if (hasMutationStep) evidence.record.inputState = "completed";
+    return daemon.response.stepsCompleted ?? steps.length;
+  }
+  if (expectedDisplayEpoch !== undefined) {
+    throw new Error(
+      "Cannot verify expectedDisplayEpoch because the Android session daemon is unavailable; re-observe or omit expectedDisplayEpoch",
+    );
+  }
+  const fallback = await runFallbackSequence(target, ctx, steps, signal);
+  if (fallback.mutated) evidence.record.inputState = "completed";
+  return fallback.stepsCompleted;
 }
 
 function registerAndroidSequenceTool(server: McpServer, ctx: ServerContext): void {
@@ -1528,42 +1645,26 @@ function registerAndroidSequenceTool(server: McpServer, ctx: ServerContext): voi
     },
     (args, extra) =>
       runTool(async () => {
+        const signal = extra.mcpReq.signal;
+        throwIfRequestAborted(signal, "before starting android_sequence");
+        assertSequenceWaitBudget(args.steps);
         const target = await resolveAndroidTarget(ctx, args);
+        const hasMutationStep = args.steps.some((step) => step.kind !== "wait");
         return withMcpEvidence(
           ctx,
-          { sessionId: target.sessionId, tool: "android_sequence", input: true },
+          { sessionId: target.sessionId, tool: "android_sequence", input: hasMutationStep },
           async (evidence) => {
-            let stepsCompleted = 0;
-            await withAndroidAgentPermit(target, ctx.env, async () => {
-              evidence.record.inputState = "attempted";
-              const daemon =
-                target.sessionId === undefined
-                  ? { status: "unavailable" as const }
-                  : await callSessionAndroidDaemon(
-                      target.sessionId,
-                      ctx.env,
-                      {
-                        op: "sequence",
-                        steps: args.steps,
-                        expectedDisplayEpoch: args.expectedDisplayEpoch,
-                        agent: true,
-                      },
-                      { signal: extra.mcpReq.signal },
-                    );
-              if (daemon.status === "unknown") {
-                throw new Error(`Android sequence outcome unknown (${daemon.reason}); inspect screen before retrying`);
-              }
-              if (daemon.status === "ok") {
-                if (!daemon.response.ok) throw new Error(daemon.response.error ?? "Android sequence failed");
-                stepsCompleted = daemon.response.stepsCompleted ?? args.steps.length;
-              } else {
-                for (const step of args.steps) {
-                  await executeFallbackAndroidStep(target.serial, ctx.env, step);
-                  stepsCompleted += 1;
-                }
-              }
-              evidence.record.inputState = "completed";
-            });
+            const stepsCompleted = await withAndroidAgentPermit(target, ctx.env, () =>
+              executeAndroidSequenceUnderPermit({
+                ctx,
+                target,
+                steps: args.steps,
+                expectedDisplayEpoch: args.expectedDisplayEpoch,
+                hasMutationStep,
+                evidence,
+                signal,
+              }),
+            );
             return { data: { ...targetData(target), stepsCompleted } };
           },
         );

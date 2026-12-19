@@ -9,6 +9,7 @@ import {
   reapDeadRunningSessions,
   REAPER_CLEANUP_PENDING_META_KEY,
   sessionDataDir,
+  stopSessionAgentInput,
   updateSession,
   withSessionVncLock,
   type AndroidSessionInfo,
@@ -18,6 +19,7 @@ import {
   type SessionVncLockOptions,
 } from "@pickforge/lab-core";
 import { listDevices, resolveAdb } from "./adb.js";
+import { stopSessionAndroidDaemon } from "./daemon.js";
 import { DEFAULT_AVD_NAME } from "./avd.js";
 import {
   ANDROID_BACKEND_META_KEY,
@@ -735,6 +737,10 @@ async function stopAndRetainAndroid(
   registryEnv: EnvLike,
   opts: AndroidSessionOpOptions,
 ): Promise<void> {
+  if (record.type === "android") {
+    await stopSessionAgentInput(record.id, registryEnv);
+  }
+  await stopSessionAndroidDaemon(record.id, registryEnv);
   await stopAndroidEmulator(record, registryEnv, opts);
   try {
     await retainAndroidOnlyLogs(record, registryEnv);

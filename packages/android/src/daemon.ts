@@ -1,12 +1,17 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
+  checkHumanLeaseBusy,
   DirHandle,
   getSession,
   processIdentityMatches,
   readPickforgeEnv,
+  redactSecrets,
+  runCommand,
   sessionDataDir,
   type EnvLike,
 } from "@pickforge/lab-core";
@@ -20,17 +25,23 @@ import { probeAndroidDisplayMapping, type AndroidDisplayMapping } from "./displa
  * session runtime dir (`android-daemon.sock`), mirroring `x11-daemon.ts`:
  * - Distinguishes pre-write `unavailable` from post-write `unknown` so
  *   non-idempotent taps/swipes/text are never replayed after a disconnect.
- * - Tracks monotonic `displayEpoch` so foldable/rotation shifts fail closed.
+ * - Tracks monotonic `displayEpoch` with a daemon `instanceId` and fails closed
+ *   when live display state cannot be verified.
+ * - Serializes mutating operations, checks `HumanLease` before each sequence
+ *   step, cancels pending work on disconnect, and keeps total sequence wait
+ *   strictly below the RPC timeout.
  * - Publishes viewer-only `MobileGestureOverlay` state (never drawn on-device).
  * - Keeps lossy PiP/Hub preview frames strictly separate from lossless PNGs.
  */
 
 export const ANDROID_DAEMON_SOCKET_NAME = "android-daemon.sock";
+export const MAX_ANDROID_SEQUENCE_WAIT_MS = 10_000;
 const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 
 export interface AndroidDisplayEpoch {
+  instanceId: string;
   epoch: number;
   width: number;
   height: number;
@@ -107,6 +118,7 @@ export type AndroidDaemonRequest =
   | { op: "gesture" }
   | { op: "setIntent"; x: number; y: number; bounds?: MobileGestureBounds; sourceChip?: string }
   | { op: "framePng"; sinceFrameSeq?: number }
+  | { op: "frameJpeg"; quality?: number; maxWidth?: number; sinceFrameSeq?: number }
   | { op: "tap"; x: number; y: number; expectedDisplayEpoch?: number; agent?: boolean; bounds?: MobileGestureBounds; sourceChip?: string }
   | { op: "longPress"; x: number; y: number; durationMs?: number; expectedDisplayEpoch?: number; agent?: boolean; sourceChip?: string }
   | { op: "swipe"; fromX: number; fromY: number; toX: number; toY: number; durationMs?: number; expectedDisplayEpoch?: number; agent?: boolean }
@@ -228,9 +240,19 @@ export async function callSessionAndroidDaemon(
   return callAndroidDaemonSocket(socketDir, request, opts);
 }
 
+/** Request graceful shutdown of a session's Android daemon socket, if active. */
+export async function stopSessionAndroidDaemon(
+  sessionId: string,
+  env: EnvLike,
+): Promise<void> {
+  const socketDir = sessionDataDir(sessionId, env);
+  await callAndroidDaemonSocket(socketDir, { op: "shutdown" }, { timeoutMs: 2_000 }).catch(() => {});
+}
+
 export interface InProcessAndroidDaemonOptions {
   serial: string;
   socketDir: string;
+  sessionId?: string;
   env?: EnvLike;
   sdk?: string | null;
   ownerPid?: number;
@@ -251,17 +273,16 @@ function mappingMatchesEpoch(
   return prev.rotation === (next.rotation ?? 0) && prev.uniqueId === next.uniqueId;
 }
 
-function makeEpoch(
+function advanceEpoch(
+  instanceId: string,
   prev: AndroidDisplayEpoch | undefined,
-  mapping: AndroidDisplayMapping | undefined,
+  mapping: AndroidDisplayMapping,
 ): AndroidDisplayEpoch {
-  if (mapping === undefined) {
-    return prev ?? { epoch: 1, width: 1080, height: 2400, rotation: 0, density: null };
-  }
   if (prev !== undefined && mappingMatchesEpoch(prev, mapping)) {
     return prev;
   }
   return {
+    instanceId,
     epoch: (prev?.epoch ?? 0) + 1,
     width: mapping.width,
     height: mapping.height,
@@ -271,21 +292,66 @@ function makeEpoch(
   };
 }
 
+function sanitizeStepError(stepKind: string, error: unknown): string {
+  if (stepKind === "type" || stepKind === "typeText") {
+    return "Android text input failed";
+  }
+  const raw = error instanceof Error ? error.message : String(error);
+  return redactSecrets(raw).slice(0, 200);
+}
+
+function totalSequenceWaitMs(steps: readonly AndroidSequenceStep[]): number {
+  let sum = 0;
+  for (const step of steps) {
+    if (step.kind === "wait") sum += Math.max(0, Math.round(step.ms));
+  }
+  return sum;
+}
+
+/** Convert a PNG file into a lossy JPEG buffer for Hub/PiP streaming only. */
+export async function encodePngFileToJpeg(
+  pngPath: string,
+  opts: { quality?: number; maxWidth?: number; env?: EnvLike; signal?: AbortSignal } = {},
+): Promise<Buffer | undefined> {
+  const quality = Math.max(20, Math.min(95, Math.round(opts.quality ?? 70)));
+  const args = [pngPath];
+  if (opts.maxWidth !== undefined && opts.maxWidth >= 160 && opts.maxWidth <= 3840) {
+    args.push("-resize", `${Math.round(opts.maxWidth)}x>`);
+  }
+  args.push("-quality", String(quality), "jpeg:-");
+  const res = await runCommand("convert", args, {
+    env: opts.env,
+    binary: true,
+    timeoutMs: 3_000,
+    signal: opts.signal,
+  }).catch(() => undefined);
+  if (!res?.ok || res.stdoutBuffer.length < 4) return undefined;
+  return res.stdoutBuffer;
+}
+
 class AndroidDaemonState {
-  private epoch: AndroidDisplayEpoch = { epoch: 1, width: 1080, height: 2400, rotation: 0, density: null };
+  private readonly instanceId = randomUUID();
+  private epoch: AndroidDisplayEpoch | undefined;
   private gestureSeq = 0;
   private lastGesture: MobileGestureOverlay | null = null;
   private frameSeq = 0;
   private lastDigest = "";
-  private lastPngB64 = "";
-  private lastWidth = 1080;
-  private lastHeight = 2400;
+  private lastPngBuf: Buffer | undefined;
+  private lastWidth = 0;
+  private lastHeight = 0;
+  private mutationTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly opts: InProcessAndroidDaemonOptions) {}
 
   private isOwnerAlive(): boolean {
     if (this.opts.ownerPid === undefined || this.opts.ownerStartTicks === undefined) return true;
     return processIdentityMatches({ pid: this.opts.ownerPid, startTicks: this.opts.ownerStartTicks });
+  }
+
+  private enqueueMutation<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.mutationTail.then(fn, fn);
+    this.mutationTail = run.then(() => undefined, () => undefined);
+    return run;
   }
 
   private recordGesture(
@@ -302,20 +368,28 @@ class AndroidDaemonState {
     return this.lastGesture;
   }
 
-  async refreshEpoch(): Promise<AndroidDisplayEpoch> {
+  async refreshEpoch(): Promise<AndroidDisplayEpoch | undefined> {
     const mapping = await probeAndroidDisplayMapping({
       serial: this.opts.serial,
       sdk: this.opts.sdk,
       env: this.opts.env,
       timeoutMs: 3_000,
     }).catch(() => undefined);
-    this.epoch = makeEpoch(this.epoch, mapping);
+    if (mapping === undefined) return undefined;
+    this.epoch = advanceEpoch(this.instanceId, this.epoch, mapping);
     return this.epoch;
   }
 
   private async checkExpectedEpoch(expected: number | undefined): Promise<AndroidDaemonResponse | undefined> {
     if (expected === undefined) return undefined;
     const live = await this.refreshEpoch();
+    if (live === undefined) {
+      return {
+        ok: false,
+        code: "DISPLAY_UNVERIFIABLE",
+        error: "Unable to verify live Android display state; re-observe before acting",
+      };
+    }
     if (live.epoch !== expected) {
       return {
         ok: false,
@@ -327,29 +401,47 @@ class AndroidDaemonState {
     return undefined;
   }
 
-  private async captureFrame(sinceFrameSeq?: number): Promise<AndroidDaemonResponse> {
-    const tmpPath = path.join(this.opts.socketDir, ".daemon-frame.png");
-    await screenshot({
-      serial: this.opts.serial,
-      outPath: tmpPath,
-      sdk: this.opts.sdk,
-      env: this.opts.env,
-      timeoutMs: 10_000,
-    });
-    const buf = await fs.promises.readFile(tmpPath);
-    await fs.promises.rm(tmpPath, { force: true }).catch(() => {});
+  private async captureFrame(
+    sinceFrameSeq: number | undefined,
+    jpegOpts?: { quality?: number; maxWidth?: number },
+    signal?: AbortSignal,
+  ): Promise<AndroidDaemonResponse> {
+    const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "brontes-android-frame-"));
+    const tmpPath = path.join(tmpDir, `frame-${randomUUID()}.png`);
+    let buf: Buffer;
+    let encodedJpeg: Buffer | undefined;
+    try {
+      await screenshot({
+        serial: this.opts.serial,
+        outPath: tmpPath,
+        sdk: this.opts.sdk,
+        env: this.opts.env,
+        timeoutMs: 10_000,
+        signal,
+      });
+      buf = await fs.promises.readFile(tmpPath);
+      if (jpegOpts !== undefined) {
+        encodedJpeg = await encodePngFileToJpeg(tmpPath, {
+          ...jpegOpts,
+          env: this.opts.env,
+          signal,
+        });
+      }
+    } finally {
+      await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
     const digest = createHash("sha256").update(buf).digest("hex");
     if (digest !== this.lastDigest) {
       this.frameSeq += 1;
       this.lastDigest = digest;
-      this.lastPngB64 = buf.toString("base64");
+      this.lastPngBuf = buf;
       if (buf.length >= 24) {
         this.lastWidth = buf.readUInt32BE(16);
         this.lastHeight = buf.readUInt32BE(20);
       }
     }
     const unchanged = sinceFrameSeq !== undefined && sinceFrameSeq === this.frameSeq;
-    return {
+    const base: AndroidDaemonResponse = {
       ok: true,
       serial: this.opts.serial,
       frameSeq: this.frameSeq,
@@ -357,17 +449,34 @@ class AndroidDaemonState {
       width: this.lastWidth,
       height: this.lastHeight,
       digest: this.lastDigest,
-      displayEpoch: this.epoch,
+      ...(this.epoch === undefined ? {} : { displayEpoch: this.epoch }),
       gesture: this.lastGesture,
-      ...(unchanged ? {} : { pngBase64: this.lastPngB64 }),
     };
+    if (unchanged) return base;
+    if (jpegOpts !== undefined) {
+      if (encodedJpeg === undefined) {
+        return { ok: false, code: "JPEG_ENCODE_FAILED", error: "Unable to encode Android preview JPEG" };
+      }
+      return { ...base, jpegBase64: encodedJpeg.toString("base64") };
+    }
+    return { ...base, pngBase64: (this.lastPngBuf ?? buf).toString("base64") };
   }
 
-  private async executeStep(step: AndroidSequenceStep, agent: boolean): Promise<void> {
-    const base = { serial: this.opts.serial, sdk: this.opts.sdk, env: this.opts.env };
+  private async checkLeaseBeforeStep(agent: boolean): Promise<boolean> {
+    if (!agent || this.opts.sessionId === undefined) return false;
+    const busy = await checkHumanLeaseBusy(this.opts.sessionId, this.opts.env ?? process.env);
+    return busy !== undefined;
+  }
+
+  private async executeStep(
+    step: AndroidSequenceStep,
+    agent: boolean,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const base = { serial: this.opts.serial, sdk: this.opts.sdk, env: this.opts.env, signal };
     if (step.kind === "wait") {
-      const ms = Math.max(0, Math.min(10_000, Math.round(step.ms)));
-      await new Promise((r) => setTimeout(r, ms));
+      const ms = Math.max(0, Math.min(MAX_ANDROID_SEQUENCE_WAIT_MS, Math.round(step.ms)));
+      await delay(ms, undefined, { signal });
       return;
     }
     if (step.kind === "tap") {
@@ -401,18 +510,69 @@ class AndroidDaemonState {
     await home(base);
   }
 
-  async handle(req: AndroidDaemonRequest): Promise<{ response: AndroidDaemonResponse; shutdown?: boolean }> {
+  private async runSequence(
+    steps: readonly AndroidSequenceStep[],
+    agent: boolean,
+    signal: AbortSignal,
+  ): Promise<AndroidDaemonResponse> {
+    if (totalSequenceWaitMs(steps) > MAX_ANDROID_SEQUENCE_WAIT_MS) {
+      return {
+        ok: false,
+        code: "WAIT_BUDGET_EXCEEDED",
+        error: `Sequence total wait exceeds ${MAX_ANDROID_SEQUENCE_WAIT_MS}ms budget`,
+        stepsCompleted: 0,
+      };
+    }
+    let completed = 0;
+    for (const step of steps) {
+      if (signal.aborted) {
+        return { ok: false, code: "CANCELLED", error: "Client disconnected", stepsCompleted: completed };
+      }
+      if (await this.checkLeaseBeforeStep(agent)) {
+        return { ok: false, code: "HUMAN_CONTROL_ACTIVE", error: "Human control is active", stepsCompleted: completed };
+      }
+      try {
+        await this.executeStep(step, agent, signal);
+        completed += 1;
+      } catch (error) {
+        return {
+          ok: false,
+          code: "PARTIAL",
+          error: sanitizeStepError(step.kind, error),
+          stepsCompleted: completed,
+          ...(this.epoch === undefined ? {} : { displayEpoch: this.epoch }),
+          gesture: this.lastGesture,
+        };
+      }
+    }
+    return {
+      ok: true,
+      serial: this.opts.serial,
+      stepsCompleted: completed,
+      ...(this.epoch === undefined ? {} : { displayEpoch: this.epoch }),
+      gesture: this.lastGesture,
+    };
+  }
+
+  async handle(
+    req: AndroidDaemonRequest,
+    signal: AbortSignal,
+  ): Promise<{ response: AndroidDaemonResponse; shutdown?: boolean }> {
     if (!this.isOwnerAlive()) {
       return { response: { ok: false, code: "OWNER_GONE", error: "Session owner exited" }, shutdown: true };
     }
     if (req.op === "ping") {
-      return { response: { ok: true, serial: this.opts.serial, displayEpoch: this.epoch, gesture: this.lastGesture } };
+      return { response: { ok: true, serial: this.opts.serial, ...(this.epoch === undefined ? {} : { displayEpoch: this.epoch }), gesture: this.lastGesture } };
     }
     if (req.op === "shutdown") {
       return { response: { ok: true }, shutdown: true };
     }
     if (req.op === "displayEpoch") {
-      return { response: { ok: true, serial: this.opts.serial, displayEpoch: await this.refreshEpoch() } };
+      const live = await this.refreshEpoch();
+      if (live === undefined) {
+        return { response: { ok: false, code: "DISPLAY_UNVERIFIABLE", error: "Unable to probe Android display state" } };
+      }
+      return { response: { ok: true, serial: this.opts.serial, displayEpoch: live } };
     }
     if (req.op === "gesture") {
       return { response: { ok: true, serial: this.opts.serial, gesture: this.lastGesture } };
@@ -428,40 +588,69 @@ class AndroidDaemonState {
       return { response: { ok: true, serial: this.opts.serial, gesture } };
     }
     if (req.op === "framePng") {
-      return { response: await this.captureFrame(req.sinceFrameSeq) };
+      return { response: await this.captureFrame(req.sinceFrameSeq, undefined, signal) };
     }
-    const mismatch = await this.checkExpectedEpoch(req.expectedDisplayEpoch);
-    if (mismatch !== undefined) return { response: mismatch };
-    return { response: await this.handleMutation(req) };
+    if (req.op === "frameJpeg") {
+      return {
+        response: await this.captureFrame(
+          req.sinceFrameSeq,
+          { quality: req.quality, maxWidth: req.maxWidth },
+          signal,
+        ),
+      };
+    }
+    return { response: await this.enqueueMutation(() => this.handleMutation(req, signal)) };
   }
 
   private async handleMutation(
-    req: Exclude<AndroidDaemonRequest, { op: "ping" | "shutdown" | "displayEpoch" | "gesture" | "setIntent" | "framePng" }>,
+    req: Exclude<AndroidDaemonRequest, { op: "ping" | "shutdown" | "displayEpoch" | "gesture" | "setIntent" | "framePng" | "frameJpeg" }>,
+    signal: AbortSignal,
   ): Promise<AndroidDaemonResponse> {
-    const agent = req.agent !== false;
-    if (req.op === "tap") {
-      await this.executeStep({ kind: "tap", x: req.x, y: req.y, bounds: req.bounds, sourceChip: req.sourceChip }, agent);
-    } else if (req.op === "longPress") {
-      await this.executeStep({ kind: "longPress", x: req.x, y: req.y, durationMs: req.durationMs, sourceChip: req.sourceChip }, agent);
-    } else if (req.op === "swipe") {
-      await this.executeStep({ kind: "swipe", fromX: req.fromX, fromY: req.fromY, toX: req.toX, toY: req.toY, durationMs: req.durationMs }, agent);
-    } else if (req.op === "typeText") {
-      await this.executeStep({ kind: "type", text: req.text }, agent);
-    } else if (req.op === "pressKey") {
-      await this.executeStep({ kind: "key", key: req.key }, agent);
-    } else if (req.op === "back") {
-      await this.executeStep({ kind: "back" }, agent);
-    } else if (req.op === "home") {
-      await this.executeStep({ kind: "home" }, agent);
-    } else if (req.op === "sequence") {
-      let completed = 0;
-      for (const step of req.steps) {
-        await this.executeStep(step, agent);
-        completed += 1;
-      }
-      return { ok: true, serial: this.opts.serial, stepsCompleted: completed, displayEpoch: this.epoch, gesture: this.lastGesture };
+    if (signal.aborted) {
+      return { ok: false, code: "CANCELLED", error: "Client disconnected" };
     }
-    return { ok: true, serial: this.opts.serial, displayEpoch: this.epoch, gesture: this.lastGesture };
+    const mismatch = await this.checkExpectedEpoch(req.expectedDisplayEpoch);
+    if (mismatch !== undefined) return mismatch;
+    const agent = req.agent !== false;
+    if (await this.checkLeaseBeforeStep(agent)) {
+      return { ok: false, code: "HUMAN_CONTROL_ACTIVE", error: "Human control is active" };
+    }
+    if (req.op === "sequence") {
+      return this.runSequence(req.steps, agent, signal);
+    }
+    try {
+      await this.dispatchSingleOp(req, agent, signal);
+    } catch (error) {
+      return { ok: false, code: "INPUT_FAILED", error: sanitizeStepError(req.op, error) };
+    }
+    return {
+      ok: true,
+      serial: this.opts.serial,
+      ...(this.epoch === undefined ? {} : { displayEpoch: this.epoch }),
+      gesture: this.lastGesture,
+    };
+  }
+
+  private async dispatchSingleOp(
+    req: Exclude<AndroidDaemonRequest, { op: "ping" | "shutdown" | "displayEpoch" | "gesture" | "setIntent" | "framePng" | "frameJpeg" | "sequence" }>,
+    agent: boolean,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (req.op === "tap") {
+      await this.executeStep({ kind: "tap", x: req.x, y: req.y, bounds: req.bounds, sourceChip: req.sourceChip }, agent, signal);
+    } else if (req.op === "longPress") {
+      await this.executeStep({ kind: "longPress", x: req.x, y: req.y, durationMs: req.durationMs, sourceChip: req.sourceChip }, agent, signal);
+    } else if (req.op === "swipe") {
+      await this.executeStep({ kind: "swipe", fromX: req.fromX, fromY: req.fromY, toX: req.toX, toY: req.toY, durationMs: req.durationMs }, agent, signal);
+    } else if (req.op === "typeText") {
+      await this.executeStep({ kind: "type", text: req.text }, agent, signal);
+    } else if (req.op === "pressKey") {
+      await this.executeStep({ kind: "key", key: req.key }, agent, signal);
+    } else if (req.op === "back") {
+      await this.executeStep({ kind: "back" }, agent, signal);
+    } else {
+      await this.executeStep({ kind: "home" }, agent, signal);
+    }
   }
 }
 
@@ -479,25 +668,33 @@ export async function startAndroidDaemonServer(
   const state = new AndroidDaemonState(opts);
   const server = net.createServer((socket) => {
     let raw = "";
+    let handled = false;
+    const controller = new AbortController();
+    socket.once("close", () => controller.abort());
     socket.on("data", (chunk: Buffer) => {
+      if (handled) return;
       raw += chunk.toString("utf8");
       if (raw.length > MAX_REQUEST_BYTES) {
+        handled = true;
+        socket.pause();
         socket.end(`${JSON.stringify({ ok: false, error: "Request too large" })}\n`);
         return;
       }
       const newline = raw.indexOf("\n");
       if (newline === -1) return;
+      handled = true;
+      socket.pause();
       const line = raw.slice(0, newline);
       raw = "";
       void (async () => {
         try {
           const req = JSON.parse(line) as AndroidDaemonRequest;
-          const result = await state.handle(req);
-          socket.end(`${JSON.stringify(result.response)}\n`);
+          const result = await state.handle(req, controller.signal);
+          if (!socket.destroyed) socket.end(`${JSON.stringify(result.response)}\n`);
           if (result.shutdown) void closeServer();
         } catch (error) {
-          const msg = error instanceof Error ? error.message : String(error);
-          socket.end(`${JSON.stringify({ ok: false, error: msg })}\n`);
+          const msg = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 200);
+          if (!socket.destroyed) socket.end(`${JSON.stringify({ ok: false, error: msg })}\n`);
         }
       })();
     });

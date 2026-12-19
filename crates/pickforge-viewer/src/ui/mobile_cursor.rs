@@ -16,6 +16,7 @@ const TAP_COMPRESS_SCALE: f32 = 0.92;
 const MAX_CHIP_CHARS: usize = 44;
 
 /// A viewer-only mobile gesture overlay rendered over an Android frame.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MobileGesture {
     /// Pre-tap intent: fingertip seal + semantic bounds outline + source chip.
@@ -210,7 +211,13 @@ struct IntentSpec<'a> {
     agent: bool,
 }
 
-fn draw_intent(canvas: &mut Canvas, text: &mut Text, m: Metrics, image: Rect, spec: IntentSpec<'_>) {
+fn draw_intent(
+    canvas: &mut Canvas,
+    text: &mut Text,
+    m: Metrics,
+    image: Rect,
+    spec: IntentSpec<'_>,
+) {
     let (core, _) = accent_pair(spec.agent);
     let base_radius = m.px(SEAL_DIAMETER / 2.0);
     if let Some(target) = spec.bounds {
@@ -222,10 +229,32 @@ fn draw_intent(canvas: &mut Canvas, text: &mut Text, m: Metrics, image: Rect, sp
             }
         }
     } else if let Some(label) = spec.chip {
-        let anchor = Rect::new(spec.center.0 as i32 - 12, spec.center.1 as i32 - 12, 24, 24);
+        let half = m.px(12.0).round() as i32;
+        let size = m.px(24.0).round().max(1.0) as u32;
+        let anchor = Rect::new(
+            spec.center.0 as i32 - half,
+            spec.center.1 as i32 - half,
+            size,
+            size,
+        );
         draw_target_chip(canvas, text, m, anchor, image, label);
     }
     draw_fingertip_seal(canvas, spec.center, base_radius, m, spec.agent, 235);
+}
+
+/// Convert a device pixel coordinate into viewer canvas coordinates inside `image`.
+#[allow(dead_code)]
+pub fn map_device_point(
+    point: (f32, f32),
+    device_size: (u32, u32),
+    image: Rect,
+) -> Option<(f32, f32)> {
+    if device_size.0 == 0 || device_size.1 == 0 || image.is_empty() {
+        return None;
+    }
+    let sx = image.w as f32 / device_size.0 as f32;
+    let sy = image.h as f32 / device_size.1 as f32;
+    Some((image.x as f32 + point.0 * sx, image.y as f32 + point.1 * sy))
 }
 
 fn draw_tap(
@@ -236,6 +265,9 @@ fn draw_tap(
     agent: bool,
     reduced_motion: bool,
 ) {
+    if progress >= 1.0 {
+        return;
+    }
     let p = progress.clamp(0.0, 1.0);
     let (core, _) = accent_pair(agent);
     let base_radius = m.px(SEAL_DIAMETER / 2.0);
@@ -316,7 +348,14 @@ pub fn draw(
             agent,
         } => {
             let (core, _) = accent_pair(*agent);
-            draw_fingertip_seal(canvas, *center, base_radius * TAP_COMPRESS_SCALE, m, *agent, 240);
+            draw_fingertip_seal(
+                canvas,
+                *center,
+                base_radius * TAP_COMPRESS_SCALE,
+                m,
+                *agent,
+                240,
+            );
             draw_progress_arc(
                 canvas,
                 ArcSpec {

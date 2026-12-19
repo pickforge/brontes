@@ -40,6 +40,8 @@ export interface AdbTargetOptions {
   serial: string;
   sdk?: string | null;
   env?: EnvLike;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface AdbDevice {
@@ -414,27 +416,27 @@ interface ExecAdbRunOptions {
 }
 
 async function execAdb(
-  opts: { sdk?: string | null; env?: EnvLike },
+  opts: { sdk?: string | null; env?: EnvLike; timeoutMs?: number; signal?: AbortSignal },
   args: string[],
   runOpts: ExecAdbRunOptions & { binary: true },
 ): Promise<RunCommandResult & { stdoutBuffer: Buffer }>;
 async function execAdb(
-  opts: { sdk?: string | null; env?: EnvLike },
+  opts: { sdk?: string | null; env?: EnvLike; timeoutMs?: number; signal?: AbortSignal },
   args: string[],
   runOpts?: ExecAdbRunOptions,
 ): Promise<RunCommandResult>;
 async function execAdb(
-  opts: { sdk?: string | null; env?: EnvLike },
+  opts: { sdk?: string | null; env?: EnvLike; timeoutMs?: number; signal?: AbortSignal },
   args: string[],
   runOpts: ExecAdbRunOptions = {},
 ): Promise<RunCommandResult> {
   const adb = resolveAdb(opts);
   const baseOpts = {
     env: opts.env,
-    timeoutMs: runOpts.timeoutMs ?? ADB_TIMEOUT_MS,
+    timeoutMs: runOpts.timeoutMs ?? opts.timeoutMs ?? ADB_TIMEOUT_MS,
     killGraceMs: runOpts.killGraceMs,
     maxOutputBytes: runOpts.maxOutputBytes,
-    signal: runOpts.signal,
+    signal: runOpts.signal ?? opts.signal,
   };
   if (runOpts.binary === true) {
     return runCommand(adb, args, { ...baseOpts, binary: true });
