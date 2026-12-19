@@ -1,8 +1,9 @@
 ---
-read_when: changing native viewer layout, hover, stack order or takeover
+read_when: changing native viewer or Remote Hub layout, hover, stack order or takeover
 paths:
   - "crates/pickforge-viewer/**"
   - "packages/cli/src/viewer/**"
+  - "packages/cli/src/remote/**"
   - "packages/cli/test/*viewer*"
 ---
 
@@ -24,3 +25,5 @@ paths:
   _Session review · 2026-12-18_ _Enforced:_ review
 - Keep a worker slot busy until the event loop handles its result. A `JoinHandle::is_finished` check lets a newer job start before the older result arrives.
   _Session review · 2026-12-18_ _Enforced:_ review
+- Check Remote Hub toolbars at 360 and 390 px in both control states. Let the session label shrink with `min-width: 0` and keep the actions fixed, so the page never scrolls sideways.
+  _PR #653 · 2026-12-19_ _Enforced:_ review
