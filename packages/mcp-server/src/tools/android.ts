@@ -186,6 +186,11 @@ function registerAndroidTool1(server: McpServer, ctx: ServerContext): void {
           }
         );
         await recordCreatedSessionsEvidence(ctx, sessions, "android_start");
+        for (const session of sessions) {
+          if (session.type === "android") {
+            invalidateAndroidDensityCache(ctx, session.serial);
+          }
+        }
         return { data: { sessions } };
       }),
   );
@@ -966,6 +971,69 @@ function recordUnavailableAndroidArtifact(
   evidence.record.textArtifacts.push(entry);
 }
 
+const DENSITY_CACHE_TTL_MS = 15_000;
+const DENSITY_CACHE_MAX_ENTRIES = 32;
+interface DensityCacheState {
+  entries: Map<string, { density: number; expiresAt: number }>;
+  generations: Map<string, number>;
+  globalGeneration: number;
+}
+const contextDensityCaches = new WeakMap<ServerContext, DensityCacheState>();
+
+function densityCacheFor(ctx: ServerContext): DensityCacheState {
+  let state = contextDensityCaches.get(ctx);
+  if (state === undefined) {
+    state = { entries: new Map(), generations: new Map(), globalGeneration: 0 };
+    contextDensityCaches.set(ctx, state);
+  }
+  return state;
+}
+
+function densityGeneration(state: DensityCacheState, serial: string): number {
+  return state.globalGeneration + (state.generations.get(serial) ?? 0);
+}
+
+function readCachedDensity(ctx: ServerContext, serial: string): number | undefined {
+  const { entries } = densityCacheFor(ctx);
+  const entry = entries.get(serial);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    entries.delete(serial);
+    return undefined;
+  }
+  return entry.density;
+}
+
+function writeCachedDensity(
+  ctx: ServerContext,
+  serial: string,
+  density: number | null,
+  expectedGen: number,
+): void {
+  if (density === null) return;
+  const state = densityCacheFor(ctx);
+  if (densityGeneration(state, serial) !== expectedGen) return;
+  if (state.entries.size >= DENSITY_CACHE_MAX_ENTRIES && !state.entries.has(serial)) {
+    const oldest = state.entries.keys().next().value;
+    if (oldest !== undefined) state.entries.delete(oldest);
+  }
+  state.entries.set(serial, { density, expiresAt: Date.now() + DENSITY_CACHE_TTL_MS });
+}
+
+export function invalidateAndroidDensityCache(
+  ctx: ServerContext,
+  serial?: string,
+): void {
+  const state = densityCacheFor(ctx);
+  if (serial === undefined) {
+    state.globalGeneration += 1;
+    state.entries.clear();
+  } else {
+    state.generations.set(serial, (state.generations.get(serial) ?? 0) + 1);
+    state.entries.delete(serial);
+  }
+}
+
 async function readUiTree(
   target: AndroidTarget,
   ctx: ServerContext,
@@ -979,7 +1047,15 @@ async function readUiTree(
     recordUnavailableAndroidArtifact(evidence, "android-ui-tree", error);
     throw error;
   }
-  const density = await getScreenDensity({ serial: target.serial, env: ctx.env });
+  const cachedDensity = readCachedDensity(ctx, target.serial);
+  let density: number | null;
+  if (cachedDensity !== undefined) {
+    density = cachedDensity;
+  } else {
+    const gen = densityGeneration(densityCacheFor(ctx), target.serial);
+    density = await getScreenDensity({ serial: target.serial, env: ctx.env });
+    writeCachedDensity(ctx, target.serial, density, gen);
+  }
   // Hash only the bounded, redacted observation. Always collect fresh evidence,
   // even when the caller already has this exact tree and accessibility report.
   const observation = args.raw
@@ -1192,22 +1268,26 @@ function registerAndroidTool11(server: McpServer, ctx: ServerContext): void {
             target: { name: args.args[0] },
           },
           async () => {
-            const result = await runAdb({
-              args: args.args,
-              serial: target?.serial,
-              env: ctx.env,
-              timeoutMs: args.timeoutMs,
-            });
-            const data: Record<string, unknown> = {
-              ...(target === undefined ? {} : targetData(target)),
-              code: result.code,
-              stdout: redactSecrets(result.stdout),
-              stderr: redactSecrets(result.stderr),
-            };
-            return {
-              data,
-              errors: result.ok ? [] : [`adb exited with code ${result.code}`],
-            };
+            try {
+              const result = await runAdb({
+                args: args.args,
+                serial: target?.serial,
+                env: ctx.env,
+                timeoutMs: args.timeoutMs,
+              });
+              const data: Record<string, unknown> = {
+                ...(target === undefined ? {} : targetData(target)),
+                code: result.code,
+                stdout: redactSecrets(result.stdout),
+                stderr: redactSecrets(result.stderr),
+              };
+              return {
+                data,
+                errors: result.ok ? [] : [`adb exited with code ${result.code}`],
+              };
+            } finally {
+              invalidateAndroidDensityCache(ctx, target?.serial);
+            }
           },
         );
       }),
@@ -1248,20 +1328,25 @@ async function handleAndroidDeviceState(
     throw new Error("Pass reset=true alone, not combined with state mutations");
   }
   if (args.reset === true) {
-    const result =
-      target.sessionId === undefined
-        ? await resetDeviceState({ serial: target.serial, env: ctx.env })
-        : await resetAndroidSessionDeviceState(target.sessionId, ctx.env, {
-            env: ctx.env,
-          });
-    return {
-      data: {
-        ...targetData(target),
-        reset: true,
-        restored: result.restored,
-        state: result.state,
-      },
-    };
+    invalidateAndroidDensityCache(ctx, target.serial);
+    try {
+      const result =
+        target.sessionId === undefined
+          ? await resetDeviceState({ serial: target.serial, env: ctx.env })
+          : await resetAndroidSessionDeviceState(target.sessionId, ctx.env, {
+              env: ctx.env,
+            });
+      return {
+        data: {
+          ...targetData(target),
+          reset: true,
+          restored: result.restored,
+          state: result.state,
+        },
+      };
+    } finally {
+      invalidateAndroidDensityCache(ctx, target.serial);
+    }
   }
   if (!mutation) {
     const state = await getDeviceDisplayState({
@@ -1277,24 +1362,29 @@ async function handleAndroidDeviceState(
     ...(args.rotation === undefined ? {} : { rotation: args.rotation }),
     ...(args.rotate === true ? { rotate: true } : {}),
   };
-  const applied =
-    target.sessionId === undefined
-      ? await applyDeviceStateChange({
-          serial: target.serial,
-          env: ctx.env,
-          change,
-        })
-      : await mutateAndroidSessionDeviceState(target.sessionId, change, ctx.env, {
-          env: ctx.env,
-        });
-  return {
-    data: {
-      ...targetData(target),
-      before: applied.before,
-      state: applied.after,
-      defaults: applied.defaults,
-    },
-  };
+  invalidateAndroidDensityCache(ctx, target.serial);
+  try {
+    const applied =
+      target.sessionId === undefined
+        ? await applyDeviceStateChange({
+            serial: target.serial,
+            env: ctx.env,
+            change,
+          })
+        : await mutateAndroidSessionDeviceState(target.sessionId, change, ctx.env, {
+            env: ctx.env,
+          });
+    return {
+      data: {
+        ...targetData(target),
+        before: applied.before,
+        state: applied.after,
+        defaults: applied.defaults,
+      },
+    };
+  } finally {
+    invalidateAndroidDensityCache(ctx, target.serial);
+  }
 }
 
 function registerAndroidDeviceStateTool(

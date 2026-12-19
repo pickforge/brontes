@@ -144,4 +144,24 @@ describe("runAgentsDoctor", () => {
     expect(cursorCheck.status).toBe("warn");
     expect(cursorCheck.detail).toContain("not parseable as strict JSON");
   });
+
+  it("warns on duplicate brontes/pickforge-lab and competing browser MCP servers", async () => {
+    const configPath = path.join(home, ".cursor", "mcp.json");
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        mcpServers: {
+          brontes: { command: "brontes-mcp", args: [] },
+          "pickforge-lab": { command: "pickforge-lab", args: ["mcp", "serve"] },
+          playwright: { command: "npx", args: ["@playwright/mcp"] },
+        },
+      }),
+    );
+
+    const report = await runAgentsDoctor({ env });
+    expect(report.ok).toBe(true);
+    expect(check(report.checks, "agent-cursor-duplicate").status).toBe("warn");
+    expect(check(report.checks, "agent-cursor-competing").detail).toContain("playwright");
+  });
 });

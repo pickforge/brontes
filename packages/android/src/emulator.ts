@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   isPidAlive,
   pickforgeHome,
+  readPickforgeEnv,
   runCommand,
   startDaemon,
   stopPid,
@@ -64,6 +65,14 @@ const EMU_KILL_TIMEOUT_MS = 30_000;
 const EMU_KILL_POLL_INTERVAL_MS = 200;
 const BOOT_MODE_SCAN_LINES = 400;
 
+export const EMULATOR_GPU_MODES = [
+  "auto",
+  "host",
+  "swiftshader_indirect",
+  "off",
+] as const;
+export type EmulatorGpuMode = (typeof EMULATOR_GPU_MODES)[number];
+
 export interface EmulatorArgsOptions {
   avdName: string;
   headless?: boolean;
@@ -72,6 +81,10 @@ export interface EmulatorArgsOptions {
   coldBoot?: boolean;
   /** Share the AVD with another running emulator (`-read-only`). */
   readOnly?: boolean;
+  /** Skip saving snapshot on exit (`-no-snapshot-save`). */
+  noSnapshotSave?: boolean;
+  /** Explicit emulator `-gpu <mode>` setting. */
+  gpu?: EmulatorGpuMode;
 }
 
 /**
@@ -92,6 +105,8 @@ export interface StartEmulatorOptions {
   port?: number;
   coldBoot?: boolean;
   readOnly?: boolean;
+  noSnapshotSave?: boolean;
+  gpu?: EmulatorGpuMode;
   logDir: string;
   env?: EnvLike;
   registryEnv?: EnvLike;
@@ -156,6 +171,68 @@ export function consolePortFromSerial(serial: string): number | undefined {
   return match === null ? undefined : Number(match[1]);
 }
 
+export function parseEmulatorGpuMode(value: string): EmulatorGpuMode {
+  const normalized = value.trim().toLowerCase();
+  if ((EMULATOR_GPU_MODES as readonly string[]).includes(normalized)) {
+    return normalized as EmulatorGpuMode;
+  }
+  throw new Error(
+    `Invalid Android GPU mode "${value}": expected one of ${EMULATOR_GPU_MODES.join(", ")}`,
+  );
+}
+
+function isExistingSocket(socketPath: string): boolean {
+  try {
+    return fs.lstatSync(socketPath).isSocket();
+  } catch {
+    return false;
+  }
+}
+
+function hasReachableLocalDisplay(env: EnvLike): boolean {
+  const wayland = env.WAYLAND_DISPLAY?.trim();
+  const runtimeDir = env.XDG_RUNTIME_DIR?.trim();
+  if (wayland && runtimeDir) {
+    const candidate = path.isAbsolute(wayland) ? wayland : path.join(runtimeDir, wayland);
+    if (isExistingSocket(candidate)) return true;
+  }
+  const display = env.DISPLAY?.trim();
+  const localMatch = display === undefined ? null : /^:(\d+)(?:\.\d+)?$/.exec(display);
+  if (localMatch !== null) {
+    return isExistingSocket(`/tmp/.X11-unix/X${localMatch[1]}`);
+  }
+  return false;
+}
+
+/** True when a Linux DRI render node and reachable local display socket can back `-gpu host`. */
+export function detectHostGpuAvailable(
+  env: EnvLike = process.env,
+  renderNode = "/dev/dri/renderD128",
+): boolean {
+  if (!hasReachableLocalDisplay(env)) return false;
+  try {
+    fs.accessSync(renderNode, fs.constants.R_OK | fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveEmulatorGpu(
+  opts: Pick<StartEmulatorOptions, "gpu" | "readOnly">,
+  env: EnvLike = process.env,
+): EmulatorGpuMode | undefined {
+  if (opts.gpu !== undefined) return parseEmulatorGpuMode(opts.gpu);
+  const fromEnv = readPickforgeEnv(env, "ANDROID_GPU");
+  if (fromEnv !== undefined && fromEnv.trim() !== "") {
+    return parseEmulatorGpuMode(fromEnv);
+  }
+  if (opts.readOnly === true && detectHostGpuAvailable(env)) {
+    return "host";
+  }
+  return undefined;
+}
+
 export function buildEmulatorArgs(opts: EmulatorArgsOptions): string[] {
   assertAvdName(opts.avdName);
   const port = opts.port ?? MIN_CONSOLE_PORT;
@@ -165,8 +242,14 @@ export function buildEmulatorArgs(opts: EmulatorArgsOptions): string[] {
     args.push("-no-window");
   }
   args.push("-no-audio", "-no-boot-anim", "-port", String(port));
+  if (opts.gpu !== undefined) {
+    args.push("-gpu", parseEmulatorGpuMode(opts.gpu));
+  }
   if (opts.coldBoot === true) {
     args.push("-no-snapshot-load");
+  }
+  if (opts.noSnapshotSave === true) {
+    args.push("-no-snapshot-save");
   }
   if (opts.readOnly === true) {
     args.push("-read-only");
@@ -606,6 +689,8 @@ async function launchOnPort(
     port,
     coldBoot: opts.coldBoot,
     readOnly: opts.readOnly,
+    noSnapshotSave: opts.noSnapshotSave ?? (opts.readOnly === true ? true : undefined),
+    gpu: resolveEmulatorGpu(opts, ctx.env),
   });
   const serial = emulatorSerial(port);
   if (opts.signal?.aborted === true) {

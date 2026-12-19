@@ -299,6 +299,64 @@ function checkPickforgeOnPath(env: EnvLike, checks: AgentsDoctorCheck[]): void {
   });
 }
 
+const COMPETING_MCP_SERVERS = new Set([
+  "playwright",
+  "playwright-mcp",
+  "agent-browser",
+  "browser-use",
+  "computer-use",
+]);
+
+function extractJsonServerNames(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return [];
+    const servers = (parsed as Record<string, unknown>).mcpServers;
+    if (typeof servers !== "object" || servers === null || Array.isArray(servers)) return [];
+    return Object.keys(servers as Record<string, unknown>);
+  } catch {
+    return [];
+  }
+}
+
+function extractTomlServerNames(raw: string): string[] {
+  const names: string[] = [];
+  for (const match of raw.matchAll(/^\s*\[mcp_servers\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\]/gm)) {
+    const name = match[1] ?? match[2] ?? match[3];
+    if (name !== undefined) names.push(name);
+  }
+  return names;
+}
+
+async function checkConfigOverlap(
+  name: AgentKind,
+  configPath: string,
+  checks: AgentsDoctorCheck[],
+): Promise<void> {
+  let raw: string;
+  try {
+    raw = await fs.promises.readFile(configPath, "utf8");
+  } catch {
+    return;
+  }
+  const serverNames = name === "codex" ? extractTomlServerNames(raw) : extractJsonServerNames(raw);
+  if (serverNames.includes("brontes") && serverNames.includes("pickforge-lab")) {
+    checks.push({
+      id: `agent-${name}-duplicate`,
+      status: "warn",
+      detail: `${configPath} registers both "brontes" and "pickforge-lab"; remove the duplicate entry to cut MCP tool schema overhead`,
+    });
+  }
+  const competing = serverNames.filter((s) => COMPETING_MCP_SERVERS.has(s.toLowerCase()));
+  if (competing.length > 0) {
+    checks.push({
+      id: `agent-${name}-competing`,
+      status: "warn",
+      detail: `${configPath} also registers competing browser/computer-use MCP server(s): ${competing.join(", ")}`,
+    });
+  }
+}
+
 export async function runAgentsDoctor(
   opts: AgentsDoctorOptions = {},
 ): Promise<AgentsDoctorReport> {
@@ -315,6 +373,7 @@ export async function runAgentsDoctor(
       checks,
       state.agents[agent.name],
     );
+    await checkConfigOverlap(agent.name, configPath, checks);
   }
   checkPickforgeOnPath(env, checks);
   return {
