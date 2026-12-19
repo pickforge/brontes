@@ -170,7 +170,7 @@ function pinnedDockerEnv(env: EnvLike, dockerHost: string | undefined): EnvLike 
   return clean;
 }
 
-async function resolveContextLocalEndpoint(
+export async function resolveContextLocalEndpoint(
   docker: string,
   env: EnvLike,
 ): Promise<{ host?: string; error?: string }> {
@@ -179,9 +179,13 @@ async function resolveContextLocalEndpoint(
     ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
     { env: baseDockerProbeEnv(env), cleanEnv: true, timeoutMs: 3_000 },
   ).catch(() => undefined);
-  if (!res?.ok) return {};
+  if (!res?.ok) {
+    return { error: "Unable to resolve local Docker endpoint from docker context" };
+  }
   const host = res.stdout.trim();
-  if (host === "") return {};
+  if (host === "") {
+    return { error: "Docker context returned an empty daemon endpoint" };
+  }
   if (!host.startsWith("unix://")) {
     return { error: `Refusing remote Docker context endpoint "${host}": Redroid requires a local unix:// daemon` };
   }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,13 +10,16 @@ import {
   writeFileAtomic,
   type EnvLike,
 } from "@pickforge/lab-core";
-import { assertPackageName, assertSerial, runAdb } from "./adb.js";
-import { detectHostGpuAvailable, startEmulator, stopEmulator } from "./emulator.js";
+import { assertPackageName, assertSerial, resolveAdb, runAdb } from "./adb.js";
+import { detectHostGpuAvailable, startEmulator, stopEmulator, waitForBoot } from "./emulator.js";
 import {
   assertGenymotionDeviceName,
   detectGenymotion,
+  GenymotionStartError,
+  reserveGenymotionDevice,
   startGenymotionDevice,
   stopGenymotionDevice,
+  type GenymotionPartialOwnership,
 } from "./genymotion.js";
 import {
   probeRedroidEnvironment,
@@ -191,26 +195,61 @@ function poolLockPath(env: EnvLike): string {
   return path.join(pickforgeHome(env), "android-pool.lock");
 }
 
+function isLockOwnerAlive(lockPath: string): boolean {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(lockPath, "utf8").trim();
+  } catch {
+    return false;
+  }
+  if (raw === "") {
+    // Recently created lock file whose writer may not have flushed yet.
+    const stat = fs.statSync(lockPath, { throwIfNoEntry: false });
+    return stat !== undefined && Date.now() - stat.mtimeMs < 2_000;
+  }
+  const [pidStr, ticksStr] = raw.split(":");
+  const pid = Number(pidStr);
+  const startTicks = Number(ticksStr);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (Number.isInteger(startTicks) && startTicks > 0) {
+    return processIdentityMatches({ pid, startTicks });
+  }
+  return isPidAlive(pid);
+}
+
+function evictStalePoolLock(lockPath: string): void {
+  const stalePath = `${lockPath}.stale.${randomUUID()}`;
+  try {
+    fs.renameSync(lockPath, stalePath);
+    fs.rmSync(stalePath, { force: true });
+  } catch {
+    // Another process already moved or replaced the stale lock.
+  }
+}
+
 function acquirePoolRegistryLock(env: EnvLike): () => void {
   const lockPath = poolLockPath(env);
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  const myTicks = readProcessStartTicks(process.pid) ?? 0;
+  const payload = `${process.pid}:${myTicks}\n`;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      fs.writeFileSync(lockPath, `${process.pid}\n`, { flag: "wx" });
+      fs.writeFileSync(lockPath, payload, { flag: "wx" });
       return () => {
         try {
-          fs.rmSync(lockPath, { force: true });
+          if (fs.readFileSync(lockPath, "utf8") === payload) {
+            fs.rmSync(lockPath, { force: true });
+          }
         } catch {
           // Best-effort lock release.
         }
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const raw = fs.existsSync(lockPath) ? Number(fs.readFileSync(lockPath, "utf8").trim()) : NaN;
-      if (Number.isInteger(raw) && raw > 0 && isPidAlive(raw)) {
+      if (isLockOwnerAlive(lockPath)) {
         throw new Error("Another Android pool operation is already in progress");
       }
-      fs.rmSync(lockPath, { force: true });
+      evictStalePoolLock(lockPath);
     }
   }
   throw new Error("Unable to acquire Android pool registry lock");
@@ -250,13 +289,16 @@ async function stopPoolSlotRecord(
     return stopRedroidSlot(record.redroid, { env, registryEnv: env, sdk });
   }
   if (record.tier === "avd" && record.avd !== undefined) {
-    const pidMatches =
-      record.avd.startTicks === undefined
-        ? false
-        : processIdentityMatches({ pid: record.avd.pid, startTicks: record.avd.startTicks });
+    if (
+      record.avd.startTicks !== undefined &&
+      !processIdentityMatches({ pid: record.avd.pid, startTicks: record.avd.startTicks })
+    ) {
+      // Original emulator process already exited; do not signal a reused PID or serial.
+      return true;
+    }
     return stopEmulator({
       serial: record.serial,
-      ...(pidMatches ? { pid: record.avd.pid } : {}),
+      pid: record.avd.pid,
       sdk,
       env,
       registryEnv: env,
@@ -298,24 +340,34 @@ async function provisionPoolSlot(
     if (genymotionDevice === undefined) {
       throw new Error("No available off Genymotion device for pool slot");
     }
-    const handle = await startGenymotionDevice({
-      deviceName: genymotionDevice,
-      logPath: path.join(logDir, `genymotion-slot-${slot}.log`),
-      sdk: opts.sdk,
-      env,
-    });
-    return {
-      slot,
-      tier: "genymotion",
-      serial: handle.serial,
-      startedAt: new Date().toISOString(),
-      genymotion: {
-        deviceName: handle.deviceName,
-        pid: handle.pid,
-        ...(handle.startTicks === undefined ? {} : { startTicks: handle.startTicks }),
-        ...(handle.uuid === undefined ? {} : { uuid: handle.uuid }),
-      },
-    };
+    const adbPath = resolveAdb({ sdk: opts.sdk, env });
+    const reservation = reserveGenymotionDevice(genymotionDevice, env);
+    if (reservation === undefined) {
+      throw new Error(`Genymotion device "${genymotionDevice}" is already reserved by another process`);
+    }
+    try {
+      const handle = await startGenymotionDevice({
+        deviceName: genymotionDevice,
+        logPath: path.join(logDir, `genymotion-slot-${slot}.log`),
+        sdk: opts.sdk,
+        env,
+      });
+      await waitForBoot({ serial: handle.serial, adbPath, env, timeoutMs: 60_000 });
+      return {
+        slot,
+        tier: "genymotion",
+        serial: handle.serial,
+        startedAt: new Date().toISOString(),
+        genymotion: {
+          deviceName: handle.deviceName,
+          pid: handle.pid,
+          ...(handle.startTicks === undefined ? {} : { startTicks: handle.startTicks }),
+          ...(handle.uuid === undefined ? {} : { uuid: handle.uuid }),
+        },
+      };
+    } finally {
+      reservation.release();
+    }
   }
   const handle = await startEmulator({
     avdName: opts.avdName,
@@ -362,12 +414,31 @@ function partialOwnershipToRecord(partial: RedroidPartialOwnership): AndroidPool
   };
 }
 
+function genymotionPartialToRecord(
+  slot: number,
+  partial: GenymotionPartialOwnership,
+): AndroidPoolSlotRecord {
+  return {
+    slot,
+    tier: "genymotion",
+    serial: partial.serial ?? partial.deviceName,
+    startedAt: new Date().toISOString(),
+    genymotion: {
+      deviceName: partial.deviceName,
+      pid: partial.pid ?? 0,
+      ...(partial.startTicks === undefined ? {} : { startTicks: partial.startTicks }),
+      ...(partial.uuid === undefined ? {} : { uuid: partial.uuid }),
+    },
+  };
+}
+
 async function rollbackStartedSlots(
   started: readonly AndroidPoolSlotRecord[],
   existing: readonly AndroidPoolSlotRecord[],
   env: EnvLike,
   sdk: string | null | undefined,
   error: unknown,
+  failedSlot: number,
 ): Promise<void> {
   const survivors: AndroidPoolSlotRecord[] = [];
   for (const record of started) {
@@ -376,9 +447,11 @@ async function rollbackStartedSlots(
   }
   if (error instanceof RedroidStartError && error.partialOwnership !== undefined) {
     survivors.push(partialOwnershipToRecord(error.partialOwnership));
+  } else if (error instanceof GenymotionStartError && error.ownership !== undefined) {
+    survivors.push(genymotionPartialToRecord(failedSlot, error.ownership));
   }
   if (survivors.length > 0) {
-    await saveAndroidPoolSlots([...existing, ...survivors], env).catch(() => {});
+    await saveAndroidPoolSlots([...existing, ...survivors], env);
   }
 }
 
@@ -433,9 +506,11 @@ export async function startAndroidPool(
     const logDir = path.join(pickforgeHome(env), "pool-logs");
     fs.mkdirSync(logDir, { recursive: true });
 
+    let lastAttemptedSlot = 1;
     try {
       for (let slot = 1; started.length < count && slot <= MAX_POOL_CAPACITY; slot += 1) {
         if (usedSlots.has(slot)) continue;
+        lastAttemptedSlot = slot;
         const gmDevice = tier === "genymotion" ? gmQueue.shift() : undefined;
         started.push(await provisionPoolSlot(slot, tier, opts, env, logDir, gmDevice));
       }
@@ -445,7 +520,7 @@ export async function startAndroidPool(
       await saveAndroidPoolSlots([...existing, ...started], env);
       return { decision, slots: started };
     } catch (error) {
-      await rollbackStartedSlots(started, existing, env, opts.sdk, error);
+      await rollbackStartedSlots(started, existing, env, opts.sdk, error, lastAttemptedSlot);
       throw error;
     }
   } finally {

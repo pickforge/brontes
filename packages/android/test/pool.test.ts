@@ -12,6 +12,7 @@ import {
   probeRedroidEnvironment,
   recycleAndroidSlot,
   releaseRedroidSlotLock,
+  resolveContextLocalEndpoint,
   resolveLocalDockerHost,
   selectAndroidPoolTier,
   stopAndroidPool,
@@ -71,18 +72,22 @@ describe("Redroid Tier 1 & Hybrid Android Pool (#659)", () => {
     );
     expect(assertPoolStartCapacity(2, existingAvds, redroidDecision, 16 * 1024 * 1024 * 1024)).toBe("redroid");
 
-    // Remote Docker context endpoint (ssh://) must be rejected by probeRedroidEnvironment.
+    // Remote Docker context endpoint (ssh://) must be rejected without DOCKER_HOST set.
     const fakeDockerDir = path.join(tmpRoot, "remote-docker-bin");
     fs.mkdirSync(fakeDockerDir, { recursive: true });
+    const fakeDocker = path.join(fakeDockerDir, "docker");
     fs.writeFileSync(
-      path.join(fakeDockerDir, "docker"),
+      fakeDocker,
       `#!/bin/sh\nif [ "$1" = "context" ]; then echo "ssh://remote-host"; exit 0; fi\necho "27.0.0"\n`,
       { mode: 0o755 },
     );
-    const fakeBinder = path.join(tmpRoot, "fake-binder");
-    fs.mkdirSync(fakeBinder, { recursive: true });
-    fs.writeFileSync(path.join(fakeBinder, "binder-control"), "");
-    // Note: detectRedroidEnvironment requires /dev/*, so test capability conflict & normal tier selection directly:
+    const ctxRes = await resolveContextLocalEndpoint(fakeDocker, { PATH: fakeDockerDir });
+    expect(ctxRes.error).toMatch(/Refusing remote Docker context/);
+    const failDocker = path.join(fakeDockerDir, "docker-fail");
+    fs.writeFileSync(failDocker, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const failCtxRes = await resolveContextLocalEndpoint(failDocker, { PATH: fakeDockerDir });
+    expect(failCtxRes.error).toMatch(/Unable to resolve local Docker endpoint/);
+
     const readyRedroid = { docker: "/usr/bin/docker", hasBinderfs: true, hasHostGpu: true, ready: true };
     expect((await selectAndroidPoolTier({ backend: "auto", redroidEnv: readyRedroid, env: {} })).tier).toBe("redroid");
     expect((await selectAndroidPoolTier({ backend: "auto", requiresGapps: true, redroidEnv: readyRedroid, env: {} })).tier).toBe("avd");

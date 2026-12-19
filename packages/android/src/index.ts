@@ -14,6 +14,7 @@ export {
   redroidSerialForSlot,
   RedroidStartError,
   releaseRedroidSlotLock,
+  resolveContextLocalEndpoint,
   resolveLocalDockerHost,
   resolveRedroidImage,
   startRedroidSlot,
