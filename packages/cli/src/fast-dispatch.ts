@@ -199,15 +199,17 @@ async function dispatchDesktopPointer(
 async function dispatchDesktopScreenshot(rest: readonly string[]): Promise<number | undefined> {
   const parsed = parseDesktopFlags(
     rest,
-    [...DESKTOP_BASE_VALUES, "--out", "--run-slug"],
+    [...DESKTOP_BASE_VALUES, "--out", "--run"],
     DESKTOP_BASE_BOOLS,
   );
   if (parsed === undefined || parsed.positionals.length !== 0) return undefined;
   const { runDesktopScreenshot } = await import("./commands/desktop.js");
+  const out = optionalStringFlag(parsed.flags, "--out");
+  const run = optionalStringFlag(parsed.flags, "--run");
   return runDesktopScreenshot({
     ...baseDesktopOpts(parsed.flags),
-    ...(typeof parsed.flags["--out"] === "string" ? { out: parsed.flags["--out"] } : {}),
-    ...(typeof parsed.flags["--run-slug"] === "string" ? { runSlug: parsed.flags["--run-slug"] } : {}),
+    ...(out === undefined ? {} : { out }),
+    ...(run === undefined ? {} : { run }),
   });
 }
 

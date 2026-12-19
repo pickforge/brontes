@@ -181,13 +181,35 @@ export function parseEmulatorGpuMode(value: string): EmulatorGpuMode {
   );
 }
 
-/** True when a Linux DRI render node and graphical display env can back `-gpu host`. */
+function isExistingSocket(socketPath: string): boolean {
+  try {
+    return fs.lstatSync(socketPath).isSocket();
+  } catch {
+    return false;
+  }
+}
+
+function hasReachableLocalDisplay(env: EnvLike): boolean {
+  const wayland = env.WAYLAND_DISPLAY?.trim();
+  const runtimeDir = env.XDG_RUNTIME_DIR?.trim();
+  if (wayland && runtimeDir) {
+    const candidate = path.isAbsolute(wayland) ? wayland : path.join(runtimeDir, wayland);
+    if (isExistingSocket(candidate)) return true;
+  }
+  const display = env.DISPLAY?.trim();
+  const localMatch = display === undefined ? null : /^:(\d+)(?:\.\d+)?$/.exec(display);
+  if (localMatch !== null) {
+    return isExistingSocket(`/tmp/.X11-unix/X${localMatch[1]}`);
+  }
+  return false;
+}
+
+/** True when a Linux DRI render node and reachable local display socket can back `-gpu host`. */
 export function detectHostGpuAvailable(
   env: EnvLike = process.env,
   renderNode = "/dev/dri/renderD128",
 ): boolean {
-  const hasDisplay = Boolean(env.DISPLAY?.trim() || env.WAYLAND_DISPLAY?.trim());
-  if (!hasDisplay) return false;
+  if (!hasReachableLocalDisplay(env)) return false;
   try {
     fs.accessSync(renderNode, fs.constants.R_OK | fs.constants.W_OK);
     return true;
