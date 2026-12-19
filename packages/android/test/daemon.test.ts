@@ -8,9 +8,12 @@ import {
   assertNoRunningAndroidHumanLease,
   callAndroidDaemonSocket,
   callSessionAndroidDaemon,
+  clearDeviceIdentityCache,
   endAndroidHumanTakeover,
+  findOwnedAndroidSessionForSerial,
   isAndroidDaemonDisabled,
   normalizeSerialIdentity,
+  resolveCanonicalDeviceId,
   sameAndroidDeviceSerial,
   startAndroidDaemonServer,
   startAndroidHumanTakeover,
@@ -186,9 +189,19 @@ describe("Android canonical device identity and HumanLease takeover (#657)", () 
       await expect(
         withAndroidAgentPermit({ serial: "RQCX701G0JP" }, env, async () => "ran"),
       ).rejects.toThrow(HumanControlActiveError);
+      // Unverifiable TCP alias fails closed when a running session holds a HumanLease.
+      const emptyEnv: EnvLike = { PICKFORGE_HOME: home, PATH: path.join(tmpRoot, "empty") };
+      clearDeviceIdentityCache();
+      await expect(findOwnedAndroidSessionForSerial("10.0.0.9:5555", emptyEnv)).rejects.toThrow(
+        HumanControlActiveError,
+      );
+      expect(await resolveCanonicalDeviceId({ serial: "10.0.0.9:5555", env: emptyEnv, probeHardware: true })).toBe(
+        "tcp:10.0.0.9:5555",
+      );
     } finally {
       await endAndroidHumanTakeover(handle, env);
     }
+    expect(await findOwnedAndroidSessionForSerial("10.0.0.9:5555", { PICKFORGE_HOME: home, PATH: path.join(tmpRoot, "empty") })).toBeUndefined();
   });
 });
 

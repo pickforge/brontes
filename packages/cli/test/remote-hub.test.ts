@@ -915,7 +915,10 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
       await daemon.close();
     }
 
-    const workerPromise = runAndroidDaemonInternal({ session: "andr-111111", serial: "emulator-5554" }, env);
+    const workerPromise = runAndroidDaemonInternal(
+      { session: "andr-111111", serial: "emulator-5554", ownerPid: String(process.pid), ownerStartTicks: "999999999", sdk: path.join(dir, "sdk") },
+      env,
+    );
     for (let i = 0; i < 40; i += 1) {
       const ping = await callAndroidDaemonSocket(socketDir, { op: "ping" }, { timeoutMs: 150 });
       if (ping.status === "ok") break;
