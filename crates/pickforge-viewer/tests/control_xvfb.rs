@@ -359,10 +359,11 @@ fn keyboard_takes_control_and_the_dock_keeps_its_clicks() {
     let (rx, y) = return_point(&mut rig.screen, rig.window);
     let window = rig.window;
     rig.listener.take_quiet();
+    let half = (window.w - 14 - rx) / 3;
     for (x, y, what) in [
-        (rx + 40, y, "the selected Control segment"),
-        (rx + 40, y - 22, "the dock padding"),
-        (rx - 24, y, "the divider gap"),
+        (rx + half + 16, y, "the selected Control segment"),
+        (rx + half + 16, y - 26, "the dock padding"),
+        (rx - half - 4, y, "the divider gap"),
         (60, y, "the nameplate"),
     ] {
         rig.screen.click(window.x + x as i32, window.y + y as i32);
@@ -469,7 +470,7 @@ fn check_thumbnail(rig: &mut Rig, class: &str) {
     save(&rig.screen.shot(), thumb, "thumbnail.png");
     rig.screen.click(thumb.x + 364, thumb.y + 16);
     assert_eq!(rig.viewer.expect("hidden")["hidden"], true);
-    let hidden = rig.screen.wait_size(class, 384, 32);
+    let hidden = rig.screen.wait_size(class, 384, 48);
     let collapsed = rig.screen.wait_color(hidden, 8, 16, BAR);
     save(&collapsed, hidden, "hidden.png");
     rig.screen.click(hidden.x + 364, hidden.y + 16);
@@ -516,9 +517,9 @@ fn check_watch(rig: &mut Rig, class: &str) {
     );
     save(&pulse, window, "cursor-pulse.png");
     // Resting on Collapse names it below the button; leaving hides it at once.
-    rig.screen.move_to(window.x + 578, window.y + 26);
+    rig.screen.move_to(window.x + 558, window.y + 34);
     let named = |shot: &pickforge_viewer::capture::Frame| {
-        (48..72).any(|y| (540..616).any(|x| near(at(shot, window, x, y), BAR, 12)))
+        (64..88).any(|y| (520..616).any(|x| near(at(shot, window, x, y), BAR, 12)))
     };
     let mut tip = rig.screen.shot();
     assert!(

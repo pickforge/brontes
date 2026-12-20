@@ -125,7 +125,7 @@ fails.
 
 - **Thumbnail:** `--thumbnail-width` logical pixels wide, matching session aspect ratio,
   with no session input forwarding. Clicking expands the window and never forwards input,
-  even during control. A fixed 32 logical pixel top strip shows a status dot (idle, live
+  even during control. A fixed 48 logical pixel top strip shows a status dot (idle, live
   activity, attention, ended, or hidden), the title (or label alone if no title), muted
   session id, a `+N` stack count pill on the front card of a collapsed stack, and a
   Hide/Show button. Hovering highlights the strip and 1 logical pixel border. Strip height
@@ -134,13 +134,12 @@ fails.
   inside the window. Leaving, clicking, or a mode change hides it at once. The attention
   banner's Take control and the request card keep text buttons.
 - **Window title:** `<title> · <label> · Pickforge viewer`, omitting absent parts.
-- **Dock:** controls sit in floating stadium groups. The bottom right dock is 48 logical
-  pixels high, the height of the nameplate, so it fits the 68 logical pixel control
-  gutter. It ends with two mode segments, Watch and Control, when control can be taken
-  or is held. The current mode is a marble segment with its icon and name, and the
-  other is an icon button: Take control while watching, Return control while
-  controlling. Both segments keep their place in either mode. The marble light moves
-  between them over 360 ms on the ease-forge curve, continues from where it is when the
+- **Dock:** controls sit in floating stadium groups. The bottom right dock is 56 logical
+  pixels high and fits the 68 logical pixel control gutter. Its actions have at
+  least 48 by 48 logical pixels. Watch and Control sit in equal segments when
+  control is available or held. The other mode takes or returns control. The
+  icons and labels stay still. The marble indicator stretches toward the new
+  mode over 360 ms on the ease-forge curve, continues from where it is when the
   mode changes again, and snaps with `PICKFORGE_VIEWER_REDUCED_MOTION=1`. Mode names drop
   to icons when they would leave the nameplate less than 180 logical pixels, as on a
   thumbnail. Clicks on any part of a dock, its padding included,
@@ -150,8 +149,8 @@ fails.
   ring across the strip, bar, and banner controls in reading order, and Enter or Space
   activates the ringed control. A click hides the ring. The key that takes control stays
   in the viewer until it is released.
-- **Expanded:** Fullscreen, Collapse, and Close in a top right group of 32 logical pixel
-  icons, and Learn, Watch, and Control (when control is available) in the dock. Remaining
+- **Expanded:** Fullscreen, Collapse, and Close in a top right group of 48 logical pixel
+  targets, and Learn, Watch, and Control (when control is available) in the dock. Remaining
   space shows the title and muted session id (or label alone), truncating the title with
   an ellipsis first and hiding the caption before any button. The controlling bar shows this caption too. Close emits
   `closed`. Esc collapses in watch mode.

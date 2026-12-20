@@ -690,7 +690,7 @@ async function verifiedViewerWindow(
 }
 
 /** Compact height of a hidden PiP restore pill (#534), matching `STACK_PEEK`. */
-export const HIDDEN_STRIP_HEIGHT = 32;
+export const HIDDEN_STRIP_HEIGHT = 48;
 
 /**
  * Query the Hyprland monitor id currently hosting this verified floating viewer
@@ -773,7 +773,7 @@ async function applyHyprlangPlacementWithRollback(
 
 /**
  * Resize and place this launch's thumbnail window to a custom size (e.g. the
- * compact 32 px restore pill when hidden, or back to full thumbnail height when
+ * compact 48 px restore pill when hidden, or back to full thumbnail height when
  * shown, #534). Verified like {@link applyHyprlandWindowMode}. Never throws.
  */
 export async function resizeHyprlandViewerWindow(

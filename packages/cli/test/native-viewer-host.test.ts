@@ -259,7 +259,7 @@ describe.skipIf(!available)("native host viewer stack", () => {
     const fullHeight = readMember(host.launchId)!.height;
     expect(fullHeight).toBeGreaterThan(STACK_PEEK);
 
-    // Hide via host socket op: sends setHidden(true), resizes to 32 px strip, never grants control.
+    // Hide via host socket op: sends setHidden(true), resizes to 48 px strip, never grants control.
     const hiddenResp = await requestNativeViewerHost(host, { op: "hide" });
     expect(hiddenResp).toMatchObject({ ok: true, mode: "thumbnail", hidden: true });
     await until(() => fakes.calls().some((entry) => entry.cmd === "setHidden" && entry.hidden === true));
@@ -343,7 +343,7 @@ describe.skipIf(!available)("native host viewer stack", () => {
     const fullHeight2 = readMember(host2.launchId)!.height;
     expect(fullHeight2).toBeGreaterThan(STACK_PEEK);
 
-    // Group-hide the stack from card 1: both cards hide to 32 px strips.
+    // Group-hide the stack from card 1: both cards hide to 48 px strips.
     expect(await requestNativeViewerHost(host1, { op: "hideStack" })).toMatchObject({ ok: true, hidden: true });
     await until(() => readMember(host1.launchId)?.height === STACK_PEEK);
     await until(() => readMember(host2.launchId)?.height === STACK_PEEK);

@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DirHandle, processIdentityMatches } from "@pickforge/lab-core";
 import { readViewerPrivateFile, writeViewerPrivateFile, VIEWER_LAUNCH_ID_PATTERN } from "@pickforge/lab-desktop-linux";
-import { THUMBNAIL_MARGIN, type HyprlandContext, type Rect } from "./hyprland.js";
+import { HIDDEN_STRIP_HEIGHT, THUMBNAIL_MARGIN, type HyprlandContext, type Rect } from "./hyprland.js";
 
 /**
  * Stack of collapsed native viewers on one monitor (pickforge/pickforge#497).
@@ -18,7 +18,7 @@ import { THUMBNAIL_MARGIN, type HyprlandContext, type Rect } from "./hyprland.js
  */
 
 /** Each back card shows this much of its top: the viewer's thumbnail title strip. */
-export const STACK_PEEK = 32;
+export const STACK_PEEK = HIDDEN_STRIP_HEIGHT;
 /** A hover that starts this soon after the stack folded waits for the rest. */
 export const FOLD_COOLDOWN_MS = 400;
 /** A pointer leave folds the stack only after this delay. */
@@ -451,7 +451,7 @@ export function stackFanned(members: readonly StackMember[], self: StackMember):
 function collapsedTops(cards: readonly StackMember[], top0: number): number[] {
   const bottom = top0 + cards[0]!.height;
   const tops = [top0];
-  for (let k = 1; k < cards.length; k++) tops.push(Math.min(tops[k - 1]! - STACK_PEEK, bottom - cards[k]!.height));
+  for (let k = 1; k < cards.length; k++) tops.push(Math.min(tops[k - 1]! - Math.min(STACK_PEEK, cards[k]!.height), bottom - cards[k]!.height));
   return tops;
 }
 
@@ -468,7 +468,7 @@ function fannedTops(cards: readonly StackMember[], top0: number, area: Rect): nu
  * Where this host's card goes, or undefined when it is not in the stack.
  *
  * The front card sits in the thumbnail corner of `area`. Collapsed, each back
- * card sits {@link STACK_PEEK} higher than the card in front, so only its
+ * card sits up to {@link STACK_PEEK} higher than the card in front, so only its
  * title strip shows, and never ends below the front card. Fanned, each card
  * sits right above the card in front, without a gap; when that runs past the
  * top margin, the cards share the space, at least {@link STACK_PEEK} apart,
