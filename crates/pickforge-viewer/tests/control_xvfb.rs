@@ -545,6 +545,12 @@ fn has_ember(
         .any(|y| (0..window.w).any(|x| near(at(frame, window, x, y), EMBER, 24)))
 }
 
+fn has_radar(frame: &pickforge_viewer::capture::Frame, window: Placed) -> bool {
+    const MINT: u32 = 0x0061_dbab;
+    (window.h / 4..window.h * 3 / 4)
+        .any(|y| (0..window.w / 3).any(|x| near(at(frame, window, x, y), MINT, 24)))
+}
+
 fn check_attention(rig: &mut Rig, class: &str) {
     let window = rig.window;
 
@@ -554,10 +560,9 @@ fn check_attention(rig: &mut Rig, class: &str) {
     assert!(
         wait_until(WAIT, || {
             let shot = rig.screen.shot();
-            has_ember(&shot, Placed { w: 210, ..window }, 140..320)
-                && near(at(&shot, window, 245, 283), MARBLE, 4)
+            has_radar(&shot, window) && near(at(&shot, window, 245, 283), MARBLE, 4)
         }),
-        "forge light on the waiting portrait and marble Take control"
+        "Radar on the waiting portrait and marble Take control"
     );
     let shot = rig.screen.shot();
     assert!(
@@ -570,11 +575,7 @@ fn check_attention(rig: &mut Rig, class: &str) {
     rig.viewer
         .send(r#"{"cmd":"setMode","mode":"expanded","width":360,"height":300}"#);
     let narrow = rig.screen.wait_size(class, 360, 300);
-    assert!(wait_until(WAIT, || has_ember(
-        &rig.screen.shot(),
-        narrow,
-        60..220
-    )));
+    assert!(wait_until(WAIT, || has_radar(&rig.screen.shot(), narrow)));
     save(&rig.screen.shot(), narrow, "banner-narrow.png");
     rig.viewer
         .send(r#"{"cmd":"setMode","mode":"expanded","width":640,"height":480}"#);
@@ -582,7 +583,7 @@ fn check_attention(rig: &mut Rig, class: &str) {
 
     // The marble action asks the host once, even on a second click.
     let shot = rig.screen.wait_color(window, 245, 283, MARBLE);
-    assert!(has_ember(&shot, window, 140..320));
+    assert!(has_radar(&shot, window));
     rig.screen.click(window.x + 300, window.y + 283);
     rig.viewer.expect("takeRequested");
     rig.screen.click(window.x + 300, window.y + 283);
