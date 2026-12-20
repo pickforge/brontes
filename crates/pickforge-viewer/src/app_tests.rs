@@ -184,7 +184,7 @@ fn thumbnail_keeps_the_title_strip_above_an_attention_banner() {
     app.relayout();
     let strip = app.strip.clone().expect("strip");
     let banner = app.banner.clone().expect("banner");
-    assert!(strip.rect.bottom() <= 32);
+    assert!(strip.rect.bottom() <= 48);
     assert!(banner.rect.y >= strip.rect.bottom(), "{banner:?} {strip:?}");
 }
 
@@ -804,20 +804,21 @@ fn mode_switch_eases_retargets_mid_way_and_snaps_with_reduced_motion() {
     app.switch_mode(true, t0);
     let mid = t0 + Duration::from_millis(90);
     assert!(app.tick_mode_switch(mid).is_some());
-    let visible = app.mode_switch.value();
-    assert!(visible > 0.2 && visible < 1.0, "{visible}");
+    let visible = app.mode_switch;
+    assert!(visible.left > 0. && visible.right - visible.left > 1.);
 
     // Returning control mid-way continues from the visible light.
     app.switch_mode(false, mid);
     app.tick_mode_switch(mid + Duration::from_millis(1));
-    assert!((app.mode_switch.value() - visible).abs() < 0.05);
+    assert!((app.mode_switch.left - visible.left).abs() < 0.05);
+    assert!((app.mode_switch.right - visible.right).abs() < 0.05);
     let end = mid + Duration::from_millis(DurationsMs::STATE as u64 + 20);
     assert_eq!(app.tick_mode_switch(end), None);
-    assert_eq!(app.mode_switch.value(), 0.0);
+    assert_eq!(app.mode_switch, Indicator::at(0));
 
     app.reduced_motion = true;
     app.switch_mode(true, end);
-    assert_eq!(app.mode_switch.value(), 1.0, "reduced motion snaps");
+    assert_eq!(app.mode_switch, Indicator::at(1), "reduced motion snaps");
     assert_eq!(app.tick_mode_switch(end), None);
 }
 

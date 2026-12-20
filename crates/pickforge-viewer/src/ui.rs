@@ -6,6 +6,7 @@ pub(crate) mod radar;
 
 use crate::fallback::Fallback;
 use crate::geometry::Rect;
+use pickforge_ui_tokens::controls::{Density, Indicator};
 use std::collections::HashMap;
 use std::ops::Range;
 use swash::scale::{Render, ScaleContext, Source};
@@ -734,9 +735,13 @@ impl Metrics {
         self.px(12.0).round().max(8.0)
     }
 
+    fn target(self) -> u32 {
+        self.round(Density::Original.target(16.) as f64)
+    }
+
     /// The dock mode labels.
     fn label_px(&self) -> f32 {
-        self.px(13.0).round().max(8.0)
+        self.px(Density::Original.body() as f64).round().max(8.0)
     }
 
     /// The smaller size of the muted session id.
@@ -1099,7 +1104,7 @@ fn fit_face(
     })
 }
 
-/// Logical height of the 48 px dock and nameplate and their two 10 px margins.
+/// Logical height of the 56 px dock and two 6 px margins.
 pub const CONTROL_GUTTER: u32 = 68;
 
 /// Labels of the two mode segments.
@@ -1117,37 +1122,28 @@ pub struct Dock {
     divider: Option<i32>,
 }
 
-/// Watch and Control at the end of the bottom dock. The selected one is
-/// marble and `wide`; the other is a `narrow` icon. Both widths together
-/// stay the same in either mode, so nothing else moves on a switch.
+/// Equal, stationary hit targets. Only the marble indicator moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Modes {
     pub rect: Rect,
-    wide: u32,
     labels: bool,
-    /// The button on the unselected segment.
     other: Button,
 }
 
 impl Modes {
-    /// Watch and Control segments at `t`, from 0.0 (watching) to 1.0
-    /// (controlling), with the marble highlight between them.
-    fn segments(&self, t: f32) -> (Rect, Rect, Rect) {
+    fn segments(&self, indicator: Indicator) -> (Rect, Rect, Rect) {
         let r = self.rect;
-        let narrow = r.w.saturating_sub(self.wide) as f32;
-        let wide = self.wide as f32;
-        let t = t.clamp(0.0, 1.0);
-        let split = r.x + (wide + (narrow - wide) * t).round() as i32;
-        let watch = Rect::new(r.x, r.y, (split - r.x) as u32, r.h);
-        let control = Rect::new(split, r.y, (r.right() - split) as u32, r.h);
-        let lit = Rect::new(r.x + (narrow * t).round() as i32, r.y, self.wide, r.h);
-        (watch, control, lit)
+        let unit = r.w / 2;
+        let edge = |value: f32| (value * unit as f32).round() as u32;
+        let left = edge(indicator.left);
+        (
+            Rect::new(r.x, r.y, unit, r.h),
+            Rect::new(r.x + unit as i32, r.y, unit, r.h),
+            Rect::new(r.x + left as i32, r.y, edge(indicator.right) - left, r.h),
+        )
     }
 }
 
-/// Sizes of the bottom dock in physical pixels: 40 px segments in 4 px of
-/// padding, a 9 px divider slot, and the selected mode with or without its
-/// label.
 struct DockSizes {
     seg: u32,
     pad: u32,
@@ -1164,17 +1160,17 @@ impl DockSizes {
             .into_iter()
             .fold(0.0, f32::max);
         Self {
-            seg: m.round(40.0),
+            seg: m.target(),
             pad: m.round(4.0),
             divider: m.round(9.0),
             labelled: (label_w + m.px(16.0 + 8.0 + 2.0 * 14.0)).ceil() as u32,
-            iconic: m.round(56.0),
+            iconic: m.target(),
         }
     }
 
     fn width(&self, tools: usize, wide: Option<u32>) -> u32 {
         let divider = if tools > 0 { self.divider } else { 0 };
-        2 * self.pad + tools as u32 * self.seg + wide.map_or(0, |w| w + self.seg + divider)
+        2 * self.pad + tools as u32 * self.seg + wide.map_or(0, |w| 2 * w + divider)
     }
 
     /// The tools, mode action and selected width that fit `room`, keeping
@@ -1186,7 +1182,8 @@ impl DockSizes {
         room: u32,
         plate: u32,
     ) -> (Vec<Button>, Option<Button>, Option<u32>) {
-        let labels = self.width(tools.len(), Some(self.labelled)) + plate <= room;
+        // Reserve the three control tools in both modes to avoid a jump on grant.
+        let labels = self.width(3, Some(self.labelled)) + plate <= room;
         let mut wide = mode.map(|_| if labels { self.labelled } else { self.iconic });
         // Too narrow for both modes: only the action stays, as a tool.
         if wide.is_some() && self.width(0, wide) > room {
@@ -1240,7 +1237,7 @@ impl Bar {
         let room = area.w.saturating_sub(2 * margin as u32);
         let plate = m.round(PLATE_ROOM) + margin as u32;
         let (tools, mode, wide) = sizes.fit(tools.to_vec(), mode, room, plate);
-        let bottom = (area.bottom() - margin).max((sizes.seg + 2 * sizes.pad) as i32);
+        let bottom = (area.bottom() - m.round(6.) as i32).max((sizes.seg + 2 * sizes.pad) as i32);
         let w = sizes.width(tools.len(), wide);
         let dock = Rect::new(
             (area.right() - margin - w as i32).max(0),
@@ -1249,13 +1246,13 @@ impl Bar {
             sizes.seg + 2 * sizes.pad,
         );
         bar.place_dock(dock, &sizes, &tools, mode.zip(wide));
-        if dock.y > margin + 2 * m.round(32.0) as i32 {
+        if dock.y > margin + m.target() as i32 + m.round(4.0) as i32 {
             bar.place_chrome(area, m, chrome);
         }
         let gap = m.round(8.0) as i32;
         let space = Rect::new(
             area.x + margin,
-            bottom - m.round(48.0) as i32,
+            bottom - m.round(52.0) as i32,
             (dock.x - gap - area.x - margin).max(0) as u32,
             m.round(48.0),
         );
@@ -1285,14 +1282,13 @@ impl Bar {
                 x += sizes.divider as i32;
             }
             let modes = Modes {
-                rect: Rect::new(x, y, wide + seg, seg),
-                wide,
+                rect: Rect::new(x, y, 2 * wide, seg),
                 labels: wide == sizes.labelled,
                 other,
             };
             // Settled, the unselected segment is the button.
             let controlling = other == Button::ReturnControl;
-            let (watch, control, _) = modes.segments(if controlling { 1.0 } else { 0.0 });
+            let (watch, control, _) = modes.segments(Indicator::at(usize::from(controlling)));
             let rect = if controlling { watch } else { control };
             self.buttons.push((other, rect));
             self.modes = Some(modes);
@@ -1305,12 +1301,12 @@ impl Bar {
         }
     }
 
-    /// Window chrome: 32 px segments in a 2 px top group, where the buttons
+    /// Window chrome: 48 px segments in a 2 px top group, where the buttons
     /// sat before they were grouped. Narrow windows drop Fullscreen, then
     /// Collapse, and keep Close.
     fn place_chrome(&mut self, area: Rect, m: Metrics, chrome: &[Button]) {
         let margin = m.round(10.0) as i32;
-        let (small, inset) = (m.round(32.0), m.round(2.0));
+        let (small, inset) = (m.target(), m.round(2.0));
         let room = area.w.saturating_sub(2 * margin as u32);
         let fits = (room.saturating_sub(2 * inset) / small).max(1) as usize;
         let chrome = &chrome[chrome.len().saturating_sub(fits)..];
@@ -1319,7 +1315,7 @@ impl Bar {
         }
         let n = chrome.len() as u32;
         let group = Rect::new(
-            area.right() - margin - (n * small) as i32 - inset as i32,
+            (area.right() - margin - (n * small) as i32 - inset as i32).max(0),
             margin - inset as i32,
             n * small + 2 * inset,
             small + 2 * inset,
@@ -1413,14 +1409,13 @@ impl Bar {
 }
 
 /// What changes the look of the bar between layouts.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct BarState {
     pub hover: Option<Button>,
     pub pressed: Option<Button>,
     /// Seconds of control shown on the nameplate.
     pub elapsed: Option<u64>,
-    /// The mode switch, from 0.0 (watching) to 1.0 (controlling).
-    pub mode: f32,
+    pub mode: Indicator,
 }
 
 /// Paints the hover or press fill of a flat segment and returns its ink.
@@ -1442,55 +1437,66 @@ fn flat_state(canvas: &mut Canvas, r: Rect, button: Button, state: BarState) -> 
 
 impl Modes {
     fn draw(&self, canvas: &mut Canvas, m: Metrics, text: &mut Text, state: BarState) {
-        let t = state.mode.clamp(0.0, 1.0);
-        let (watch, control, lit) = self.segments(t);
-        canvas.rounded(lit, self.rect.h as f32 / 2.0, palette::MARBLE, 255);
-        // Hover and press belong to the actionable segment once it settles.
+        let (watch, control, lit) = self.segments(state.mode);
         let back = self.other == Button::ReturnControl;
-        let settled = if back { t >= 1.0 } else { t <= 0.0 };
         let target = if back { watch } else { control };
-        let ink = settled.then(|| flat_state(canvas, target, self.other, state));
-        for (seg, chosen, label) in [(watch, 1.0 - t, WATCH_LABEL), (control, t, CONTROL_LABEL)] {
-            let idle = ink.filter(|_| chosen < 0.5).unwrap_or(palette::TEXT);
-            self.draw_segment(canvas, (m, text), (seg, lit), (chosen, label, idle));
+        let ink = if state.mode == Indicator::at(usize::from(back)) {
+            flat_state(canvas, target, self.other, state)
+        } else {
+            palette::TEXT
+        };
+        // Paint the same glyphs twice so each side of a moving edge stays legible.
+        let clip = canvas.clip;
+        let segments = [(watch, WATCH_LABEL), (control, CONTROL_LABEL)];
+        for (seg, label) in segments {
+            let fg = if seg == target { ink } else { palette::TEXT };
+            self.draw_segment(canvas, m, text, (seg, label), fg);
         }
+        canvas.rounded(lit, lit.h as f32 / 2., palette::MARBLE, 255);
+        canvas.clip = clip.intersect(&lit);
+        for segment in segments {
+            self.draw_segment(canvas, m, text, segment, palette::ON_MARBLE);
+        }
+        canvas.clip = clip;
     }
 
-    /// One segment's icon, and its label fading in as it is `chosen` from
-    /// 0.0 to 1.0, clipped to the marble light.
     fn draw_segment(
         &self,
         canvas: &mut Canvas,
-        (m, text): (Metrics, &mut Text),
-        (seg, lit): (Rect, Rect),
-        (chosen, label, idle): (f32, &str, u32),
+        m: Metrics,
+        text: &mut Text,
+        (seg, label): (Rect, &str),
+        fg: u32,
     ) {
+        if canvas.clip.intersect(&seg).is_empty() {
+            return;
+        }
         let font = m.label_px();
-        let icon = (m.px(16.0), m.px(1.5));
-        let fade = (chosen * 255.0).round() as u32;
-        let fg = blend(idle, palette::ON_MARBLE, fade);
-        let cy = seg.y as f32 + seg.h as f32 / 2.0;
-        let gap = m.px(8.0);
-        let labelled = self.labels && chosen > 0.0;
-        let lw = if labelled {
-            text.width(label, font)
+        let icon = (m.px(16.), m.px(1.5));
+        let gap = m.px(8.);
+        let extra = if self.labels {
+            gap + text.width(label, font)
         } else {
-            0.0
+            0.
         };
-        let content = icon.0 + chosen * (gap + lw);
-        let left = seg.x as f32 + seg.w as f32 / 2.0 - content / 2.0;
-        let center = (left + icon.0 / 2.0, cy);
+        let center = (
+            seg.x as f32 + (seg.w as f32 - extra) / 2.,
+            seg.y as f32 + seg.h as f32 / 2.,
+        );
         if label == WATCH_LABEL {
             draw_icon(canvas, &eye(false), center, icon, fg);
         } else {
             cursor::icon(canvas, center, icon, fg);
         }
-        if labelled {
-            let clip = canvas.clip;
-            canvas.clip = clip.intersect(&lit);
-            let ink = blend(palette::MARBLE, palette::ON_MARBLE, fade);
-            text.draw(canvas, label, (left + icon.0 + gap).round(), cy, font, ink);
-            canvas.clip = clip;
+        if self.labels {
+            text.draw(
+                canvas,
+                label,
+                (center.0 + icon.0 / 2. + gap).round(),
+                center.1,
+                font,
+                fg,
+            );
         }
     }
 }
@@ -1808,7 +1814,11 @@ impl Banner {
         let pad = m.round(10.0);
         let gap = m.round(8.0);
         let width = area.w.saturating_sub(2 * margin);
-        let btn_h = m.round(32.0);
+        let btn_h = if with_button {
+            m.target()
+        } else {
+            m.round(32.)
+        };
         let h = btn_h + 2 * m.round(8.0);
         if width < m.round(120.0) || area.h < h + margin {
             return None;
@@ -1863,10 +1873,15 @@ impl Banner {
         let pad = m.round(14.0);
         let width = area.w.saturating_sub(2 * margin).min(m.round(550.0));
         let compact = width < m.round(420.0) || area.h < m.round(180.0);
-        let font = m.px(if compact { 13.0 } else { 16.0 });
+        let font = m.px(if compact {
+            Density::Compact
+        } else {
+            Density::Original
+        }
+        .body() as f64);
         let line_h = (font * 1.35).round() as u32;
         let action_h = if with_button {
-            m.round(64.0).min(area.h / 3) + gap
+            m.round(64.0).min(area.h / 3).max(m.target()) + gap
         } else {
             0
         };
@@ -2014,13 +2029,13 @@ impl RequestCard {
     ) -> Option<Self> {
         let margin = m.round(10.0);
         let pad = m.round(12.0);
-        let btn_h = m.round(30.0);
+        let btn_h = m.target();
         let button = if open {
             Button::HideRequest
         } else {
             Button::ShowRequest
         };
-        let btn_w = label_width(text, m, button, false);
+        let btn_w = label_width(text, m, button, false).max(m.target());
         if !open {
             let x = (content.right() - margin as i32 - btn_w as i32).max(margin as i32);
             let y = (gutter_top - btn_h as i32 - m.round(6.0) as i32).max(0);
@@ -2307,9 +2322,9 @@ pub fn draw_thumbnail_border(
     canvas.rounded_outline(bounds, metrics.px(22.0), line as f32, color, alpha);
 }
 
-/// The stack exposes only the top 32 logical pixels of a back card.
+/// The stack exposes only the top 48 logical pixels of a back card.
 /// Keep its lab ID with Hide, and the full title on the collapsed pill.
-pub const STRIP_HEIGHT: f64 = 32.0;
+pub const STRIP_HEIGHT: f64 = pickforge_ui_tokens::Spacing::TOUCH_MIN as f64;
 
 #[derive(Debug, Clone)]
 pub struct TitleStrip {
@@ -2342,7 +2357,7 @@ impl TitleStrip {
         let action = if hidden { Button::Show } else { Button::Hide };
         let margin = m.round(8.0);
         let pad = m.round(12.0);
-        let button_h = m.round(24.0);
+        let button_h = m.target();
         let button_w = button_h.min(area.w.saturating_sub(2 * margin));
         let button = Rect::new(
             area.right() - (margin + button_w) as i32,
@@ -2560,6 +2575,7 @@ mod tests {
                 assert!(plate.title.contains("desk-1a2b3c") || plate.detail == detail);
                 for (i, (_, r)) in bar.buttons.iter().enumerate() {
                     assert_eq!(r.intersect(&area), *r);
+                    assert!(r.w >= m.round(48.) && r.h >= m.round(48.));
                     if kind == BarKind::Control {
                         let top = area.bottom() - m.round(CONTROL_GUTTER as f64) as i32;
                         assert!(r.y >= top && plate.rect.y >= top);
@@ -2639,19 +2655,19 @@ mod tests {
         let dock = control.docks[0].rect;
         assert!(dock.y >= gutter && dock.bottom() <= area.bottom());
         // Settled, the actionable segment is the button; the selected one is not.
-        let (watch_seg, control_seg, lit) = w.segments(0.0);
+        let (watch_seg, control_seg, lit) = w.segments(Indicator::at(0));
         assert_eq!(watch.hit_rect(Button::TakeControl), Some(control_seg));
         assert_eq!(lit, watch_seg);
-        let (back, _, lit) = c.segments(1.0);
+        let (back, _, lit) = c.segments(Indicator::at(1));
         assert_eq!(control.hit_rect(Button::ReturnControl), Some(back));
         assert_eq!(lit.right(), c.rect.right());
         // Halfway, the segments still tile the modes and the light stays inside.
-        let (a, b, lit) = w.segments(0.5);
+        let (a, b, lit) = w.segments(Indicator::at(0).slide(1, 0.25));
         assert_eq!((a.x, a.right(), b.right()), (w.rect.x, b.x, w.rect.right()));
         assert_eq!(lit.intersect(&w.rect), lit);
         // The selected mode and the dock padding take clicks but are no button.
         let cy = lit.y as f64 + lit.h as f64 / 2.0;
-        let selected = w.segments(0.0).2;
+        let selected = w.segments(Indicator::at(0)).2;
         let (sx, sy) = (selected.x as f64 + 4.0, selected.y as f64 + 4.0);
         assert!(watch.hit(sx, sy).is_none() && watch.on_dock(sx, sy));
         let pad = watch.docks[0].rect;
@@ -2972,7 +2988,8 @@ mod tests {
         );
         assert_eq!(visible.hit(5.0, 5.0), None);
         assert_eq!(visible.caption, "desk-1a2b3c");
-        assert!(visible.rect.bottom() <= 32);
+        assert_eq!((btn_rect.w, btn_rect.h), (48, 48));
+        assert!(visible.rect.bottom() <= 48);
         let caption_end = |strip: &TitleStrip, text: &mut Text| {
             strip.rect.x as f32
                 + metrics.px(26.0)
@@ -3001,7 +3018,7 @@ mod tests {
         assert!(caption_end(&stacked, &mut text) < badge.rect.x as f32);
 
         let pill = TitleStrip::layout(
-            Rect::new(0, 0, 384, 32),
+            Rect::new(0, 0, 384, 48),
             Some(&heading),
             metrics,
             &mut text,

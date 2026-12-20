@@ -21,7 +21,7 @@ use crate::ui::{
     RequestCard, StripState, StripStatus, Text, TitleStrip, Tooltip,
 };
 use crate::{procstat, EXIT_DISPLAY, EXIT_NO_WINDOW_SYSTEM};
-use pickforge_ui_tokens::{DurationsMs, Transition};
+use pickforge_ui_tokens::{controls::Indicator, DurationsMs};
 use softbuffer::{Context, Surface};
 use std::collections::HashMap;
 use std::io;
@@ -607,10 +607,9 @@ struct App {
     /// The shown tooltip and its fade in.
     tooltip: Option<Tooltip>,
     tip_fade: HoverAnim,
-    /// The dock mode switch from watching (0.0) to controlling (1.0), and
-    /// the time it last advanced.
-    mode_switch: Transition,
-    mode_tick: Option<Instant>,
+    /// Visible indicator edges and the start time, initial edges and destination of a slide.
+    mode_switch: Indicator,
+    mode_slide: Option<(Instant, Indicator, usize)>,
     /// The control the keyboard reaches with Enter or Space while watching.
     focus: Option<Button>,
     /// True after Tab moves the focus, until the next click.
@@ -711,8 +710,8 @@ impl App {
             tip: Tip::Off,
             tooltip: None,
             tip_fade: HoverAnim::settled(0.0),
-            mode_switch: Transition::new(0.0, DurationsMs::STATE),
-            mode_tick: None,
+            mode_switch: Indicator::at(0),
+            mode_slide: None,
             focus: None,
             focus_visible: false,
             exit: None,
@@ -1019,11 +1018,11 @@ impl App {
         let heading = self.heading();
         self.strip = self.layout_strip(content, heading.as_ref());
         let top = self.metrics.round(if self.mode == Mode::Thumbnail {
-            34.0
+            ui::STRIP_HEIGHT + 2.0
         } else {
-            46.0
+            62.0
         });
-        let bottom = self.metrics.round(64.0);
+        let bottom = self.metrics.round(ui::CONTROL_GUTTER as f64);
         if self.mode == Mode::Thumbnail {
             self.layout_banner(Rect::new(
                 0,
@@ -1048,7 +1047,7 @@ impl App {
             _ if self.controller.controlling() => BarKind::Control,
             _ => BarKind::Watch { take },
         };
-        let visible = content.h >= bottom || self.mode != Mode::Thumbnail;
+        let visible = content.h >= top + bottom || self.mode != Mode::Thumbnail;
         let show_bar = !self.user_hidden
             && visible
             && !(self.mode == Mode::Thumbnail && self.banner.as_ref().is_some_and(|b| b.compact));
@@ -1837,17 +1836,30 @@ impl App {
     /// Moves the Watch and Control light toward the current mode. It
     /// continues from where it is when the mode changes again mid-way.
     fn switch_mode(&mut self, controlling: bool, now: Instant) {
-        let target = if controlling { 1.0 } else { 0.0 };
-        self.mode_switch.set_target(target, self.reduced_motion);
-        self.mode_tick = Some(now);
+        let target = usize::from(controlling);
+        if !self.reduced_motion && self.mode_slide.is_some_and(|(_, _, to)| to == target) {
+            return;
+        }
+        self.mode_slide = if self.reduced_motion || self.mode_switch == Indicator::at(target) {
+            self.mode_switch = Indicator::at(target);
+            None
+        } else {
+            Some((now, self.mode_switch, target))
+        };
     }
 
     fn tick_mode_switch(&mut self, now: Instant) -> Option<Instant> {
-        let last = self.mode_tick?;
-        let dt = now.saturating_duration_since(last).as_secs_f32() * 1000.0;
-        let changed = self.mode_switch.advance(dt, self.reduced_motion);
-        self.mode_tick = Some(now);
-        if changed {
+        let (start, from, target) = self.mode_slide?;
+        let fraction =
+            now.saturating_duration_since(start).as_secs_f32() * 1000. / DurationsMs::STATE;
+        let bounds = if self.reduced_motion || fraction >= 1. {
+            self.mode_slide = None;
+            Indicator::at(target)
+        } else {
+            from.slide(target, fraction)
+        };
+        if bounds != self.mode_switch {
+            self.mode_switch = bounds;
             if let Some(dock) = self
                 .bar
                 .as_ref()
@@ -1857,11 +1869,7 @@ impl App {
                 self.damage_rows(dock.y, dock.bottom());
             }
         }
-        if self.mode_switch.is_settled() {
-            self.mode_tick = None;
-            return None;
-        }
-        Some(now + HOVER_ANIM_FRAME)
+        self.mode_slide.map(|_| now + HOVER_ANIM_FRAME)
     }
 
     fn update_hover(&mut self) {
@@ -1875,6 +1883,13 @@ impl App {
         let hover = self.pointer.and_then(|(x, y)| self.hit(x, y));
         if hover != self.hover {
             self.hover = hover;
+            if let Some(window) = &self.window {
+                window.set_cursor(if hover.is_some() || self.mode == Mode::Thumbnail {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                });
+            }
             self.damage_all();
             let fullscreen = self.mode == Mode::Fullscreen;
             let icon = hover.filter(|&b| ui::tooltip_label(b, fullscreen).is_some());
@@ -2631,7 +2646,7 @@ impl App {
             hover: self.hover,
             pressed: self.pressed,
             elapsed,
-            mode: self.mode_switch.value(),
+            mode: self.mode_switch,
         }
     }
 
