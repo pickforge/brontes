@@ -9,12 +9,13 @@ import {
   listSessions,
   pickforgeHome,
   processIdentityMatches,
-  legacySessionsDirs,
+  legacyPickforgeHomes,
   readHumanLease,
   sessionsDir,
   startDaemon,
   stopProcessGroupVerified,
   type EnvLike,
+  type HumanLease,
 } from "@pickforge/lab-core";
 import {
   currentRemoteBuild,
@@ -49,9 +50,9 @@ export interface RemoteUrlOptions extends BaseCliOptions {
 }
 
 function isValidBuild(build: unknown): build is RemoteHubBuild {
-  const b = build as Partial<RemoteHubBuild> | null;
-  return typeof b === "object" && b !== null && typeof b.version === "string" && b.version.length <= 128
-    && typeof b.id === "string" && /^[a-f0-9]{12}$/.test(b.id);
+  if (typeof build !== "object" || build === null) return false;
+  const { version, id } = build as Partial<RemoteHubBuild>;
+  return typeof version === "string" && version.length <= 128 && /^[a-f0-9]{12}$/.test(String(id));
 }
 
 function isValidRemoteState(parsed: Partial<RemoteHubStateRecord>): parsed is RemoteHubStateRecord {
@@ -147,29 +148,38 @@ function buildLabel(build: RemoteHubBuild | undefined): string {
   return build === undefined ? "desconhecida" : `${build.version} (${build.id})`;
 }
 
+async function sessionIdsIn(dir: string): Promise<string[]> {
+  try {
+    return (await fsp.readdir(dir))
+      .map((name) => (name.endsWith(".json") ? name.slice(0, -5) : name))
+      .filter((id) => SESSION_ID_RE.test(id) && !id.includes(".."));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+function ownsLiveLease(lease: HumanLease | undefined, state: RemoteHubStateRecord): boolean {
+  if (lease === undefined || lease.ownerPid !== state.pid || isHumanLeaseStale(lease)) return false;
+  return lease.ownerStartTicks === undefined || lease.ownerStartTicks === state.startTicks;
+}
+
 /**
  * Sessions where a hub from before #672 holds live human control (HumanLease owned by its pid).
- * Reads every session directory too, so an unreadable session record cannot hide a lease.
+ * Reads every session directory of every state root, each against its own root, so a missing
+ * or unreadable session record cannot hide a lease.
  */
 async function legacyHubHumanControl(state: RemoteHubStateRecord, env: EnvLike): Promise<string[]> {
-  const ids = new Set((await listSessions(env)).map((s) => s.id));
-  for (const dir of [sessionsDir(env), ...legacySessionsDirs(env)]) {
-    try {
-      for (const name of await fsp.readdir(dir)) {
-        const id = name.endsWith(".json") ? name.slice(0, -5) : name;
-        if (SESSION_ID_RE.test(id) && !id.includes("..")) ids.add(id);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
+  const held = new Set<string>();
+  const check = async (id: string, leaseEnv: EnvLike): Promise<void> => {
+    if (ownsLiveLease(await readHumanLease(id, leaseEnv), state)) held.add(id);
+  };
+  for (const session of await listSessions(env)) await check(session.id, env);
+  for (const home of [pickforgeHome(env), ...legacyPickforgeHomes(env)]) {
+    const homeEnv: EnvLike = { ...env, BRONTES_HOME: home };
+    for (const id of await sessionIdsIn(sessionsDir(homeEnv))) await check(id, homeEnv);
   }
-  const held: string[] = [];
-  for (const id of ids) {
-    const lease = await readHumanLease(id, env);
-    if (lease === undefined || lease.ownerPid !== state.pid || isHumanLeaseStale(lease)) continue;
-    if (lease.ownerStartTicks === undefined || lease.ownerStartTicks === state.startTicks) held.push(id);
-  }
-  return held;
+  return [...held];
 }
 
 /**
