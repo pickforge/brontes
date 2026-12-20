@@ -2153,6 +2153,17 @@ impl App {
         self.keys.insert(physical, sent);
     }
 
+    fn on_focus_changed(&mut self, focused: bool) {
+        self.focused = focused;
+        if !focused {
+            self.on_focus_lost();
+        }
+        // The focus ring shows only in a focused window.
+        if self.focus_visible {
+            self.damage_all();
+        }
+    }
+
     fn on_focus_lost(&mut self) {
         self.keys.clear();
         if self.controller.controlling() {
@@ -2598,6 +2609,15 @@ impl App {
         self.src_dirty = None;
     }
 
+    fn bar_state(&self, elapsed: Option<u64>) -> BarState {
+        BarState {
+            hover: self.hover,
+            pressed: self.pressed,
+            elapsed,
+            mode: self.mode_switch.value(),
+        }
+    }
+
     /// Repaint only damaged rows, including the overlays above them.
     fn compose(&mut self, y0: i32, y1: i32, cursor: Option<Rect>) {
         let (w, h) = (self.size.width, self.size.height);
@@ -2612,6 +2632,7 @@ impl App {
         let gutter = self.control_gutter();
         let hold = gutter.and_then(|_| self.controller.hold_display(now));
         let focus_ring = self.focus_rect();
+        let bar_state = self.bar_state(hold.map(|c| c.0));
         let mut canvas = Canvas::new(&mut self.canvas, w, h, clip);
         canvas.fill(
             clip,
@@ -2664,13 +2685,7 @@ impl App {
             canvas.clip = control_clip;
         }
         if let Some(bar) = &self.bar {
-            let state = BarState {
-                hover: self.hover,
-                pressed: self.pressed,
-                elapsed: hold.map(|c| c.0),
-                mode: self.mode_switch.value(),
-            };
-            bar.draw(&mut canvas, m, &mut self.text, state);
+            bar.draw(&mut canvas, m, &mut self.text, bar_state);
         }
         if let Some(label) = status {
             let rect = ui::status_rect(frame, label, m, &mut self.text);
@@ -2808,16 +2823,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::MouseInput { state, button, .. } => self.on_mouse(state, button),
             WindowEvent::MouseWheel { delta, .. } => self.on_wheel(delta),
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
-            WindowEvent::Focused(focused) => {
-                self.focused = focused;
-                if !focused {
-                    self.on_focus_lost();
-                }
-                // The focus ring shows only in a focused window.
-                if self.focus_visible {
-                    self.damage_all();
-                }
-            }
+            WindowEvent::Focused(focused) => self.on_focus_changed(focused),
             WindowEvent::Ime(Ime::Commit(text)) => {
                 if is_text(&text) {
                     self.forward(|i| i.type_text(&text));
