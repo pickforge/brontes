@@ -8,19 +8,13 @@
 <script type="module" src="/assets/remote.js"></script>
 </head>
 <body data-mode="watch">
-  <header id="topbar">
-    <button id="btn-sessions" type="button" class="pill" title="Sessões">
-      <span id="status-dot" class="dot"></span>
-      <span id="session-label">Brontes</span>
+  <div id="top-float" class="top-float" hidden>
+    <div id="banner" class="banner" hidden role="status" aria-live="polite"></div>
+    <button id="btn-zoom-reset" type="button" class="float-chip zoom-chip" hidden aria-label="Redefinir zoom para 100%">
+      <span id="zoom-label">100%</span>
+      <span class="zoom-reset-hint">Redefinir</span>
     </button>
-    <div class="bar-actions">
-      <button id="btn-pointer-mode" type="button" class="pill ghost" hidden>Toque</button>
-      <button id="btn-keyboard" type="button" class="pill ghost" hidden>Teclado</button>
-      <button id="btn-control" type="button" class="pill ember" disabled>Assumir controle</button>
-    </div>
-  </header>
-
-  <div id="banner" class="banner" hidden role="status" aria-live="polite"></div>
+  </div>
 
   <main id="stage" tabindex="0" aria-label="Tela da sessão Brontes">
     <div id="viewport">
@@ -29,48 +23,112 @@
       <div id="pulse-ring" hidden></div>
     </div>
     <div id="empty-state" class="empty-state">
-      <p id="empty-text">Conectando ao Brontes…</p>
-      <div class="empty-actions">
-        <button id="btn-empty-reconnect" type="button" class="pill ember" hidden>Reconectar</button>
-        <button id="btn-empty-create" type="button" class="pill ember" hidden>Abrir navegador no Lab</button>
+      <div class="empty-card">
+        <p id="empty-text">Conectando ao Brontes…</p>
+        <div class="empty-actions">
+          <button id="btn-empty-reconnect" type="button" class="pill marble" hidden>Reconectar</button>
+          <button id="btn-empty-create" type="button" class="pill marble" hidden>Abrir navegador no Lab</button>
+        </div>
       </div>
     </div>
   </main>
 
-  <section id="kbd-bar" class="kbd-bar" hidden>
-    <form id="compose-form" class="compose-row">
-      <input id="compose-input" type="text" autocomplete="off" autocapitalize="none" placeholder="Digite ou cole texto para enviar…">
-      <button id="btn-paste" type="button" class="pill ghost">Colar</button>
-      <button type="submit" class="pill ember">Enviar</button>
-    </form>
-    <div id="quick-keys" class="quick-keys">
-      <button type="button" data-key="Escape">Esc</button>
-      <button type="button" data-key="Tab">Tab</button>
-      <button type="button" data-key="Return">Enter</button>
-      <button type="button" data-key="BackSpace">Apagar</button>
-      <button type="button" data-key="Left">←</button>
-      <button type="button" data-key="Up">↑</button>
-      <button type="button" data-key="Down">↓</button>
-      <button type="button" data-key="Right">→</button>
-      <button type="button" data-key="Alt+Left">Voltar</button>
-      <button type="button" data-key="Ctrl+l">Barra URL</button>
-      <button type="button" data-key="Ctrl+c">Copiar</button>
-      <button type="button" data-key="Ctrl+v">Ctrl+V</button>
-      <button type="button" data-key="Ctrl+w">Fechar aba</button>
+  <section id="kbd-bar" class="kbd-sheet" hidden aria-label="Controles de teclado">
+    <div class="kbd-sheet-inner">
+      <form id="compose-form" class="compose-row">
+        <input id="compose-input" type="text" autocomplete="off" autocapitalize="none" placeholder="Digite ou cole texto para enviar…" aria-label="Texto para enviar à sessão">
+        <button id="btn-paste" type="button" class="pill surface">Colar</button>
+        <button type="submit" class="pill marble">Enviar</button>
+      </form>
+      <div id="quick-keys" class="quick-keys" role="group" aria-label="Teclas rápidas">
+        <button type="button" data-key="Escape">Esc</button>
+        <button type="button" data-key="Tab">Tab</button>
+        <button type="button" data-key="Return">Enter</button>
+        <button type="button" data-key="BackSpace">Apagar</button>
+        <button type="button" data-key="Left" aria-label="Seta esquerda">←</button>
+        <button type="button" data-key="Up" aria-label="Seta acima">↑</button>
+        <button type="button" data-key="Down" aria-label="Seta abaixo">↓</button>
+        <button type="button" data-key="Right" aria-label="Seta direita">→</button>
+        <button type="button" data-key="Alt+Left">Voltar</button>
+        <button type="button" data-key="Ctrl+l">Barra URL</button>
+        <button type="button" data-key="Ctrl+c">Copiar</button>
+        <button type="button" data-key="Ctrl+v">Ctrl+V</button>
+        <button type="button" data-key="Ctrl+w">Fechar aba</button>
+      </div>
     </div>
   </section>
 
-  <aside id="drawer" class="drawer" hidden>
+  <nav id="dock-gutter" class="dock-gutter" aria-label="Controles da sessão">
+    <button id="btn-sessions" type="button" class="float-plate" title="Sessões do Lab" aria-haspopup="dialog" aria-expanded="false" aria-controls="drawer">
+      <span id="status-dot" class="dot" aria-hidden="true"></span>
+      <span class="plate-text">
+        <span id="session-label" class="plate-title">Brontes</span>
+        <span id="session-meta" class="plate-sub">Conectando…</span>
+      </span>
+      <svg class="icon plate-chevron" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M4.5 6.25 8 9.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>
+
+    <div id="control-dock" class="float-dock">
+      <div id="dock-tools" class="dock-tools" hidden>
+        <button id="btn-pointer-mode" type="button" class="dock-btn" data-pointer-mode="touch" aria-pressed="false" title="Modo de toque direto" aria-label="Modo de toque direto">
+          <svg class="icon icon-touch" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+            <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2.5 2"/>
+          </svg>
+          <svg class="icon icon-cursor" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3.5 2.5 12.5 8l-4.2 1.1L7 13.5 3.5 2.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+          </svg>
+          <span class="dock-btn-label" id="pointer-mode-label">Toque</span>
+        </button>
+        <button id="btn-keyboard" type="button" class="dock-btn" aria-pressed="false" aria-controls="kbd-bar" title="Abrir teclado" aria-label="Teclado">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="2" y="4" width="12" height="8" rx="1.75" fill="none" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M4.5 7h1M7.5 7h1M10.5 7h1M5.5 9.75h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <span class="dock-btn-label">Teclado</span>
+        </button>
+        <span class="dock-divider" aria-hidden="true"></span>
+      </div>
+
+      <div id="mode-switch" class="mode-switch" role="group" aria-label="Modo da sessão">
+        <span id="mode-indicator" class="mode-indicator" aria-hidden="true"></span>
+        <button id="btn-mode-watch" type="button" class="mode-seg" aria-pressed="true" disabled title="Modo Assistir" aria-label="Assistir">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M1.75 8S4.2 3.75 8 3.75 14.25 8 14.25 8 11.8 12.25 8 12.25 1.75 8 1.75 8Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+            <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          </svg>
+          <span class="mode-label">Assistir</span>
+        </button>
+        <button id="btn-mode-control" type="button" class="mode-seg" aria-pressed="false" disabled title="Assumir controle" aria-label="Controlar">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3.5 2.5 12.5 8l-4.2 1.1L7 13.5 3.5 2.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+          </svg>
+          <span class="mode-label">Controlar</span>
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <aside id="drawer" class="drawer" hidden role="dialog" aria-modal="true" aria-labelledby="drawer-title">
     <div class="drawer-panel">
       <div class="drawer-header">
-        <strong>Sessões do Lab</strong>
-        <button id="btn-drawer-close" type="button" class="pill ghost">Fechar</button>
+        <div class="drawer-heading">
+          <strong id="drawer-title">Sessões do Lab</strong>
+          <span id="drawer-count" class="drawer-count">0 ativas</span>
+        </div>
+        <button id="btn-drawer-close" type="button" class="icon-close" aria-label="Fechar painel de sessões" title="Fechar (Esc)">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
       </div>
       <form id="new-session-form" class="new-session">
-        <input id="new-url" type="url" placeholder="https://… (opcional)">
+        <input id="new-url" type="url" placeholder="https://… (opcional)" aria-label="URL inicial opcional">
         <div class="new-session-actions">
-          <button type="submit" data-type="browser" class="pill ember">Novo navegador</button>
-          <button type="button" id="btn-new-desktop" class="pill ghost">Novo desktop</button>
+          <button type="submit" data-type="browser" class="pill marble">Novo navegador</button>
+          <button type="button" id="btn-new-desktop" class="pill surface">Novo desktop</button>
         </div>
       </form>
       <ul id="session-list" class="session-list"></ul>
