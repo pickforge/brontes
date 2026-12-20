@@ -1,11 +1,9 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   callSessionAndroidDaemon,
   destroyAndroidSession,
@@ -49,6 +47,7 @@ import {
   timingSafeTokenEqual,
   currentRemoteBuild,
   DRAIN_TTL_MS,
+  resolveRemotePageDir,
   type RemoteInputAction,
   type RemoteSessionSummary,
 } from "./contract.js";
@@ -94,15 +93,6 @@ interface SessionGrant {
 interface AssetEntry {
   data: Buffer;
   contentType: string;
-}
-
-export function resolveRemotePageDir(moduleUrl: string = import.meta.url): string {
-  const here = path.dirname(fileURLToPath(moduleUrl));
-  const bundled = path.join(here, "remote", "page");
-  if (fs.existsSync(path.join(bundled, "index.html"))) return bundled;
-  const sibling = path.join(here, "page");
-  if (fs.existsSync(path.join(sibling, "index.html"))) return sibling;
-  return path.resolve(here, "..", "remote", "page");
 }
 
 async function loadPageAssets(pageDir: string): Promise<Map<string, AssetEntry>> {

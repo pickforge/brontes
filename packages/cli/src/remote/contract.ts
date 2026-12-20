@@ -40,7 +40,7 @@ export const TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
 /** Build that runs a hub. Hubs from before #672 have none and count as another build. */
 export interface RemoteHubBuild {
   version: string;
-  /** Hash of the resolved CLI entry path and of the Remote Hub module contents. */
+  /** Hash of the resolved CLI entry path, the Remote Hub code and its page assets. */
   id: string;
 }
 
@@ -59,14 +59,37 @@ const cliVersion = (() => {
   catch { return (require("../../package.json") as { version: string }).version; }
 })();
 
+export const REMOTE_PAGE_FILES = ["index.html", "remote.js", "remote.css"] as const;
+
+export function resolveRemotePageDir(moduleUrl: string = import.meta.url): string {
+  const here = path.dirname(fileURLToPath(moduleUrl));
+  const bundled = path.join(here, "remote", "page");
+  if (fs.existsSync(path.join(bundled, "index.html"))) return bundled;
+  const sibling = path.join(here, "page");
+  if (fs.existsSync(path.join(sibling, "index.html"))) return sibling;
+  return path.resolve(here, "..", "remote", "page");
+}
+
+function remoteSourceFiles(): string[] {
+  const moduleFile = fileURLToPath(import.meta.url);
+  // A bundle chunk names the chunks it imports by content hash; from source, read every remote module.
+  if (!moduleFile.endsWith(".ts")) return [moduleFile];
+  const dir = path.dirname(moduleFile);
+  try {
+    return fs.readdirSync(dir).filter((f) => f.endsWith(".ts")).sort().map((f) => path.join(dir, f));
+  } catch {
+    return [moduleFile];
+  }
+}
+
 export function currentRemoteBuild(entry: string | undefined = process.argv[1]): RemoteHubBuild {
   const hash = createHash("sha256");
-  const resolve = (file: string): string => {
-    try { return fs.realpathSync(file); } catch { return file; }
-  };
-  hash.update(resolve(entry ?? "")).update("\0");
-  // In a bundle this is the chunk that holds this module; from source, this file.
-  try { hash.update(fs.readFileSync(fileURLToPath(import.meta.url))); } catch { /* path only */ }
+  try { hash.update(fs.realpathSync(entry ?? "")); } catch { hash.update(entry ?? ""); }
+  const pageDir = resolveRemotePageDir();
+  for (const file of [...remoteSourceFiles(), ...REMOTE_PAGE_FILES.map((f) => path.join(pageDir, f))]) {
+    hash.update("\0").update(file).update("\0");
+    try { hash.update(fs.readFileSync(file)); } catch { /* a missing file counts by path */ }
+  }
   return { version: cliVersion, id: hash.digest("hex").slice(0, 12) };
 }
 

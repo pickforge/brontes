@@ -9,6 +9,7 @@ import {
   listSessions,
   pickforgeHome,
   processIdentityMatches,
+  legacySessionsDirs,
   readHumanLease,
   sessionsDir,
   startDaemon,
@@ -152,13 +153,15 @@ function buildLabel(build: RemoteHubBuild | undefined): string {
  */
 async function legacyHubHumanControl(state: RemoteHubStateRecord, env: EnvLike): Promise<string[]> {
   const ids = new Set((await listSessions(env)).map((s) => s.id));
-  try {
-    for (const name of await fsp.readdir(sessionsDir(env))) {
-      const id = name.endsWith(".json") ? name.slice(0, -5) : name;
-      if (SESSION_ID_RE.test(id) && !id.includes("..")) ids.add(id);
+  for (const dir of [sessionsDir(env), ...legacySessionsDirs(env)]) {
+    try {
+      for (const name of await fsp.readdir(dir)) {
+        const id = name.endsWith(".json") ? name.slice(0, -5) : name;
+        if (SESSION_ID_RE.test(id) && !id.includes("..")) ids.add(id);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const held: string[] = [];
   for (const id of ids) {
