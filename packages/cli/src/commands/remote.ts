@@ -5,8 +5,8 @@ import http from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  HUMAN_LEASE_FILE,
   isHumanLeaseStale,
-  listSessions,
   pickforgeHome,
   processIdentityMatches,
   legacyPickforgeHomes,
@@ -148,15 +148,18 @@ function buildLabel(build: RemoteHubBuild | undefined): string {
   return build === undefined ? "desconhecida" : `${build.version} (${build.id})`;
 }
 
-async function sessionIdsIn(dir: string): Promise<string[]> {
+/** Session directories that hold a human lease file. Orphaned directories without one are skipped. */
+async function leaseSessionIdsIn(dir: string): Promise<string[]> {
+  let names: string[];
   try {
-    return (await fsp.readdir(dir))
-      .map((name) => (name.endsWith(".json") ? name.slice(0, -5) : name))
-      .filter((id) => SESSION_ID_RE.test(id) && !id.includes(".."));
+    names = await fsp.readdir(dir);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
+  const ids = names.filter((id) => SESSION_ID_RE.test(id) && !id.includes(".."));
+  const present = await Promise.all(ids.map((id) => fsp.lstat(path.join(dir, id, HUMAN_LEASE_FILE)).then(() => true, () => false)));
+  return ids.filter((_, i) => present[i]);
 }
 
 function ownsLiveLease(lease: HumanLease | undefined, state: RemoteHubStateRecord): boolean {
@@ -166,20 +169,19 @@ function ownsLiveLease(lease: HumanLease | undefined, state: RemoteHubStateRecor
 
 /**
  * Sessions where a hub from before #672 holds live human control (HumanLease owned by its pid).
- * Reads every session directory of every state root, each against its own root, so a missing
- * or unreadable session record cannot hide a lease.
+ * Reads the lease file of every session directory of every state root, each against its own
+ * root, so a missing or unreadable session record cannot hide a lease. A lease file that
+ * cannot be read fails the check.
  */
 async function legacyHubHumanControl(state: RemoteHubStateRecord, env: EnvLike): Promise<string[]> {
-  const held = new Set<string>();
-  const check = async (id: string, leaseEnv: EnvLike): Promise<void> => {
-    if (ownsLiveLease(await readHumanLease(id, leaseEnv), state)) held.add(id);
-  };
-  for (const session of await listSessions(env)) await check(session.id, env);
+  const held: string[] = [];
   for (const home of [pickforgeHome(env), ...legacyPickforgeHomes(env)]) {
     const homeEnv: EnvLike = { ...env, BRONTES_HOME: home };
-    for (const id of await sessionIdsIn(sessionsDir(homeEnv))) await check(id, homeEnv);
+    for (const id of await leaseSessionIdsIn(sessionsDir(homeEnv))) {
+      if (ownsLiveLease(await readHumanLease(id, homeEnv), state)) held.push(id);
+    }
   }
-  return [...held];
+  return held;
 }
 
 /**

@@ -221,7 +221,8 @@ describe("brontes-lab remote commands", () => {
       expect(last().installedBuild.version).toMatch(/^\d+\.\d+\.\d+/);
 
       // A human lease held by another process does not block the restart.
-      daemon.list.mockResolvedValue([{ id: "desk-1" }]);
+      fs.mkdirSync(path.join(home, "sessions", "desk-1"), { recursive: true });
+      fs.writeFileSync(path.join(home, "sessions", "desk-1", "human.lease.json"), "{}");
       daemon.lease.mockResolvedValue(humanLease(1, 1));
       restartOnStop(old);
       expect(await runRemoteStart({ json: true }, env)).toBe(0);
@@ -244,8 +245,14 @@ describe("brontes-lab remote commands", () => {
     it("refuses to restart while the old hub holds human control", async () => {
       const { hub, state } = await legacyHub();
       // The lease is found from the session directory even when the session record is unreadable.
+      // An orphaned directory without a lease file is skipped, even if reading it would throw.
       fs.mkdirSync(path.join(home, "sessions", "desk-1"), { recursive: true });
-      daemon.lease.mockImplementation(async (id: string) => id === "desk-1" ? humanLease(state.pid, state.startTicks) : undefined);
+      fs.writeFileSync(path.join(home, "sessions", "desk-1", "human.lease.json"), "{}");
+      fs.mkdirSync(path.join(home, "sessions", "orphan-1"), { recursive: true });
+      daemon.lease.mockImplementation(async (id: string) => {
+        if (id === "orphan-1") throw new Error("Takeover coordination identity changed");
+        return id === "desk-1" ? humanLease(state.pid, state.startTicks) : undefined;
+      });
       expect(await runRemoteStart({}, env)).toBe(1);
       expect(err.at(-1)).toContain("controle humano em desk-1");
       expect(await runRemoteUrl({}, env)).toBe(1);
