@@ -590,6 +590,24 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
     return { ...g, cookie };
   }
 
+  it("accepts the T3 localhost preview only on the Hub port with a matching browser origin", async () => {
+    const { hub } = await setup();
+    const host = `localhost:${hub.port}`;
+    const preview = { Host: host, Origin: `http://${host}` };
+    const mismatch = { Host: host, Origin: `http://127.0.0.1:${hub.port}` };
+    const page = "/s/brow-abc123";
+    for (const other of [`localhost:${hub.port - 1}`, `sub.localhost:${hub.port}`]) {
+      expect((await httpReq(hub.port, "GET", page, { Host: other })).status).toBe(403);
+    }
+    expect((await httpReq(hub.port, "GET", page, { Host: host })).status).toBe(200);
+
+    const { code } = hub.mintLaunchCode({ sessionId: "brow-abc123" });
+    expect((await httpReq(hub.port, "POST", "/api/launch/exchange", mismatch, { code })).status).toBe(403);
+    expect((await httpReq(hub.port, "POST", "/api/launch/exchange", preview, { code })).status).toBe(200);
+    expect(await upgradeStatus(hub, "/ws/sessions/brow-abc123", mismatch)).toBe(403);
+    expect(await upgradeStatus(hub, "/ws/sessions/brow-abc123", preview)).toBe(101);
+  });
+
   it("serves static assets, health and rejects bad routes and bodies", async () => {
     const { hub } = await setup();
     expect((await api(hub, "GET", "/s/brow-abc123", undefined, {})).status).toBe(200);
