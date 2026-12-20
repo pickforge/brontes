@@ -1,8 +1,8 @@
 //! Floating controls and software drawing. Geist and Geist Mono use
 //! assets/OFL.txt. GFS Didot uses ui/OFL-Didot.txt.
-mod bust;
 pub(crate) mod cursor;
 pub mod mobile_cursor;
+pub(crate) mod radar;
 
 use crate::fallback::Fallback;
 use crate::geometry::Rect;
@@ -1056,7 +1056,7 @@ impl Nameplate {
         let size = m.round(if self.human { 24.0 } else { 32.0 });
         let cy = r.y + r.h as i32 / 2;
         let crop = Rect::new(r.x + m.round(9.0) as i32, cy - size as i32 / 2, size, size);
-        bust::draw(canvas, crop, false, 0);
+        radar::badge(canvas, crop);
         let x = crop.right() as f32 + m.px(6.0);
         let font = if self.human { text.mono } else { text.didot };
         let px = m.px(if self.human { 12.0 } else { 17.0 });
@@ -1873,8 +1873,8 @@ impl Banner {
         if width < m.round(128.0) || area.h < 2 * pad + line_h + action_h {
             return None;
         }
-        let bust_w = m.round(160.0).min(width / 3).min(area.h * 5 / 6);
-        let card_w = width - bust_w - gap;
+        let portrait_w = m.round(160.0).min(width / 3).min(area.h * 6 / 5);
+        let card_w = width - portrait_w - gap;
         let max_lines = ((area.h - action_h - 2 * pad) / line_h).min(BANNER_LINES as u32);
         let lines = wrap(
             &text.displayable(message),
@@ -1885,7 +1885,12 @@ impl Banner {
         let card_h = 2 * pad + line_h * lines.len().max(1) as u32;
         let x = area.x + ((area.w - width) / 2) as i32;
         let cy = area.y + area.h as i32 / 2;
-        let portrait = Rect::new(x, cy - (bust_w * 6 / 10) as i32, bust_w, bust_w * 6 / 5);
+        let portrait = Rect::new(
+            x,
+            cy - (portrait_w * 5 / 12) as i32,
+            portrait_w,
+            portrait_w * 5 / 6,
+        );
         let bubble = Rect::new(
             portrait.right() + gap as i32,
             cy - ((card_h + action_h) / 2) as i32,
@@ -1929,7 +1934,7 @@ impl Banner {
         step: u64,
     ) {
         if !self.compact {
-            bust::draw(canvas, self.portrait, true, step);
+            radar::attention(canvas, self.portrait, step);
         }
         let b = self.bubble;
         canvas.float(b, m.px(20.0), palette::SURFACE_2);

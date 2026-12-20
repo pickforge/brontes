@@ -189,6 +189,27 @@ fn thumbnail_keeps_the_title_strip_above_an_attention_banner() {
 }
 
 #[test]
+fn radar_settles_once_and_skips_the_gesture_with_reduced_motion() {
+    for reduced in [false, true] {
+        let mut app = app();
+        app.mode = Mode::Expanded;
+        app.reduced_motion = reduced;
+        app.size = PhysicalSize::new(900, 600);
+        app.on_command(Command::Attention {
+            message: "Review".into(),
+        });
+        assert!(!app.banner.as_ref().unwrap().compact);
+        let tick = app.next_step;
+        assert_eq!(app.tick_presence(tick).is_none(), reduced);
+        assert_eq!(app.step, if reduced { ui::radar::LAST } else { 1 });
+        app.relayout();
+        app.tick_presence(tick + Duration::from_secs(2));
+        assert_eq!(app.step, ui::radar::LAST);
+        assert!(app.tick_presence(tick + Duration::from_secs(3)).is_none());
+    }
+}
+
+#[test]
 fn hover_starts_only_after_motion_away_from_the_entry_point() {
     let mut app = app();
     // A card that folds under a still pointer gets an entry and a motion there.
