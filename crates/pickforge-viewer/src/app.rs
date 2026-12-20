@@ -1166,6 +1166,7 @@ impl App {
 
     fn layout_banner(&mut self, content: Rect) {
         let with_button = self.controller.can_take();
+        let showing = self.banner.as_ref().is_some_and(|b| !b.compact);
         self.banner = match self.controller.attention() {
             Some(message) if !self.controller.controlling() && !self.user_hidden => {
                 if self.mode == Mode::Thumbnail {
@@ -1182,6 +1183,14 @@ impl App {
             }
             _ => None,
         };
+        if !showing && self.banner.as_ref().is_some_and(|b| !b.compact) {
+            self.step = if self.reduced_motion {
+                ui::radar::LAST
+            } else {
+                0
+            };
+            self.next_step = Instant::now() + ui::radar::INTERVAL;
+        }
     }
 
     fn update_pause(&mut self) {
@@ -2501,15 +2510,23 @@ impl App {
         if self.control.is_paused() || (!self.controller.controlling() && self.banner.is_none()) {
             return None;
         }
-        if now >= self.next_step {
-            self.next_step = now + Duration::from_millis(125);
-            self.step += 1;
-            if let Some(b) = &self.banner {
-                self.damage_rows(b.rect.y, b.rect.bottom());
-            } else {
-                let h = self.size.height as i32;
-                self.damage_rows(h - self.metrics.round(72.0) as i32, h);
+        if let Some(b) = &self.banner {
+            if b.compact || self.step >= ui::radar::LAST {
+                return None;
             }
+            if now >= self.next_step {
+                // Radar's 1820 ms gesture, sampled at 30 intervals.
+                let interval = ui::radar::INTERVAL;
+                let steps =
+                    1 + now.duration_since(self.next_step).as_micros() / interval.as_micros();
+                self.step = (self.step + steps as u64).min(ui::radar::LAST);
+                self.next_step += interval * steps as u32;
+                self.damage_rows(b.rect.y, b.rect.bottom());
+            }
+        } else if now >= self.next_step {
+            self.next_step = now + Duration::from_millis(125);
+            let h = self.size.height as i32;
+            self.damage_rows(h - self.metrics.round(72.0) as i32, h);
         }
         Some(self.next_step)
     }
