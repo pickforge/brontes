@@ -13,6 +13,7 @@ import {
   type EnvLike,
   type ProcessIdentity,
 } from "@pickforge/lab-core";
+import { CONTAINER_PROFILE_DIR, isContainerIsolated } from "./container.js";
 import { SANDBOX_PROFILE_DIR } from "./sandbox.js";
 
 export const BROWSER_PROFILE_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -23,9 +24,17 @@ export function validateBrowserProfileName(name: string): void {
   }
 }
 
-export function browserProfileDir(name: string, env: EnvLike = process.env): string {
+type ProfileStore = "host" | "container";
+
+function storeDirectory(store: ProfileStore): string {
+  if (store === "host") return "profiles";
+  if (store === "container") return "container-profiles";
+  throw new Error("Invalid browser profile store");
+}
+
+export function browserProfileDir(name: string, env: EnvLike = process.env, store: ProfileStore = "host"): string {
   validateBrowserProfileName(name);
-  return path.join(pickforgeHome(env), "profiles", name);
+  return path.join(pickforgeHome(env), storeDirectory(store), name);
 }
 
 interface ProfileOwner {
@@ -56,10 +65,10 @@ function assertPrivate(dir: DirHandle): void {
   }
 }
 
-async function openPrivateProfiles(base: DirHandle, create: boolean): Promise<DirHandle> {
+async function openPrivateProfiles(base: DirHandle, create: boolean, directory: string): Promise<DirHandle> {
   const root = create
-    ? await base.ensureChildDir("profiles", 0o700)
-    : await base.openChild("profiles");
+    ? await base.ensureChildDir(directory, 0o700)
+    : await base.openChild(directory);
   try {
     assertPrivate(root);
     return root;
@@ -69,7 +78,8 @@ async function openPrivateProfiles(base: DirHandle, create: boolean): Promise<Di
   }
 }
 
-async function openProfiles(env: EnvLike, create: boolean): Promise<DirHandle | undefined> {
+async function openProfiles(env: EnvLike, create: boolean, store: ProfileStore): Promise<DirHandle | undefined> {
+  const directory = storeDirectory(store);
   const home = pickforgeHome(env);
   if (create) await fs.promises.mkdir(home, { recursive: true, mode: 0o700 });
   let base: DirHandle;
@@ -83,11 +93,11 @@ async function openProfiles(env: EnvLike, create: boolean): Promise<DirHandle | 
     if (base.stat.uid !== process.getuid?.() || (base.stat.mode & 0o022) !== 0) {
       throw new Error(`Refusing unsafe browser profile parent: ${home}`);
     }
-    return await openPrivateProfiles(base, create);
+    return await openPrivateProfiles(base, create, directory);
   } catch (error) {
     if (!create && errno(error) === "ENOENT") return undefined;
     // DirHandle translates missing directory errors. Check via the pinned parent.
-    if (!create && await base.lstatChild("profiles") === undefined) return undefined;
+    if (!create && await base.lstatChild(directory) === undefined) return undefined;
     throw error;
   } finally {
     await base.close();
@@ -149,6 +159,8 @@ async function ownerAlive(owner: ProfileOwner, env: EnvLike): Promise<boolean> {
   if (processIdentityMatches(owner.process)) return true;
   // A CLI can exit while its detached browser and display still run.
   const record = await getSession(owner.sessionId, env);
+  // Docker can outlive both host processes. Only typed teardown can confirm removal.
+  if (record !== undefined && isContainerIsolated(record)) return true;
   return recordedProcessAlive(record?.browser?.browserPid, record?.browser?.browserStartTimeTicks) ||
     recordedProcessAlive(record?.desktop?.xvfbPid, record?.desktop?.xvfbStartTimeTicks);
 }
@@ -165,11 +177,13 @@ function recordedProcessAlive(pid: number | undefined, startTicks: number | unde
 /**
  * Whether a host process argv holds `profileDir`, either directly as host
  * Chrome (`--user-data-dir=<dir>`) or via a sandbox bind mount
- * (`--bind <dir> /home/lab-profile`).
+ * (`--bind <dir> /home/lab-profile`) or a Docker profile mount.
  */
 export function argvUsesBrowserProfile(tokens: readonly string[], profileDir: string): boolean {
   if (tokens.includes(`--user-data-dir=${profileDir}`)) return true;
-  for (let i = 0; i + 2 < tokens.length; i += 1) {
+  const mount = `type=bind,source=${profileDir},target=${CONTAINER_PROFILE_DIR}`;
+  for (let i = 0; i + 1 < tokens.length; i += 1) {
+    if (tokens[i] === "--mount" && tokens[i + 1] === mount) return true;
     if (tokens[i] === "--bind" && tokens[i + 1] === profileDir && tokens[i + 2] === SANDBOX_PROFILE_DIR) {
       return true;
     }
@@ -272,7 +286,7 @@ async function acquire(root: DirHandle, name: string, sessionId: string, env: En
         throw new Error(`Browser profile "${name}" is held by session ${current.sessionId}`);
       }
       try {
-        await assertNoProfileProcess(browserProfileDir(name, env));
+        await assertNoProfileProcess(path.join(root.dir, name));
       } catch (error) {
         throw new Error(`Browser profile "${name}" is held by session ${current.sessionId}: ${(error as Error).message}`, { cause: error });
       }
@@ -312,9 +326,9 @@ async function clearSingletons(dir: DirHandle, profileName: string): Promise<voi
 }
 
 /** A dead creator cannot finish a partially published startup. Typed teardown must recover it. */
-export async function abandonedBrowserProfileStartup(name: string, env: EnvLike): Promise<string | undefined> {
+export async function abandonedBrowserProfileStartup(name: string, env: EnvLike, store: ProfileStore = "host"): Promise<string | undefined> {
   validateBrowserProfileName(name);
-  const root = await openProfiles(env, false);
+  const root = await openProfiles(env, false, store);
   if (root === undefined) return undefined;
   try {
     const owner = await readOwner(root, name);
@@ -327,23 +341,23 @@ export async function abandonedBrowserProfileStartup(name: string, env: EnvLike)
 }
 
 /** Claim before starting any browser process. The hold survives the creating CLI. */
-export async function claimBrowserProfile(name: string, sessionId: string, env: EnvLike): Promise<string> {
+export async function claimBrowserProfile(name: string, sessionId: string, env: EnvLike, store: ProfileStore = "host"): Promise<string> {
   validateBrowserProfileName(name);
-  const root = (await openProfiles(env, true))!;
+  const root = (await openProfiles(env, true, store))!;
   let held = false;
   try {
     await acquire(root, name, sessionId, env);
     held = true;
     const dir = await openProfile(root, name, true);
     try {
-      await assertNoProfileProcess(browserProfileDir(name, env));
+      await assertNoProfileProcess(path.join(root.dir, name));
       await clearSingletons(dir, name);
       const now = new Date();
       await fs.promises.utimes(dir.resolve(), now, now);
     } finally {
       await dir.close();
     }
-    return browserProfileDir(name, env);
+    return path.join(root.dir, name);
   } catch (error) {
     if (held) await releaseOwner(root, name, sessionId);
     throw error;
@@ -358,9 +372,9 @@ async function releaseOwner(root: DirHandle, name: string, sessionId: string): P
 }
 
 /** Only call after typed teardown confirms all owned processes have stopped. */
-export async function releaseBrowserProfile(name: string, sessionId: string, env: EnvLike): Promise<void> {
+export async function releaseBrowserProfile(name: string, sessionId: string, env: EnvLike, store: ProfileStore = "host"): Promise<void> {
   validateBrowserProfileName(name);
-  const root = await openProfiles(env, false);
+  const root = await openProfiles(env, false, store);
   if (root === undefined) return;
   try {
     await releaseOwner(root, name, sessionId);
@@ -403,8 +417,8 @@ async function readProfileEntry(root: DirHandle, name: string, env: EnvLike): Pr
   }
 }
 
-export async function listBrowserProfiles(env: EnvLike = process.env): Promise<BrowserProfileEntry[]> {
-  const root = await openProfiles(env, false);
+export async function listBrowserProfiles(env: EnvLike = process.env, store: ProfileStore = "host"): Promise<BrowserProfileEntry[]> {
+  const root = await openProfiles(env, false, store);
   if (root === undefined) return [];
   try {
     const profiles: BrowserProfileEntry[] = [];
@@ -423,9 +437,9 @@ export async function listBrowserProfiles(env: EnvLike = process.env): Promise<B
   }
 }
 
-export async function deleteBrowserProfile(name: string, env: EnvLike = process.env): Promise<void> {
+export async function deleteBrowserProfile(name: string, env: EnvLike = process.env, store: ProfileStore = "host"): Promise<void> {
   validateBrowserProfileName(name);
-  const root = await openProfiles(env, false);
+  const root = await openProfiles(env, false, store);
   if (root === undefined) throw new Error(`Browser profile not found: ${name}`);
   const sessionId = `profile-delete-${randomUUID()}`;
   let held = false;
@@ -435,7 +449,7 @@ export async function deleteBrowserProfile(name: string, env: EnvLike = process.
     held = true;
     const dir = await openProfile(root, name, false);
     try {
-      await assertNoProfileProcess(browserProfileDir(name, env));
+      await assertNoProfileProcess(path.join(root.dir, name));
       await clearSingletons(dir, name);
       // rm never follows symlinks in the tree. The parent is pinned and private.
       await fs.promises.rm(root.resolve(name), { recursive: true });

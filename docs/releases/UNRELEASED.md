@@ -20,8 +20,9 @@
   instead of failing. Sandbox and container sessions see no GPU and keep WebGL off. (#635)
 - `session create --type browser --isolation container` runs Chrome in a hardened Docker
   container with its own sandbox. The display, the native viewer, Take control and
-  DevTools stay on the host. The first run builds the browser image. Named profiles are
-  not supported in this mode yet. (#621)
+  DevTools stay on the host. The first run builds the browser image. Named profiles keep
+  their logins separate from host profiles. Use `--isolation container` with
+  `profile list` or `profile delete` to manage Docker profiles. (#621)
 - `session create --type browser` and `identity create` accept
   `--egress proxy:<http|https|socks5>://<host>:<port>` with an optional private
   `--proxy-auth-file` (one `user:password` line, mode 0600). The browser runs in a

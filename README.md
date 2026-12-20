@@ -677,7 +677,12 @@ live in `~/.pickforge/lab/profiles/<name>` under the same `PICKFORGE_HOME` overr
 sessions. Names must match `[a-z0-9][a-z0-9-]{0,31}`. Profile directories use mode `0700`;
 Pickforge refuses symlinks, foreign owners, and group or other permission bits.
 
-Only one live session can hold a profile at a time (a refusal names the holding session).
+With `--isolation container`, Chromium stores named profiles in
+`$PICKFORGE_HOME/container-profiles/<name>`. Host and sandbox sessions keep using
+`profiles/<name>`. The same name can run in both stores without sharing logins or locks.
+Add `--isolation container` to `profile list` or `profile delete` to select the Docker store.
+
+Only one live session per store can hold a profile at a time (a refusal names the holding session).
 Teardown and crash recovery keep named profiles; sessions without `--profile` keep
 ephemeral profiles. Stale Chrome singleton files are cleared only after the old owner is
 confirmed dead.
