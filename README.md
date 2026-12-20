@@ -12,6 +12,7 @@ The Rust CLI runs on Linux x86_64 and macOS arm64. It detects Flutter and native
 projects and offers a base pack for other projects. The Flutter pack configures Dart MCP.
 The Linux lab provides Xvfb desktops, Android emulators, and access to Chromium DevTools
 through the CLI (`brontes-lab` / `pickforge-lab`) and MCP server (`brontes-mcp` / `pickforge-mcp`).
+For a temporary Mac, see [experimental iOS builds over Tailscale SSH](docs/macos-ssh.md).
 See the [support matrix](#support-matrix) for tested configurations and limits.
 
 ## Install

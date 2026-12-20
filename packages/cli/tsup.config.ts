@@ -95,6 +95,7 @@ export default defineConfig({
   noExternal: [/^@pickforge\//],
   onSuccess: async () => {
     copyViewerAssets();
+    fs.cpSync(path.join(packageDir, "src", "macos"), path.join(packageDir, "dist", "macos"), { recursive: true });
     copyRemoteAssets();
     copySupervisorScript();
     copyBrowserContainerContext();
