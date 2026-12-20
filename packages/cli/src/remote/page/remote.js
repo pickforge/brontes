@@ -1,20 +1,29 @@
 const FRAME_MAGIC = [0x42, 0x52, 0x4a, 0x46];
 const STORAGE_KEY = "brontes.remote.grant";
+const REDUCED_MOTION_MQ = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 const els = {
   body: document.body,
   btnSessions: document.getElementById("btn-sessions"),
   statusDot: document.getElementById("status-dot"),
   sessionLabel: document.getElementById("session-label"),
+  sessionMeta: document.getElementById("session-meta"),
+  dockTools: document.getElementById("dock-tools"),
   btnPointerMode: document.getElementById("btn-pointer-mode"),
+  pointerModeLabel: document.getElementById("pointer-mode-label"),
   btnKeyboard: document.getElementById("btn-keyboard"),
-  btnControl: document.getElementById("btn-control"),
+  btnModeWatch: document.getElementById("btn-mode-watch"),
+  btnModeControl: document.getElementById("btn-mode-control"),
+  topFloat: document.getElementById("top-float"),
   banner: document.getElementById("banner"),
+  dockGutter: document.getElementById("dock-gutter"),
   stage: document.getElementById("stage"),
   viewport: document.getElementById("viewport"),
   canvas: document.getElementById("screen"),
   cursor: document.getElementById("virtual-cursor"),
   pulse: document.getElementById("pulse-ring"),
+  btnZoomReset: document.getElementById("btn-zoom-reset"),
+  zoomLabel: document.getElementById("zoom-label"),
   empty: document.getElementById("empty-state"),
   emptyText: document.getElementById("empty-text"),
   btnEmptyReconnect: document.getElementById("btn-empty-reconnect"),
@@ -25,6 +34,7 @@ const els = {
   btnPaste: document.getElementById("btn-paste"),
   quickKeys: document.getElementById("quick-keys"),
   drawer: document.getElementById("drawer"),
+  drawerCount: document.getElementById("drawer-count"),
   btnDrawerClose: document.getElementById("btn-drawer-close"),
   newSessionForm: document.getElementById("new-session-form"),
   newUrl: document.getElementById("new-url"),
@@ -38,6 +48,7 @@ const state = {
   grant: null,
   sessions: [],
   sessionId: null,
+  sessionTitle: "Brontes",
   sessionEnded: false,
   ws: null,
   controlling: false,
@@ -54,16 +65,32 @@ const state = {
   cursorY: 400,
   decoding: false,
   pendingBlob: null,
+  drawerOpen: false,
+  kbdOpen: false,
+  drawerHideTimer: null,
+  kbdHideTimer: null,
 };
+
+function prefersReducedMotion() {
+  return REDUCED_MOTION_MQ.matches;
+}
+
+function syncTopFloat() {
+  els.topFloat.hidden = els.banner.hidden && els.btnZoomReset.hidden;
+}
 
 function showBanner(msg) {
   if (!msg) {
     els.banner.hidden = true;
     els.banner.textContent = "";
+    syncTopFloat();
+    updateTransform();
     return;
   }
   els.banner.textContent = msg;
   els.banner.hidden = false;
+  syncTopFloat();
+  updateTransform();
 }
 
 function setEmpty(msg, allowCreate = false, allowReconnect = false) {
@@ -79,6 +106,145 @@ function setEmpty(msg, allowCreate = false, allowReconnect = false) {
 
 function setStatusDot(kind) {
   els.statusDot.className = `dot ${kind}`;
+}
+
+function hasReadableTitle(title, id) {
+  return Boolean(title && title.trim() && title.trim() !== id);
+}
+
+function updateNameplate() {
+  const known = state.sessions.find((s) => s.id === state.sessionId);
+  const readable = hasReadableTitle(state.sessionTitle, state.sessionId);
+  const label = readable
+    ? state.sessionTitle.trim()
+    : state.sessionId
+      ? `${formatSessionType(known?.type || "sessão")} · ${state.sessionId}`
+      : "Brontes";
+  els.sessionLabel.textContent = label;
+  els.btnSessions.title = state.sessionId ? `${label} (${state.sessionId})` : "Sessões do Lab";
+  if (!state.sessionId) {
+    els.sessionMeta.textContent = state.sessions.length === 0 ? "Sem sessões" : "Conectando…";
+    return;
+  }
+  if (state.sessionEnded) {
+    els.sessionMeta.textContent = "Encerrada";
+    return;
+  }
+  if (state.controlling) {
+    els.sessionMeta.textContent = "Em controle";
+    return;
+  }
+  const connected = state.ws?.readyState === WebSocket.OPEN;
+  els.sessionMeta.textContent = connected ? "Assistindo" : "Reconectando…";
+}
+
+function setModeButtonsDisabled(disabled) {
+  els.btnModeWatch.disabled = disabled;
+  els.btnModeControl.disabled = disabled;
+}
+
+function setBackgroundInert(inert) {
+  for (const el of [els.topFloat, els.stage, els.kbdBar, els.dockGutter]) {
+    if (el) el.inert = inert;
+  }
+}
+
+function setDrawerOpen(open, restoreFocus = false) {
+  if (state.drawerHideTimer) {
+    clearTimeout(state.drawerHideTimer);
+    state.drawerHideTimer = null;
+  }
+  state.drawerOpen = open;
+  els.btnSessions.setAttribute("aria-expanded", String(open));
+  if (open) {
+    setBackgroundInert(true);
+    els.drawer.hidden = false;
+    if (prefersReducedMotion()) {
+      els.drawer.classList.add("open");
+    } else {
+      void els.drawer.offsetWidth;
+      els.drawer.classList.add("open");
+    }
+    els.btnDrawerClose.focus();
+  } else {
+    setBackgroundInert(false);
+    els.drawer.classList.remove("open");
+    if (prefersReducedMotion()) {
+      els.drawer.hidden = true;
+    } else {
+      state.drawerHideTimer = setTimeout(() => {
+        if (!state.drawerOpen) els.drawer.hidden = true;
+        state.drawerHideTimer = null;
+      }, 360);
+    }
+    if (restoreFocus) els.btnSessions.focus();
+  }
+}
+
+function setKeyboardOpen(open, restoreFocus = false) {
+  if (state.kbdHideTimer) {
+    clearTimeout(state.kbdHideTimer);
+    state.kbdHideTimer = null;
+  }
+  state.kbdOpen = open;
+  els.btnKeyboard.setAttribute("aria-pressed", String(open));
+  els.btnKeyboard.title = open ? "Fechar teclado" : "Abrir teclado";
+  if (open) {
+    els.kbdBar.hidden = false;
+    if (prefersReducedMotion()) {
+      els.kbdBar.classList.add("open");
+    } else {
+      void els.kbdBar.offsetWidth;
+      els.kbdBar.classList.add("open");
+    }
+    updateTransform();
+    els.composeInput.focus();
+  } else {
+    els.kbdBar.classList.remove("open");
+    if (prefersReducedMotion()) {
+      els.kbdBar.hidden = true;
+      updateTransform();
+    } else {
+      state.kbdHideTimer = setTimeout(() => {
+        if (!state.kbdOpen) {
+          els.kbdBar.hidden = true;
+          updateTransform();
+        }
+        state.kbdHideTimer = null;
+      }, 360);
+    }
+    if (restoreFocus && !els.dockTools.hidden) {
+      els.btnKeyboard.focus();
+    }
+  }
+}
+
+function updatePointerModeUi() {
+  const trackpad = state.pointerMode === "trackpad";
+  els.btnPointerMode.dataset.pointerMode = state.pointerMode;
+  els.btnPointerMode.setAttribute("aria-pressed", String(trackpad));
+  els.pointerModeLabel.textContent = trackpad ? "Cursor" : "Toque";
+  const label = trackpad ? "Modo cursor trackpad" : "Modo de toque direto";
+  els.btnPointerMode.title = label;
+  els.btnPointerMode.setAttribute("aria-label", label);
+}
+
+function updateZoomUi() {
+  const transformed = state.zoom > 1.01 || Math.abs(state.panX) > 2 || Math.abs(state.panY) > 2;
+  const wasHidden = els.btnZoomReset.hidden;
+  els.btnZoomReset.hidden = !transformed;
+  if (transformed) {
+    els.zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
+  }
+  syncTopFloat();
+  return wasHidden !== els.btnZoomReset.hidden;
+}
+
+function resetZoom() {
+  state.zoom = 1;
+  state.panX = 0;
+  state.panY = 0;
+  updateTransform();
 }
 
 function authHeaders(isWrite = false) {
@@ -147,8 +313,19 @@ async function bootstrapAuth() {
 }
 
 function updateTransform() {
+  if (state.zoom <= 1.01) {
+    state.zoom = 1;
+    state.panX = 0;
+    state.panY = 0;
+  }
+  updateZoomUi();
+  const stageStyle = getComputedStyle(els.stage);
+  const padX = (parseFloat(stageStyle.paddingLeft) || 0) + (parseFloat(stageStyle.paddingRight) || 0);
+  const padY = (parseFloat(stageStyle.paddingTop) || 0) + (parseFloat(stageStyle.paddingBottom) || 0);
   const stageRect = els.stage.getBoundingClientRect();
-  const baseScale = Math.min(stageRect.width / state.screenW, stageRect.height / state.screenH) || 1;
+  const availW = Math.max(1, stageRect.width - padX);
+  const availH = Math.max(1, stageRect.height - padY);
+  const baseScale = Math.min(availW / state.screenW, availH / state.screenH) || 1;
   const scale = baseScale * state.zoom;
   const drawW = Math.round(state.screenW * scale);
   const drawH = Math.round(state.screenH * scale);
@@ -171,6 +348,7 @@ function updateVirtualCursor(drawW, drawH) {
 }
 
 function showPulse(sx, sy) {
+  if (prefersReducedMotion()) return;
   const rect = els.canvas.getBoundingClientRect();
   els.pulse.style.left = `${(sx / state.screenW) * rect.width}px`;
   els.pulse.style.top = `${(sy / state.screenH) * rect.height}px`;
@@ -211,12 +389,11 @@ function sendInput(action) {
 function updateControlUi(controlling, infoText = null) {
   state.controlling = controlling;
   els.body.dataset.mode = controlling ? "control" : "watch";
-  els.btnControl.textContent = controlling ? "Devolver controle" : "Assumir controle";
-  els.btnControl.className = controlling ? "pill danger" : "pill ember";
-  els.btnPointerMode.hidden = !controlling;
-  els.btnKeyboard.hidden = !controlling;
+  els.btnModeWatch.setAttribute("aria-pressed", String(!controlling));
+  els.btnModeControl.setAttribute("aria-pressed", String(controlling));
+  els.dockTools.hidden = !controlling;
   if (!controlling) {
-    els.kbdBar.hidden = true;
+    setKeyboardOpen(false, false);
     els.cursor.hidden = true;
     if (state.heartbeatTimer) {
       clearInterval(state.heartbeatTimer);
@@ -229,8 +406,10 @@ function updateControlUi(controlling, infoText = null) {
     state.heartbeatTimer = setInterval(() => {
       sendWs({ type: "heartbeat", generation: state.generation });
     }, 10_000);
+    updatePointerModeUi();
     updateVirtualCursor();
   }
+  updateNameplate();
   showBanner(infoText);
 }
 
@@ -296,10 +475,16 @@ const JSON_HANDLERS = {
   hello(msg) {
     state.screenW = msg.width || 1280;
     state.screenH = msg.height || 800;
-    els.sessionLabel.textContent = msg.title || msg.sessionId;
-    els.btnControl.disabled = false;
+    const sid = msg.sessionId || state.sessionId;
+    const known = state.sessions.find((s) => s.id === sid);
+    state.sessionTitle = hasReadableTitle(msg.title, sid)
+      ? msg.title
+      : (known?.title || known?.projectName || sid);
+    setModeButtonsDisabled(false);
     setStatusDot("live");
+    updateNameplate();
     updateTransform();
+    renderSessionList();
     if (msg.hasControl && msg.controllerDevice) showBanner(`Em controle por ${msg.controllerDevice}.`);
   },
   controlGranted(msg) {
@@ -317,7 +502,8 @@ const JSON_HANDLERS = {
     state.sessionEnded = true;
     updateControlUi(false, "Sessão encerrada.");
     setEmpty("Esta sessão foi encerrada.", true, false);
-    els.btnControl.disabled = true;
+    setModeButtonsDisabled(true);
+    updateNameplate();
   },
   error(msg) {
     if (msg.error) showBanner(msg.error);
@@ -340,11 +526,15 @@ function connectSession(sessionId) {
   }
   updateControlUi(false, null);
   state.sessionId = sessionId;
+  const known = state.sessions.find((s) => s.id === sessionId);
+  state.sessionTitle = known?.title || known?.projectName || sessionId;
   state.sessionEnded = false;
   state.zoom = 1;
   state.panX = 0;
   state.panY = 0;
-  els.btnControl.disabled = true;
+  setModeButtonsDisabled(true);
+  updateNameplate();
+  renderSessionList();
   setEmpty("Conectando à sessão…");
 
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -357,6 +547,7 @@ function connectSession(sessionId) {
     sendWs({ type: "auth", token: state.grant.sessionToken, deviceName });
     const mobile = window.innerWidth < 700;
     sendWs({ type: "config", maxWidth: mobile ? 840 : 1280, quality: mobile ? 68 : 76, fps: mobile ? 10 : 14 });
+    updateNameplate();
   });
 
   ws.addEventListener("message", (ev) => {
@@ -372,7 +563,8 @@ function connectSession(sessionId) {
     state.ws = null;
     updateControlUi(false, null);
     setStatusDot("error");
-    els.btnControl.disabled = true;
+    setModeButtonsDisabled(true);
+    updateNameplate();
     if (!state.sessionEnded) {
       setEmpty("Conexão com a sessão encerrada.", false, true);
     }
@@ -391,7 +583,9 @@ async function refreshSessions(autoSelect = false) {
     if (target) {
       connectSession(target);
     } else {
-      els.sessionLabel.textContent = "Sem sessões";
+      state.sessionId = null;
+      state.sessionTitle = "Brontes";
+      updateNameplate();
       setEmpty("Nenhuma sessão do Lab ativa no momento.", true);
     }
   }
@@ -406,16 +600,18 @@ function formatSessionType(type) {
 function buildDeleteButton(session) {
   const del = document.createElement("button");
   del.type = "button";
-  del.className = "pill ghost";
+  del.className = "pill surface";
   del.textContent = "Encerrar";
   let armed = false;
   let disarmTimer = null;
   del.addEventListener("click", async () => {
     if (!armed) {
       armed = true;
+      del.className = "pill danger";
       del.textContent = "Confirmar?";
       disarmTimer = setTimeout(() => {
         armed = false;
+        del.className = "pill surface";
         del.textContent = "Encerrar";
       }, 4000);
       return;
@@ -431,43 +627,78 @@ function buildDeleteButton(session) {
   return del;
 }
 
+function buildSessionRow(s, titleCounts) {
+  const isActive = s.id === state.sessionId;
+  const li = document.createElement("li");
+  li.className = `session-item${isActive ? " active" : ""}`;
+
+  const selectBtn = document.createElement("button");
+  selectBtn.type = "button";
+  selectBtn.className = "session-select";
+  if (isActive) selectBtn.setAttribute("aria-current", "true");
+
+  const rawName = (s.title || s.projectName || "").trim();
+  const readable = hasReadableTitle(rawName, s.id);
+  const needsId = !readable || (titleCounts.get(rawName) || 0) > 1;
+  const displayName = readable ? rawName : `${formatSessionType(s.type)} sem título`;
+  selectBtn.title = `${displayName} (${s.id})`;
+
+  const titleRow = document.createElement("span");
+  titleRow.className = "session-title-row";
+  const title = document.createElement("span");
+  title.className = "session-title";
+  title.textContent = displayName;
+  titleRow.appendChild(title);
+  if (isActive) {
+    const badge = document.createElement("span");
+    badge.className = "session-active-badge";
+    badge.textContent = "Ativa";
+    titleRow.appendChild(badge);
+  }
+
+  const sub = document.createElement("span");
+  sub.className = "session-sub";
+  const subParts = [formatSessionType(s.type)];
+  if (needsId) subParts.push(s.id);
+  if (s.hasControl) subParts.push("Em controle");
+  sub.textContent = subParts.join(" · ");
+  selectBtn.append(titleRow, sub);
+  selectBtn.addEventListener("click", () => {
+    setDrawerOpen(false, false);
+    if (s.id !== state.sessionId) connectSession(s.id);
+    els.stage.focus();
+  });
+
+  li.appendChild(selectBtn);
+  if (!state.grant?.scopedSessionId) li.appendChild(buildDeleteButton(s));
+  return li;
+}
+
 function renderSessionList() {
+  const count = state.sessions.length;
+  els.drawerCount.textContent = count === 1 ? "1 ativa" : `${count} ativas`;
   els.sessionList.innerHTML = "";
-  if (state.sessions.length === 0) {
+  if (count === 0) {
     const li = document.createElement("li");
-    li.className = "session-sub";
+    li.className = "session-empty";
     li.textContent = "Nenhuma sessão ativa.";
     els.sessionList.appendChild(li);
     return;
   }
+  const titleCounts = new Map();
   for (const s of state.sessions) {
-    const li = document.createElement("li");
-    li.className = `session-item${s.id === state.sessionId ? " active" : ""}`;
-    const meta = document.createElement("div");
-    meta.className = "session-meta";
-    const title = document.createElement("div");
-    title.className = "session-title";
-    title.textContent = s.title || s.projectName || s.id;
-    const sub = document.createElement("div");
-    sub.className = "session-sub";
-    sub.textContent = `${formatSessionType(s.type)} · ${s.id}${s.hasControl ? " · em controle" : ""}`;
-    meta.append(title, sub);
-    meta.addEventListener("click", () => {
-      els.drawer.hidden = true;
-      connectSession(s.id);
-    });
-    li.appendChild(meta);
-    if (!state.grant?.scopedSessionId) {
-      li.appendChild(buildDeleteButton(s));
-    }
-    els.sessionList.appendChild(li);
+    const key = (s.title || s.projectName || "").trim();
+    if (key) titleCounts.set(key, (titleCounts.get(key) || 0) + 1);
+  }
+  for (const s of state.sessions) {
+    els.sessionList.appendChild(buildSessionRow(s, titleCounts));
   }
 }
 
 async function createLabSession(type, url) {
   try {
     setEmpty("Iniciando sessão no Lab…");
-    els.drawer.hidden = true;
+    setDrawerOpen(false, false);
     const body = { type };
     if (url && url.trim()) body.url = url.trim();
     const res = await apiJson("/api/sessions", { method: "POST", body: JSON.stringify(body) });
@@ -659,8 +890,25 @@ els.stage.addEventListener("wheel", (ev) => {
   sendInput({ kind: "scroll", deltaX: dx, deltaY: dy, ...pos });
 }, { passive: false });
 
+// Escape dismissal for floating sheets (drawer / keyboard) before forwarding to stage
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape") return;
+  if (state.drawerOpen) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    setDrawerOpen(false, true);
+    return;
+  }
+  if (state.kbdOpen) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    setKeyboardOpen(false, true);
+  }
+}, true);
+
 els.stage.addEventListener("keydown", (ev) => {
   if (!state.controlling) return;
+  if (state.drawerOpen || ev.target !== els.stage) return;
   if (document.activeElement === els.composeInput || document.activeElement === els.newUrl) return;
   ev.preventDefault();
   const map = {
@@ -697,26 +945,28 @@ els.stage.addEventListener("keydown", (ev) => {
 });
 
 // UI controls
-els.btnControl.addEventListener("click", () => {
-  if (!state.sessionId) return;
-  if (state.controlling) {
-    sendWs({ type: "release" });
-    updateControlUi(false, null);
-  } else {
-    sendWs({ type: "take" });
-  }
+els.btnModeWatch.addEventListener("click", () => {
+  if (!state.sessionId || !state.controlling) return;
+  sendWs({ type: "release" });
+  updateControlUi(false, null);
+});
+
+els.btnModeControl.addEventListener("click", () => {
+  if (!state.sessionId || state.controlling) return;
+  sendWs({ type: "take" });
 });
 
 els.btnPointerMode.addEventListener("click", () => {
   state.pointerMode = state.pointerMode === "touch" ? "trackpad" : "touch";
-  els.btnPointerMode.textContent = state.pointerMode === "trackpad" ? "Cursor" : "Toque";
+  updatePointerModeUi();
   updateVirtualCursor();
 });
 
 els.btnKeyboard.addEventListener("click", () => {
-  els.kbdBar.hidden = !els.kbdBar.hidden;
-  if (!els.kbdBar.hidden) els.composeInput.focus();
+  setKeyboardOpen(!state.kbdOpen, false);
 });
+
+els.btnZoomReset.addEventListener("click", resetZoom);
 
 els.composeForm.addEventListener("submit", (ev) => {
   ev.preventDefault();
@@ -743,12 +993,14 @@ els.quickKeys.addEventListener("click", (ev) => {
 });
 
 els.btnSessions.addEventListener("click", async () => {
-  els.drawer.hidden = false;
-  try { await refreshSessions(false); } catch (err) { showBanner(err.message); }
+  setDrawerOpen(!state.drawerOpen, false);
+  if (state.drawerOpen) {
+    try { await refreshSessions(false); } catch (err) { showBanner(err.message); }
+  }
 });
 
-els.btnDrawerClose.addEventListener("click", () => { els.drawer.hidden = true; });
-els.drawer.addEventListener("click", (ev) => { if (ev.target === els.drawer) els.drawer.hidden = true; });
+els.btnDrawerClose.addEventListener("click", () => { setDrawerOpen(false, true); });
+els.drawer.addEventListener("click", (ev) => { if (ev.target === els.drawer) setDrawerOpen(false, true); });
 
 els.newSessionForm.addEventListener("submit", (ev) => {
   ev.preventDefault();
@@ -764,7 +1016,11 @@ els.btnEmptyReconnect.addEventListener("click", () => {
   if (state.sessionId) connectSession(state.sessionId);
 });
 
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(updateTransform).observe(els.stage);
+}
 window.addEventListener("resize", updateTransform);
+window.addEventListener("orientationchange", updateTransform);
 
 // Privacy & lease safety: hide screen and release control when backgrounded/locked.
 document.addEventListener("visibilitychange", () => {
@@ -785,6 +1041,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 (async () => {
+  updatePointerModeUi();
   try {
     await bootstrapAuth();
     if (state.grant.scopedSessionId) {
