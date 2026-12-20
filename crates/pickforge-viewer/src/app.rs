@@ -17,10 +17,11 @@ use crate::pulse::Pulse;
 use crate::scale::Scaler;
 use crate::session_copy;
 use crate::ui::{
-    self, cursor, palette, Banner, Bar, BarKind, Button, Canvas, Heading, Metrics, RequestCard,
-    StripState, StripStatus, Text, TitleStrip, Tooltip,
+    self, cursor, palette, Banner, Bar, BarKind, BarState, Button, Canvas, Heading, Metrics,
+    RequestCard, StripState, StripStatus, Text, TitleStrip, Tooltip,
 };
 use crate::{procstat, EXIT_DISPLAY, EXIT_NO_WINDOW_SYSTEM};
+use pickforge_ui_tokens::{DurationsMs, Transition};
 use softbuffer::{Context, Surface};
 use std::collections::HashMap;
 use std::io;
@@ -606,6 +607,14 @@ struct App {
     /// The shown tooltip and its fade in.
     tooltip: Option<Tooltip>,
     tip_fade: HoverAnim,
+    /// The dock mode switch from watching (0.0) to controlling (1.0), and
+    /// the time it last advanced.
+    mode_switch: Transition,
+    mode_tick: Option<Instant>,
+    /// The control the keyboard reaches with Enter or Space while watching.
+    focus: Option<Button>,
+    /// True after Tab moves the focus, until the next click.
+    focus_visible: bool,
 
     exit: Option<i32>,
 }
@@ -702,6 +711,10 @@ impl App {
             tip: Tip::Off,
             tooltip: None,
             tip_fade: HoverAnim::settled(0.0),
+            mode_switch: Transition::new(0.0, DurationsMs::STATE),
+            mode_tick: None,
+            focus: None,
+            focus_visible: false,
             exit: None,
         }
     }
@@ -1452,6 +1465,9 @@ impl App {
             self.clear_agent_motion();
         }
         self.pressed = None;
+        self.focus = None;
+        self.focus_visible = false;
+        self.switch_mode(self.controller.controlling(), Instant::now());
         self.mark_copy_grant();
         self.relayout();
     }
@@ -1699,6 +1715,146 @@ impl App {
             .or_else(|| self.strip.as_ref().and_then(|s| s.hit(x, y)))
     }
 
+    fn on_dock(&self, x: f64, y: f64) -> bool {
+        self.bar.as_ref().is_some_and(|bar| bar.on_dock(x, y))
+    }
+
+    /// The controls Tab reaches, in reading order: top to bottom, then
+    /// left to right.
+    fn focusables(&self) -> Vec<(Button, Rect)> {
+        let mut all: Vec<(Button, Rect)> = self
+            .strip
+            .iter()
+            .map(|strip| strip.button)
+            .chain(self.bar.iter().flat_map(|bar| bar.buttons.iter().copied()))
+            .chain(
+                self.banner
+                    .as_ref()
+                    .and_then(|banner| banner.button)
+                    .map(|rect| (Button::BannerTake, rect)),
+            )
+            .collect();
+        // A control cut off by a tiny window is no Tab stop.
+        let window = Rect::new(0, 0, self.size.width, self.size.height);
+        all.retain(|(_, r)| window.intersect(r) == *r);
+        all.sort_by_key(|(_, r)| (r.y + r.h as i32 / 2, r.x));
+        all
+    }
+
+    /// The ring around the focused control, while the keyboard reaches it.
+    fn focus_rect(&self) -> Option<Rect> {
+        if !self.focus_visible || !self.focused || self.controller.controlling() {
+            return None;
+        }
+        let focus = self.focus?;
+        self.focusables()
+            .into_iter()
+            .find(|(b, _)| *b == focus)
+            .map(|(_, r)| r)
+    }
+
+    /// Moves the focus to the next control, or the previous one with Shift.
+    fn move_focus(&mut self, back: bool) {
+        let all = self.focusables();
+        if all.is_empty() {
+            return;
+        }
+        let at = self
+            .focus
+            .and_then(|f| all.iter().position(|(b, _)| *b == f));
+        let next = match (at, back) {
+            (None, false) => 0,
+            (None, true) => all.len() - 1,
+            (Some(i), false) => (i + 1) % all.len(),
+            (Some(i), true) => (i + all.len() - 1) % all.len(),
+        };
+        self.focus = Some(all[next].0);
+        self.focus_visible = true;
+        self.damage_all();
+    }
+
+    /// Tab, Shift+Tab, Enter and Space while watching. Returns true when
+    /// the key was used.
+    fn on_focus_key(&mut self, event: &KeyEvent, synthetic: bool) -> bool {
+        if event.state == ElementState::Released {
+            // A key that activated a control is up again, so the session
+            // may get its next press.
+            self.release_kept(event.physical_key);
+            return false;
+        }
+        // X11 repeats held keys as presses when focus returns.
+        if synthetic {
+            return false;
+        }
+        let mods = self.modifiers.state();
+        if mods.control_key() || mods.alt_key() || mods.super_key() {
+            return false;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Tab) => {
+                self.move_focus(mods.shift_key());
+                true
+            }
+            Key::Named(NamedKey::Enter | NamedKey::Space) if !event.repeat => {
+                let used = self.activate_focus();
+                if used {
+                    // A grant can arrive before the key is up; its repeats
+                    // and release must not reach the session.
+                    self.keys.insert(event.physical_key, Sent::Kept);
+                }
+                used
+            }
+            _ => false,
+        }
+    }
+
+    /// Forgets a key the viewer kept from the session once it is up.
+    fn release_kept(&mut self, key: PhysicalKey) {
+        if matches!(self.keys.get(&key), Some(Sent::Kept)) {
+            self.keys.remove(&key);
+        }
+    }
+
+    /// Activates the control with a visible focus ring.
+    fn activate_focus(&mut self) -> bool {
+        let Some(button) = self.focus_rect().and(self.focus) else {
+            return false;
+        };
+        self.set_tip(Tip::Off);
+        self.activate(button);
+        true
+    }
+
+    /// Moves the Watch and Control light toward the current mode. It
+    /// continues from where it is when the mode changes again mid-way.
+    fn switch_mode(&mut self, controlling: bool, now: Instant) {
+        let target = if controlling { 1.0 } else { 0.0 };
+        self.mode_switch.set_target(target, self.reduced_motion);
+        self.mode_tick = Some(now);
+    }
+
+    fn tick_mode_switch(&mut self, now: Instant) -> Option<Instant> {
+        let last = self.mode_tick?;
+        let dt = now.saturating_duration_since(last).as_secs_f32() * 1000.0;
+        let changed = self.mode_switch.advance(dt, self.reduced_motion);
+        self.mode_tick = Some(now);
+        if changed {
+            if let Some(dock) = self
+                .bar
+                .as_ref()
+                .and_then(|bar| bar.modes())
+                .map(|m| m.rect)
+            {
+                self.damage_rows(dock.y, dock.bottom());
+            }
+        }
+        if self.mode_switch.is_settled() {
+            self.mode_tick = None;
+            return None;
+        }
+        Some(now + HOVER_ANIM_FRAME)
+    }
+
     fn update_hover(&mut self) {
         let hide = self.session_pointer().is_some();
         if hide != self.host_cursor_hidden {
@@ -1777,6 +1933,9 @@ impl App {
     fn on_mouse(&mut self, state: ElementState, button: MouseButton) {
         if state == ElementState::Pressed {
             self.set_tip(Tip::Off);
+            if std::mem::take(&mut self.focus_visible) {
+                self.damage_all();
+            }
         }
         if self.forward_button(state, button) {
             return;
@@ -1810,6 +1969,9 @@ impl App {
             self.damage_all();
             return;
         }
+        if self.on_dock(x, y) {
+            return;
+        }
         self.thumb_press = true;
     }
 
@@ -1835,6 +1997,8 @@ impl App {
         if let Some(hit) = self.hit(x, y) {
             self.pressed = Some(hit);
             self.damage_all();
+        } else if self.on_dock(x, y) {
+            // The dock padding and the selected mode take the click.
         } else if self.bar.as_ref().is_some_and(|bar| bar.on_plate(x, y)) {
             if let Some(window) = &self.window {
                 let _ = window.drag_window();
@@ -1862,6 +2026,8 @@ impl App {
             .request_card
             .as_ref()
             .is_some_and(|card| card.rect.contains(x, y))
+            || self.on_dock(x, y)
+            || self.bar.as_ref().is_some_and(|bar| bar.on_plate(x, y))
         {
             return None;
         }
@@ -1985,6 +2151,17 @@ impl App {
             return;
         };
         self.keys.insert(physical, sent);
+    }
+
+    fn on_focus_changed(&mut self, focused: bool) {
+        self.focused = focused;
+        if !focused {
+            self.on_focus_lost();
+        }
+        // The focus ring shows only in a focused window.
+        if self.focus_visible {
+            self.damage_all();
+        }
     }
 
     fn on_focus_lost(&mut self) {
@@ -2432,6 +2609,15 @@ impl App {
         self.src_dirty = None;
     }
 
+    fn bar_state(&self, elapsed: Option<u64>) -> BarState {
+        BarState {
+            hover: self.hover,
+            pressed: self.pressed,
+            elapsed,
+            mode: self.mode_switch.value(),
+        }
+    }
+
     /// Repaint only damaged rows, including the overlays above them.
     fn compose(&mut self, y0: i32, y1: i32, cursor: Option<Rect>) {
         let (w, h) = (self.size.width, self.size.height);
@@ -2445,6 +2631,8 @@ impl App {
         let look = self.cursor_look(now);
         let gutter = self.control_gutter();
         let hold = gutter.and_then(|_| self.controller.hold_display(now));
+        let focus_ring = self.focus_rect();
+        let bar_state = self.bar_state(hold.map(|c| c.0));
         let mut canvas = Canvas::new(&mut self.canvas, w, h, clip);
         canvas.fill(
             clip,
@@ -2497,14 +2685,7 @@ impl App {
             canvas.clip = control_clip;
         }
         if let Some(bar) = &self.bar {
-            bar.draw(
-                &mut canvas,
-                m,
-                &mut self.text,
-                self.hover,
-                self.pressed,
-                hold.map(|c| c.0),
-            );
+            bar.draw(&mut canvas, m, &mut self.text, bar_state);
         }
         if let Some(label) = status {
             let rect = ui::status_rect(frame, label, m, &mut self.text);
@@ -2527,6 +2708,10 @@ impl App {
             ui::draw_thumbnail_border(&mut canvas, frame, m, status, hover_t);
         }
         draw_lease_fuse(&mut canvas, frame, m, hold.map(|(_, f)| f));
+        if let Some(rect) = focus_ring {
+            canvas.clip = clip;
+            ui::draw_focus_ring(&mut canvas, rect, m);
+        }
         if let Some(tooltip) = &self.tooltip {
             canvas.clip = clip;
             tooltip.draw(&mut canvas, m, &mut self.text, self.tip_fade.value);
@@ -2638,12 +2823,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::MouseInput { state, button, .. } => self.on_mouse(state, button),
             WindowEvent::MouseWheel { delta, .. } => self.on_wheel(delta),
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
-            WindowEvent::Focused(focused) => {
-                self.focused = focused;
-                if !focused {
-                    self.on_focus_lost();
-                }
-            }
+            WindowEvent::Focused(focused) => self.on_focus_changed(focused),
             WindowEvent::Ime(Ime::Commit(text)) => {
                 if is_text(&text) {
                     self.forward(|i| i.type_text(&text));
@@ -2667,6 +2847,11 @@ impl ApplicationHandler<UserEvent> for App {
                 Mode::Expanded => self.collapse(),
                 Mode::Thumbnail => {}
             },
+            WindowEvent::KeyboardInput {
+                ref event,
+                is_synthetic,
+                ..
+            } if self.on_focus_key(event, is_synthetic) => {}
             WindowEvent::KeyboardInput { ref event, .. } if self.is_hide_shortcut(event) => {
                 if self.modifiers.state().shift_key() {
                     emit(&Event::StackHiddenRequested {
@@ -2708,6 +2893,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.tick_presence(now),
             self.tick_badge(now),
             self.tick_spin(now),
+            self.tick_mode_switch(now),
         ]
         .into_iter()
         .flatten()

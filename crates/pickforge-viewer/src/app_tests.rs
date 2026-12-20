@@ -772,3 +772,104 @@ fn stack_info_and_frame_activity_drive_strip_badge_and_status() {
     assert!(bare.strip.is_some());
     assert!(bare.strip.as_ref().unwrap().badge.is_none());
 }
+
+#[test]
+fn mode_switch_eases_retargets_mid_way_and_snaps_with_reduced_motion() {
+    let mut app = app();
+    app.reduced_motion = false;
+    let t0 = Instant::now();
+    assert_eq!(app.tick_mode_switch(t0), None, "settled sleeps");
+
+    app.switch_mode(true, t0);
+    let mid = t0 + Duration::from_millis(90);
+    assert!(app.tick_mode_switch(mid).is_some());
+    let visible = app.mode_switch.value();
+    assert!(visible > 0.2 && visible < 1.0, "{visible}");
+
+    // Returning control mid-way continues from the visible light.
+    app.switch_mode(false, mid);
+    app.tick_mode_switch(mid + Duration::from_millis(1));
+    assert!((app.mode_switch.value() - visible).abs() < 0.05);
+    let end = mid + Duration::from_millis(DurationsMs::STATE as u64 + 20);
+    assert_eq!(app.tick_mode_switch(end), None);
+    assert_eq!(app.mode_switch.value(), 0.0);
+
+    app.reduced_motion = true;
+    app.switch_mode(true, end);
+    assert_eq!(app.mode_switch.value(), 1.0, "reduced motion snaps");
+    assert_eq!(app.tick_mode_switch(end), None);
+}
+
+#[test]
+fn tab_cycles_controls_in_reading_order_and_enter_needs_a_visible_ring() {
+    let mut app = app_with(Some("desk-1a2b3c \u{b7} my-app"), Some("Checkout flow"));
+    app.mode = Mode::Expanded;
+    app.status = None;
+    app.focused = true;
+    app.size = PhysicalSize::new(640, 480);
+    app.relayout();
+    assert!(!app.activate_focus(), "no ring, no action");
+    let order: Vec<Button> = (0..4)
+        .map(|_| {
+            app.move_focus(false);
+            app.focus.unwrap()
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            Button::Fullscreen,
+            Button::Collapse,
+            Button::Close,
+            Button::Learn
+        ]
+    );
+    app.move_focus(false);
+    assert_eq!(app.focus, Some(Button::Fullscreen), "wraps");
+    app.move_focus(true);
+    assert_eq!(app.focus, Some(Button::Learn), "Shift+Tab goes back");
+    let ring = app.focus_rect().expect("ring");
+    assert!(app
+        .bar
+        .as_ref()
+        .unwrap()
+        .on_dock(ring.x as f64 + 1.0, ring.y as f64 + 20.0));
+
+    // A click hides the ring, and Enter then does nothing.
+    app.on_cursor_moved(320.0, 100.0);
+    app.on_mouse(ElementState::Pressed, MouseButton::Left);
+    app.on_mouse(ElementState::Released, MouseButton::Left);
+    assert!(app.focus_rect().is_none());
+    assert!(!app.activate_focus());
+
+    // An unfocused window draws no ring either.
+    app.move_focus(false);
+    app.focused = false;
+    assert!(app.focus_rect().is_none());
+    app.focused = true;
+
+    // Enter acts on the ringed control, here Learn.
+    while app.focus != Some(Button::Learn) {
+        app.move_focus(false);
+    }
+    assert!(app.activate_focus());
+}
+
+#[test]
+fn dock_padding_takes_clicks_without_expanding_or_dragging() {
+    let mut app = app_with(Some("desk-1a2b3c \u{b7} my-app"), Some("Checkout flow"));
+    app.status = None;
+    app.size = PhysicalSize::new(384, 288);
+    app.relayout();
+    let dock = app.bar.as_ref().unwrap().modes().map(|m| m.rect);
+    // Without a sink there is no Take control: use the Expand-only dock.
+    assert!(dock.is_none());
+    let (_, expand) = app.bar.as_ref().unwrap().buttons[0];
+    let (x, y) = (expand.x as f64 - 2.0, expand.y as f64 + 2.0);
+    assert!(app.on_dock(x, y) && app.hit(x, y).is_none());
+    app.press_thumbnail(x, y);
+    assert!(!app.thumb_press, "the dock padding is not the thumbnail");
+    assert!(app.pressed.is_none());
+    app.press_thumbnail(100.0, 100.0);
+    assert!(app.thumb_press, "the image still expands the thumbnail");
+}

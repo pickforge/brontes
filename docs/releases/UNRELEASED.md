@@ -4,6 +4,10 @@
 
 ## Changes
 
+- The native viewer groups its controls in a floating dock. Watch and Control are two
+  segments, and the current mode is marble with its name, so it is clear who drives the
+  session. While watching, Tab, Shift+Tab, Enter and Space reach every control. Clicks
+  on the dock never reach the session. The protocol and shortcuts do not change. (#668)
 - `session create --type browser --url <url>` and MCP `session_create` `url` open that page
   instead of `about:blank`. MCP used to drop an unknown `url` without an error.
 - `takeover wait` blocks until a person returns control, and busy errors now tell agents
