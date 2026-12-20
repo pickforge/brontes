@@ -2,9 +2,11 @@ import { deleteBrowserProfile, listBrowserProfiles, validateBrowserProfileName }
 import { confirm } from "../provision/prompts.js";
 import { runReported, type BaseCliOptions } from "./shared.js";
 
-export async function runProfileList(opts: BaseCliOptions): Promise<number> {
+type ProfileOptions = BaseCliOptions & { isolation?: "host" | "container" };
+
+export async function runProfileList(opts: ProfileOptions): Promise<number> {
   return runReported(opts, async () => {
-    const profiles = await listBrowserProfiles();
+    const profiles = await listBrowserProfiles(process.env, opts.isolation);
     return {
       data: { profiles },
       lines: profiles.map((profile) =>
@@ -14,16 +16,16 @@ export async function runProfileList(opts: BaseCliOptions): Promise<number> {
   });
 }
 
-export async function runProfileDelete(name: string, opts: BaseCliOptions & { yes?: boolean }): Promise<number> {
+export async function runProfileDelete(name: string, opts: ProfileOptions & { yes?: boolean }): Promise<number> {
   return runReported(opts, async () => {
     validateBrowserProfileName(name);
-    const answer = await confirm(`Delete browser profile "${name}" and all its stored logins?`, opts);
+    const answer = await confirm(`Delete ${opts.isolation ?? "host"} browser profile "${name}" and all its stored logins?`, opts);
     if (answer !== "yes") {
       throw new Error(answer === "non-interactive"
         ? "Profile deletion requires --yes without an interactive terminal"
         : "Profile deletion cancelled");
     }
-    await deleteBrowserProfile(name);
+    await deleteBrowserProfile(name, process.env, opts.isolation);
     return { data: { deleted: name }, lines: [`deleted browser profile ${name}`] };
   });
 }

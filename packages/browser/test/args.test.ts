@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildBrowserContainerSpec } from "../src/container.js";
+import { argvUsesBrowserProfile } from "../src/profiles.js";
 import { buildChromeArgs } from "../src/args.js";
 
 describe("buildChromeArgs", () => {
@@ -101,6 +102,7 @@ describe("buildBrowserContainerSpec", () => {
 
   it("keeps the container hardened and mounts only the session socket and profile", () => {
     const spec = buildBrowserContainerSpec(base);
+    expect(argvUsesBrowserProfile(spec.runArgs, base.profileDir)).toBe(true);
     expect(spec.namePrefix).toBe("pickforge-brow-1");
     expect(spec.runArgs).toEqual(expect.arrayContaining([
       "--log-driver=none",

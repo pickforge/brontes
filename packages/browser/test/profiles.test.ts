@@ -28,8 +28,8 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-function abandonOwner(name: string): void {
-  const lock = path.join(env.PICKFORGE_HOME!, "profiles", `.${name}.lock`);
+function abandonOwner(name: string, directory = "profiles"): void {
+  const lock = path.join(env.PICKFORGE_HOME!, directory, `.${name}.lock`);
   const owner = JSON.parse(fs.readFileSync(lock, "utf8"));
   owner.process = { pid: deadPid, startTicks: 1 };
   fs.writeFileSync(lock, JSON.stringify(owner));
@@ -201,6 +201,26 @@ describe("persistent browser profiles", () => {
     await releaseBrowserProfile("ops", sessionId, env);
     expect((await healthyProfiles())[0].holdingSession).toBeNull();
     await claimBrowserProfile("ops", "brow-87654321", env);
+  });
+
+  it("keeps Docker data and locks separate until container cleanup confirms removal", async () => {
+    const host = await claimBrowserProfile("ops", sessionId, env);
+    const record = await createSession({ type: "browser", projectDir: tmp, meta: { browserIsolation: "container" } }, env);
+    const dir = await claimBrowserProfile("ops", record.id, env, "container");
+    expect(dir).toBe(path.join(env.PICKFORGE_HOME!, "container-profiles", "ops"));
+    fs.writeFileSync(path.join(dir, "marker"), "docker");
+    abandonOwner("ops", "container-profiles");
+    expect(await listBrowserProfiles(env, "container")).toMatchObject([{ holdingSession: record.id }]);
+    await expect(claimBrowserProfile("ops", sessionId, env, "container")).rejects.toThrow(record.id);
+    await expect(deleteBrowserProfile("ops", env, "container")).rejects.toThrow(record.id);
+    await releaseBrowserProfile("ops", record.id, env, "container");
+    const reopened = await claimBrowserProfile("ops", sessionId, env, "container");
+    expect(fs.readFileSync(path.join(reopened, "marker"), "utf8")).toBe("docker");
+    await releaseBrowserProfile("ops", sessionId, env, "container");
+    await deleteBrowserProfile("ops", env, "container");
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(fs.existsSync(host)).toBe(true);
+    expect((await healthyProfiles())[0].holdingSession).toBe(sessionId);
   });
 
   it("keeps a hold when the creator died but a recorded process is live", async () => {

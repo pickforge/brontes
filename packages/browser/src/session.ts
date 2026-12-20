@@ -491,6 +491,10 @@ interface BrowserCreationState {
   egressBridge?: ProcessIdentity;
 }
 
+function profileStore(container: boolean): "container" | "host" {
+  return container ? "container" : "host";
+}
+
 function browserIsolation(
   ctx: BrowserCreationContext,
 ): "container" | "sandbox" | undefined {
@@ -996,7 +1000,7 @@ async function failBrowserCreation(
     ctx.registryEnv,
   ).catch(() => {});
   if (cleanupComplete && ctx.opts.profile !== undefined) {
-    await releaseBrowserProfile(ctx.opts.profile, ctx.record.id, ctx.registryEnv);
+    await releaseBrowserProfile(ctx.opts.profile, ctx.record.id, ctx.registryEnv, profileStore(ctx.container !== undefined));
   }
   throw error;
 }
@@ -1019,7 +1023,7 @@ async function startBrowserSession(
   assertNotAborted(opts.signal);
   await checkInput();
   if (opts.profile !== undefined) {
-    ctx.profileDir = await claimBrowserProfile(opts.profile, record.id, registryEnv);
+    ctx.profileDir = await claimBrowserProfile(opts.profile, record.id, registryEnv, profileStore(ctx.container !== undefined));
   }
   await makeRuntimeDirs(layout);
   if (opts.profile !== undefined) {
@@ -1075,9 +1079,9 @@ async function startBrowserSession(
   return await finishBrowserStartup(ctx, state, desktop, checkInput);
 }
 
-async function recoverProfileStartup(name: string | undefined, registryEnv: EnvLike): Promise<void> {
+async function recoverProfileStartup(name: string | undefined, registryEnv: EnvLike, store: "host" | "container"): Promise<void> {
   if (name === undefined) return;
-  const id = await abandonedBrowserProfileStartup(name, registryEnv);
+  const id = await abandonedBrowserProfileStartup(name, registryEnv, store);
   if (id === undefined) return;
   try {
     await destroyBrowserSession(id, registryEnv);
@@ -1249,9 +1253,6 @@ async function prepareBrowserLaunch(
       }),
     };
   }
-  if (opts.profile !== undefined) {
-    throw new Error("Container sessions use a fresh profile for now; drop --profile or use host isolation (#621)");
-  }
   assertContainerSandboxArgs(opts.extraArgs);
   const docker = await resolveDockerTarget(spawnEnv, opts.signal);
   const contextDir = resolveBrowserContainerContext();
@@ -1286,7 +1287,7 @@ export async function createBrowserSession(
   if (opts.profile !== undefined) validateBrowserProfileName(opts.profile);
   const { binaryPath, container, sandbox, camoufox } = await prepareBrowserLaunch(opts, engine, spawnEnv);
 
-  await recoverProfileStartup(opts.profile, registryEnv);
+  await recoverProfileStartup(opts.profile, registryEnv, profileStore(container !== undefined));
   await reapDeadRunningSessions(registryEnv, {
     browser: {
       teardown: (id, finalize, options) =>
@@ -1548,7 +1549,9 @@ export async function teardownBrowserSession(
         throw new Error(`Failed to retain logs of session ${record.id}: ${message}`, { cause: error });
       }
       const profileName = namedProfile(record);
-      if (profileName !== undefined) await releaseBrowserProfile(profileName, id, registryEnv);
+      if (profileName !== undefined) {
+        await releaseBrowserProfile(profileName, id, registryEnv, profileStore(isContainerIsolated(record)));
+      }
       await finalize();
     } catch (error) {
       await markSessionCleanupPendingIfInputClosed(id, registryEnv).catch(() => {});
