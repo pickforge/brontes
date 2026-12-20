@@ -41,12 +41,15 @@ function selectMac(json: string, id: string) {
   if (!state || typeof state !== "object") throw new Error("Invalid Tailscale status.");
   const matches = Object.values(state.Peer ?? {}).filter((peer) => peer?.ID === id);
   const peer = matches[0];
-  if (!id.trim() || state.BackendState !== "Running" || matches.length !== 1 ||
-      peer.OS !== "macOS" || peer.Online !== true || peer.Expired ||
-      !Array.isArray(peer.Tags) || !peer.Tags.includes("tag:brontes-mac")) {
+  if (!id.trim() || state.BackendState !== "Running" || matches.length !== 1 || !isOnlineMac(peer)) {
     throw new Error("Expected one online macOS node with this ID and tag:brontes-mac.");
   }
   return sshEndpoint(peer);
+}
+
+function isOnlineMac(peer: Peer) {
+  if (peer.OS !== "macOS" || peer.Online !== true || peer.Expired) return false;
+  return Array.isArray(peer.Tags) && peer.Tags.includes("tag:brontes-mac");
 }
 
 function sshEndpoint(peer: Peer) {
@@ -105,6 +108,10 @@ async function archive(revision: string) {
 type MacAction = "use" | "doctor" | "build" | "view" | "simulators";
 type Target = { node: string; user: string };
 
+function isMacUser(user: unknown): user is string {
+  return typeof user === "string" && /^[A-Za-z_][A-Za-z0-9._-]{0,31}$/.test(user) && user.toLowerCase() !== "root";
+}
+
 async function targetFor(opts: MacOptions): Promise<Target> {
   let { node, user } = opts;
   if (node === undefined && user === undefined) {
@@ -114,8 +121,7 @@ async function targetFor(opts: MacOptions): Promise<Target> {
       throw new Error("Choose a default with macos use --node ID --user NAME.");
     }
   }
-  if (typeof node !== "string" || !node || typeof user !== "string" ||
-      !/^[A-Za-z_][A-Za-z0-9._-]{0,31}$/.test(user) || user.toLowerCase() === "root") {
+  if (typeof node !== "string" || !node || !isMacUser(user)) {
     throw new Error("Specify a node ID and a non-root macOS username together.");
   }
   return { node, user };
