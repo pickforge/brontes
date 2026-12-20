@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { runMac } from "../src/commands/macos.js";
 import { makeEnv, parseJson, runCli, tmpDir } from "./commands-harness.js";
 
 const key = "ssh-ed25519 " + "A".repeat(68);
@@ -69,16 +70,43 @@ it("selects the prepared iOS workspace for a Flutter app", async () => {
   );
 });
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+function useFixture(env: Record<string, string>) {
+  for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+  return vi.spyOn(console, "log").mockImplementation(() => {});
+}
+
 it("rechecks the default node and preserves it when switching fails", async () => {
   const env = fixture();
-  expect(parseJson(await runCli(["macos", "use", ...target], env)).ok).toBe(true);
+  const output = useFixture(env);
+  const options = { node: mac.ID, user: "builder", json: true };
+  expect(await runMac(options, "use")).toBe(0);
   const file = path.join(env.PICKFORGE_HOME, "mac.json");
   expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-  const failed = await runCli(["macos", "use", "--node", "other", "--user", "tester"], env);
-  expect(failed.code).toBe(1);
+  expect(await runMac({ ...options, node: "other" }, "use")).toBe(1);
   expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ node: mac.ID, user: "builder" });
-  expect((await runCli(["macos", "doctor"], env)).code).toBe(0);
-  expect((await runCli(["macos", "doctor"], fixture({ ...mac, Online: false }))).code).toBe(1);
+  expect(await runMac({ json: true }, "doctor")).toBe(0);
+  fixture({ ...mac, Online: false });
+  expect(await runMac({ json: true }, "doctor")).toBe(1);
+  expect(output.mock.calls.at(-1)?.[0]).toContain("online macOS node");
+});
+
+it("filters out non-iOS devices after a shell banner and strips control characters", async () => {
+  const udid = "00000000-1234-4567-89AB-0123456789AB";
+  const device = { name: "iPhone\u001b", udid, state: "Booted" };
+  const devices = {
+    "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [device],
+    "com.apple.CoreSimulator.SimRuntime.tvOS-27-2": [device],
+  };
+  const env = fixture();
+  makeEnv({ bins: { ssh: `printf '%s\\n' private-banner __BRONTES_XCODE__ '${JSON.stringify({ devices })}'` } });
+  const output = useFixture(env);
+  expect(await runMac({ node: mac.ID, user: "builder", json: true }, "simulators")).toBe(0);
+  expect(JSON.parse(output.mock.calls[0][0]).devices).toEqual([{ name: "iPhone", udid, runtime: "27-2", booted: true }]);
 });
 
 it("rejects malformed device and commit selectors before SSH", async () => {
