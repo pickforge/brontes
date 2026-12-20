@@ -68,3 +68,24 @@ it("selects the prepared iOS workspace for a Flutter app", async () => {
     `-workspace "$HOME"/'App/ios/Runner.xcworkspace' -scheme 'Runner'`,
   );
 });
+
+it("rechecks the default node and preserves it when switching fails", async () => {
+  const env = fixture();
+  expect(parseJson(await runCli(["macos", "use", ...target], env)).ok).toBe(true);
+  const file = path.join(env.PICKFORGE_HOME, "mac.json");
+  expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  const failed = await runCli(["macos", "use", "--node", "other", "--user", "tester"], env);
+  expect(failed.code).toBe(1);
+  expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ node: mac.ID, user: "builder" });
+  expect((await runCli(["macos", "doctor"], env)).code).toBe(0);
+  expect((await runCli(["macos", "doctor"], fixture({ ...mac, Online: false }))).code).toBe(1);
+});
+
+it("rejects malformed device and commit selectors before SSH", async () => {
+  const env = fixture();
+  for (const args of [["view", "--simulator", "$(id)"],
+    ["build", "--project", "App", "--scheme", "App", "--revision", "HEAD"]]) {
+    expect((await runCli(["macos", ...args, ...target], env)).code).toBe(1);
+  }
+  expect(fs.existsSync(path.join(env.HOME, "args"))).toBe(false);
+});

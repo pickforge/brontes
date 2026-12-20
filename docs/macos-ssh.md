@@ -1,8 +1,8 @@
 # Use a temporary Mac from Linux
 
 The experimental `brontes-lab macos` commands check Xcode and build an existing
-project for the iOS Simulator. They need no cloud provider API key. They do not
-create a VM, transfer files, drive a desktop or sign a release.
+project for the iOS Simulator. They can display and control a logged-in Mac.
+They need no provider API key. Start the VM yourself. Builds use no signing identity.
 
 ## Isolate the Mac first
 
@@ -67,6 +67,43 @@ project, an explicit `.xcodeproj`, or a workspace such as `Code/App/ios/Runner.x
 `--scheme Runner`. Prepare Flutter dependencies on the Mac before building. Inspect build errors on the Mac.
 Brontes discards remote logs. The build timeout is 20 minutes. A disconnect
 does not guarantee that remote work stopped. Check before retrying.
+
+## Save a primary Mac and control its screen
+
+Run `macos use` to verify a machine and save its node ID and account in
+`mac.json` under the Brontes state directory. Pass both options to any command
+to override that selection once. A failed selection keeps the previous Mac.
+
+```sh
+brontes-lab macos use --node "$NODE_ID" --user "$MAC_USER"
+brontes-lab macos simulators
+brontes-lab macos view --simulator "$UDID"
+```
+
+Omit `--simulator` for the desktop alone. Grant Screen Recording and Accessibility
+to the process running Swift on the Mac. The Mac needs an unlocked graphical
+session and Xcode. Linux needs Python 3, GTK 3, PyGObject and Pycairo.
+The session shows the entire main screen, including notifications. Use a dedicated
+account. Anyone who controls this session controls the Mac as that account.
+
+Open the returned desktop in the Brontes Remote Hub. Click or drag in the
+simulator as on the Mac. Ctrl acts as Command. Run
+`brontes-lab session destroy "$SESSION_ID"` to end viewing. This closes SSH.
+The simulator remains running. If the Mac sleeps, destroy the session and reopen it.
+
+## Build a trusted commit
+
+From the repository root, send a reviewed commit over the same pinned connection.
+
+```sh
+brontes-lab macos build --revision "$(git rev-parse HEAD)" --project App.xcodeproj --scheme App
+```
+
+This sends the Git archive, up to 64 MiB compressed, including tracked files
+outside the project folder. Check for private data before running it. Submodule
+contents and untracked dependencies stay local. Brontes creates a temporary
+directory for sources and derived data and removes it on shell exit. This
+does not isolate build scripts from the Mac account. Use only trusted sources.
 
 ## Disconnect
 

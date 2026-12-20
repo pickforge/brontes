@@ -1207,16 +1207,27 @@ function registerLearnCommands(program: Command): void {
 
 function registerMacosCommands(program: Command): void {
   const macos = program.command("macos").description("Use a temporary Mac over Tailscale SSH (experimental)");
-  for (const action of ["doctor", "build"] as const) {
-    const command = macos.command(action)
-      .description(action === "doctor" ? "Check macOS, Xcode and iOS runtimes" : "Build an existing Xcode scheme for the iOS Simulator")
-      .requiredOption("--node <id>", "Tailscale node ID of the tagged Mac")
-      .requiredOption("--user <name>", "non-root macOS account");
+  const actions = {
+    use: "Verify and remember the primary Mac on this PC",
+    doctor: "Check macOS, Xcode and iOS runtimes",
+    build: "Build an existing Xcode scheme for the iOS Simulator",
+    simulators: "List available iOS devices",
+    view: "Open a controlled Brontes desktop for the Mac",
+  };
+  for (const action of Object.keys(actions) as (keyof typeof actions)[]) {
+    const command = macos.command(action).description(actions[action]);
+    const option = action === "use" ? "requiredOption" : "option";
+    command[option]("--node <id>", "Tailscale node ID of the tagged Mac")
+      [option]("--user <name>", "non-root macOS account");
+    if (action === "view") command.option("--simulator <udid>", "boot an iOS device before viewing");
     if (action === "build") {
-      command.requiredOption("--project <path>", "directory, .xcodeproj or .xcworkspace relative to the remote home")
+      command.option("--revision <sha>", "send this local Git commit to a temporary build directory on the Mac")
+        .requiredOption("--project <path>", "directory or Xcode project relative to the remote home or commit root")
         .requiredOption("--scheme <name>", "Xcode scheme");
     }
-    withJson(command).action(lazy(() => import("./commands/macos.js").then((m) => m.runMac)));
+    withJson(command).action(async (opts) => {
+      process.exitCode = await (await import("./commands/macos.js")).runMac(opts, action);
+    });
   }
 }
 
