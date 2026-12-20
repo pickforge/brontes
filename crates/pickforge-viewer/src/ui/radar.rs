@@ -25,7 +25,7 @@ fn decode(bytes: &[u8], width: u32, height: u32) -> Vec<u8> {
         (width, height, png::ColorType::Rgba, png::BitDepth::Eight)
     );
     // Filter premultiplied colors to avoid dark fringes on transparent edges.
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         let alpha = pixel[3] as u16;
         for c in &mut pixel[..3] {
             *c = ((*c as u16 * alpha + 127) / 255) as u8;
