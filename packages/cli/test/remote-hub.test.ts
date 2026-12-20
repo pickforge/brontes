@@ -1,10 +1,11 @@
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import type { SessionRecord } from "@pickforge/lab-core";
+import { readProcessGroupLeaderIdentity, stopProcessGroupVerified, type SessionRecord } from "@pickforge/lab-core";
 import type { HumanTakeoverHandle, startHumanTakeover, StartHumanTakeoverOptions, X11DaemonRequest } from "@pickforge/lab-desktop-linux";
 import { callAndroidDaemonSocket, startAndroidDaemonServer } from "@pickforge/lab-android";
 import { runAndroidDaemonInternal } from "../src/commands/android-daemon.js";
@@ -964,5 +965,353 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
     await callAndroidDaemonSocket(socketDir, { op: "shutdown" }, { timeoutMs: 1_000 });
     expect(await workerPromise).toBe(0);
   });
+
+  it("renders floating Remote Hub UI with 48px targets, zero occlusion, Escape focus restore, zoom and reduced motion", async () => {
+    const browser = ["chromium", "google-chrome", "chromium-browser"].find(
+      (bin) => spawnSync("which", [bin], { stdio: "ignore" }).status === 0,
+    );
+    if (!browser) {
+      if (process.env.PICKFORGE_REQUIRE_BROWSER === "1") {
+        throw new Error("Chromium binary required when PICKFORGE_REQUIRE_BROWSER=1");
+      }
+      return;
+    }
+
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "pf-remote-ui-home-"));
+    dirs.push(home);
+    fs.mkdirSync(path.join(home, "sessions"), { recursive: true });
+    const daemonCalls: X11DaemonRequest[] = [];
+    const sessions: SessionRecord[] = [
+      { ...fakeSession("brow-a1b2c3"), title: "Painel do Laboratório" } as unknown as SessionRecord,
+      { ...fakeSession("brow-d4e5f6"), title: "", projectDir: "" } as unknown as SessionRecord,
+      { ...fakeSession("brow-f7a8b9"), title: "", projectDir: "/tmp/Checkout" } as unknown as SessionRecord,
+    ];
+    for (const s of sessions) {
+      fs.writeFileSync(path.join(home, "sessions", `${s.id}.json`), JSON.stringify(s));
+    }
+    const validJpegBase64 =
+      "/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYzLjI0LjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABwEBAQAAAAAAAAAAAAAAAAAAAAEQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAAQABADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCQgKP/2Q==";
+    const hub = await startRemoteHub({
+      port: 0,
+      token: HUB_TOKEN,
+      registryEnv: { PICKFORGE_HOME: home },
+      listLabSessions: async () => sessions,
+      fetchFrameJpeg: async () => ({
+        ok: true,
+        jpegBase64: validJpegBase64,
+        width: 1280,
+        height: 800,
+        frameWidth: 16,
+        frameHeight: 16,
+        damageSeq: 3,
+      }),
+      controlDeps: {
+        ensureDaemon: async () => "/tmp/sock",
+        startTakeover: (async (sid: string) => fakeTakeoverHandle(sid, 60_000)) as unknown as typeof startHumanTakeover,
+        endTakeover: async () => ({}) as never,
+        enterPlain: async () => ({}) as never,
+        restoreCdp: async () => ({}) as never,
+        releaseStuck: async () => {},
+        spawnWatchdog: () => ({ kill: vi.fn() }),
+        callDaemon: async (_s, _e, req) => {
+          daemonCalls.push(req);
+          return { status: "ok", response: { ok: true } };
+        },
+      },
+    });
+    hubs.push(hub);
+    const launch = hub.mintLaunchCode();
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-remote-ui-chrome-"));
+    dirs.push(profileDir);
+
+    const chromeArgs = [
+      "--headless=new",
+      "--disable-gpu",
+      "--remote-debugging-port=0",
+      "--no-first-run",
+      "--no-default-browser-check",
+      `--user-data-dir=${profileDir}`,
+      "--window-size=1280,800",
+      ...(process.env.PICKFORGE_CHROME_NO_SANDBOX === "1" ? ["--no-sandbox"] : []),
+      "about:blank",
+    ];
+    const child = spawn(browser, chromeArgs, { detached: true, stdio: ["ignore", "ignore", "pipe"] });
+    const identity = child.pid !== undefined ? readProcessGroupLeaderIdentity(child.pid) : undefined;
+    try {
+      const wsUrl = await new Promise<string>((resolve, reject) => {
+        let stderr = "";
+        const timer = setTimeout(() => reject(new Error(`Chrome DevTools URL timeout: ${stderr}`)), 15_000);
+        child.stderr?.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString("utf8");
+          const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr);
+          if (m) {
+            clearTimeout(timer);
+            resolve(m[1]!);
+          }
+        });
+        child.once("exit", (code) => {
+          clearTimeout(timer);
+          reject(new Error(`Chrome exited early (${String(code)}): ${stderr}`));
+        });
+      });
+
+      const debugPort = new URL(wsUrl).port;
+      const targets = (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()) as Array<{
+        type: string;
+        webSocketDebuggerUrl?: string;
+      }>;
+      const pageWsUrl = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl)?.webSocketDebuggerUrl;
+      expect(pageWsUrl).toBeTruthy();
+
+      const cdp = new WebSocket(pageWsUrl!);
+      await new Promise<void>((resolve, reject) => {
+        cdp.once("open", () => resolve());
+        cdp.once("error", reject);
+      });
+      let cdpId = 0;
+      const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>();
+      cdp.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString("utf8")) as { id?: number; result?: Record<string, unknown>; error?: { message?: string } };
+        if (msg.id && pending.has(msg.id)) {
+          const entry = pending.get(msg.id)!;
+          pending.delete(msg.id);
+          if (msg.error) entry.reject(new Error(msg.error.message || "CDP error"));
+          else entry.resolve(msg.result ?? {});
+        }
+      });
+      const send = (method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> =>
+        new Promise((resolve, reject) => {
+          const id = ++cdpId;
+          pending.set(id, { resolve, reject });
+          cdp.send(JSON.stringify({ id, method, params }));
+        });
+      const evalJs = async <T>(expression: string): Promise<T> => {
+        const res = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+        const exc = res.exceptionDetails as { text?: string } | undefined;
+        if (exc) throw new Error(`Page eval failed: ${exc.text ?? "exception"}`);
+        return (res.result as { value: T }).value;
+      };
+      const waitForJs = async (predicate: string, timeoutMs = 8_000): Promise<void> => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (await evalJs<boolean>(predicate)) return;
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        const stateDiag = await evalJs<string>(
+          `JSON.stringify({ empty: document.getElementById("empty-text")?.textContent, meta: document.getElementById("session-meta")?.textContent, banner: document.getElementById("banner")?.textContent, href: location.href })`,
+        ).catch(() => "diag-failed");
+        throw new Error(`Timed out waiting for: ${predicate} (${stateDiag})`);
+      };
+
+      try {
+        await send("Page.enable");
+        await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+        await send("Page.navigate", { url: `http://127.0.0.1:${hub.port}/#code=${launch.code}` });
+        await waitForJs(`!document.getElementById("btn-mode-control")?.disabled && document.getElementById("empty-state")?.hidden`);
+
+        const desktopWatch = await evalJs<{
+          ground: string;
+          dockBg: string;
+          overflow: boolean;
+          canvasClear: boolean;
+          targetsOk: boolean;
+          cursorsOk: boolean;
+          meta: string;
+          watchRect: { x: number; w: number };
+          controlRect: { x: number; w: number };
+        }>(`(() => {
+          const screen = document.getElementById("screen").getBoundingClientRect();
+          const dock = document.getElementById("control-dock").getBoundingClientRect();
+          const plate = document.getElementById("btn-sessions").getBoundingClientRect();
+          const visibleBtns = [...document.querySelectorAll("button")].filter((b) => {
+            const r = b.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          });
+          const wRect = document.getElementById("btn-mode-watch").getBoundingClientRect();
+          const cRect = document.getElementById("btn-mode-control").getBoundingClientRect();
+          return {
+            ground: getComputedStyle(document.body).backgroundColor,
+            dockBg: getComputedStyle(document.getElementById("control-dock")).backgroundColor,
+            overflow: document.documentElement.scrollWidth > window.innerWidth,
+            canvasClear: dock.top >= screen.bottom - 1 && plate.top >= screen.bottom - 1,
+            targetsOk: visibleBtns.every((b) => { const r = b.getBoundingClientRect(); return r.width >= 48 && r.height >= 48; }),
+            cursorsOk: visibleBtns.every((b) => getComputedStyle(b).cursor === "pointer"),
+            meta: document.getElementById("session-meta").textContent || "",
+            watchRect: { x: Math.round(wRect.x), w: Math.round(wRect.width) },
+            controlRect: { x: Math.round(cRect.x), w: Math.round(cRect.width) },
+          };
+        })()`);
+        expect(desktopWatch.ground).toBe("rgb(34, 34, 37)");
+        expect(desktopWatch.dockBg).toBe("rgb(53, 53, 56)");
+        expect(desktopWatch.overflow).toBe(false);
+        expect(desktopWatch.canvasClear).toBe(true);
+        expect(desktopWatch.targetsOk).toBe(true);
+        expect(desktopWatch.cursorsOk).toBe(true);
+        expect(desktopWatch.meta).toContain("Assistindo");
+
+        // Switch to Control mode and check stationary labels + unambiguous mode + click mapping.
+        await evalJs(`document.getElementById("btn-mode-control").click()`);
+        await waitForJs(`document.body.dataset.mode === "control"`);
+        const controlState = await evalJs<{
+          meta: string;
+          watchW: number;
+          controlW: number;
+          toolsVisible: boolean;
+          targetsOk: boolean;
+          center: { x: number; y: number };
+        }>(`(() => {
+          const wRect = document.getElementById("btn-mode-watch").getBoundingClientRect();
+          const cRect = document.getElementById("btn-mode-control").getBoundingClientRect();
+          const sRect = document.getElementById("screen").getBoundingClientRect();
+          const visibleBtns = [...document.querySelectorAll("button")].filter((b) => {
+            const r = b.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          });
+          return {
+            meta: document.getElementById("session-meta").textContent || "",
+            watchW: Math.round(wRect.width),
+            controlW: Math.round(cRect.width),
+            toolsVisible: !document.getElementById("dock-tools").hidden,
+            targetsOk: visibleBtns.every((b) => { const r = b.getBoundingClientRect(); return r.width >= 48 && r.height >= 48; }),
+            center: { x: sRect.left + sRect.width / 2, y: sRect.top + sRect.height / 2 },
+          };
+        })()`);
+        expect(controlState.meta).toContain("Em controle");
+        expect(controlState.watchW).toBe(desktopWatch.watchRect.w);
+        expect(controlState.controlW).toBe(desktopWatch.controlRect.w);
+        expect(controlState.toolsVisible).toBe(true);
+        expect(controlState.targetsOk).toBe(true);
+
+        // Verify canvas center click maps to (640, 400).
+        daemonCalls.length = 0;
+        await send("Input.dispatchMouseEvent", { type: "mousePressed", x: controlState.center.x, y: controlState.center.y, button: "left", clickCount: 1 });
+        await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: controlState.center.x, y: controlState.center.y, button: "left", clickCount: 1 });
+        await waitForJs(`true`);
+        await new Promise((r) => setTimeout(r, 120));
+        expect(daemonCalls.some((c) => c.op === "click" && Math.abs(Number(c.x) - 640) <= 2 && Math.abs(Number(c.y) - 400) <= 2)).toBe(true);
+
+        // Keyboard sheet: open, verify canvas stays clear, send text & Escape restores focus.
+        await evalJs(`document.getElementById("btn-keyboard").click()`);
+        await waitForJs(`!document.getElementById("kbd-bar").hidden && document.activeElement?.id === "compose-input"`);
+        const kbdCheck = await evalJs<{ canvasClear: boolean; quickKeysOk: boolean }>(`(() => {
+          const screen = document.getElementById("screen").getBoundingClientRect();
+          const kbd = document.getElementById("kbd-bar").getBoundingClientRect();
+          const qk = [...document.querySelectorAll("#quick-keys button")];
+          return {
+            canvasClear: kbd.top >= screen.bottom - 1,
+            quickKeysOk: qk.every((b) => { const r = b.getBoundingClientRect(); return r.width >= 48 && r.height >= 48; }),
+          };
+        })()`);
+        expect(kbdCheck.canvasClear).toBe(true);
+        expect(kbdCheck.quickKeysOk).toBe(true);
+
+        daemonCalls.length = 0;
+        await evalJs(`(() => {
+          const input = document.getElementById("compose-input");
+          input.value = "ola";
+          document.getElementById("compose-form").requestSubmit();
+        })()`);
+        await new Promise((r) => setTimeout(r, 120));
+        expect(daemonCalls.some((c) => c.op === "typeText" && c.text === "ola")).toBe(true);
+
+        // Escape closes keyboard sheet even when focus moved back to stage (S2).
+        await evalJs(`document.getElementById("stage").focus()`);
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape" });
+        await waitForJs(`document.getElementById("kbd-bar").hidden && document.activeElement?.id === "btn-keyboard"`);
+
+        // Drawer: open, verify active badge and background inertness (S6), Escape closes & restores focus without leaking Escape.
+        daemonCalls.length = 0;
+        await evalJs(`document.getElementById("btn-sessions").click()`);
+        await waitForJs(`!document.getElementById("drawer").hidden && document.activeElement?.id === "btn-drawer-close"`);
+        const drawerState = await evalJs<{ activeCount: number; stageInert: boolean; dockInert: boolean }>(`({
+          activeCount: document.querySelectorAll("#session-list .session-select[aria-current='true']").length,
+          stageInert: Boolean(document.getElementById("stage").inert),
+          dockInert: Boolean(document.getElementById("dock-gutter").inert),
+        })`);
+        expect(drawerState).toEqual({ activeCount: 1, stageInert: true, dockInert: true });
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape" });
+        await waitForJs(`document.getElementById("drawer").hidden && document.activeElement?.id === "btn-sessions" && !document.getElementById("dock-gutter").inert`);
+        expect(daemonCalls.some((c) => c.op === "pressKey" && c.key === "Escape")).toBe(false);
+
+        // Mobile 360px, 390px and 740x360 landscape in both control and watch modes + reduced motion (S8).
+        await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+        for (const mode of ["control", "watch"] as const) {
+          if (mode === "watch") {
+            await evalJs(`document.getElementById("btn-mode-watch").click()`);
+            await waitForJs(`document.body.dataset.mode === "watch"`);
+          }
+          for (const vp of [
+            { width: 360, height: 740, mobile: true },
+            { width: 390, height: 844, mobile: true },
+            { width: 740, height: 360, mobile: true },
+          ]) {
+            await send("Emulation.setDeviceMetricsOverride", { ...vp, deviceScaleFactor: 2 });
+            await new Promise((r) => setTimeout(r, 80));
+            const check = await evalJs<{
+              overflow: boolean;
+              canvasClear: boolean;
+              targetsOk: boolean;
+              reducedDur: string;
+            }>(`(() => {
+              const screen = document.getElementById("screen").getBoundingClientRect();
+              const dock = document.getElementById("control-dock").getBoundingClientRect();
+              const visibleBtns = [...document.querySelectorAll("button")].filter((b) => {
+                const r = b.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+              });
+              return {
+                overflow: document.documentElement.scrollWidth > window.innerWidth,
+                canvasClear: dock.top >= screen.bottom - 1,
+                targetsOk: visibleBtns.every((b) => { const r = b.getBoundingClientRect(); return r.width >= 48 && r.height >= 48; }),
+                reducedDur: getComputedStyle(document.getElementById("mode-indicator")).transitionDuration,
+              };
+            })()`);
+            expect(check.overflow).toBe(false);
+            expect(check.canvasClear).toBe(true);
+            expect(check.targetsOk).toBe(true);
+            expect(check.reducedDur).toBe("0s");
+          }
+        }
+
+        // Switch to untitled session (fallback) and project-named session (S5) from drawer.
+        expect(desktopWatch.meta).toBe("Assistindo");
+        await evalJs(`document.getElementById("btn-sessions").click()`);
+        await waitForJs(`!document.getElementById("drawer").hidden`);
+        const secondRowText = await evalJs<string>(`document.querySelectorAll("#session-list .session-select")[1].textContent || ""`);
+        expect(secondRowText).toContain("Navegador sem título");
+        expect(secondRowText).toContain("brow-d4e5f6");
+        await evalJs(`document.querySelectorAll("#session-list .session-select")[2].click()`);
+        await waitForJs(`document.getElementById("drawer").hidden && document.getElementById("session-label").textContent === "Checkout"`);
+
+        // Verify pinch-zoom activates the top reset chip without overlapping canvas (S1) and clicking it restores 100%.
+        await evalJs(`(() => {
+          const stage = document.getElementById("stage");
+          const mk = (id, x, y) => new Touch({ identifier: id, target: stage, clientX: x, clientY: y, pageX: x, pageY: y });
+          const t1a = mk(1, 120, 180), t2a = mk(2, 220, 180);
+          stage.dispatchEvent(new TouchEvent("touchstart", { touches: [t1a, t2a], changedTouches: [t1a, t2a], targetTouches: [t1a, t2a], cancelable: true }));
+          const t1b = mk(1, 70, 180), t2b = mk(2, 270, 180);
+          stage.dispatchEvent(new TouchEvent("touchmove", { touches: [t1b, t2b], changedTouches: [t1b, t2b], targetTouches: [t1b, t2b], cancelable: true }));
+          stage.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [t1b, t2b], targetTouches: [], cancelable: true }));
+        })()`);
+        await waitForJs(`!document.getElementById("btn-zoom-reset").hidden && document.getElementById("zoom-label").textContent === "200%"`);
+        const zoomClear = await evalJs<boolean>(`(() => {
+          const z = document.getElementById("btn-zoom-reset").getBoundingClientRect();
+          const st = document.getElementById("stage").getBoundingClientRect();
+          return z.bottom <= st.top + 1;
+        })()`);
+        expect(zoomClear).toBe(true);
+        await evalJs(`document.getElementById("btn-zoom-reset").click()`);
+        await waitForJs(`document.getElementById("btn-zoom-reset").hidden`);
+      } finally {
+        cdp.close();
+      }
+    } finally {
+      if (identity) {
+        await stopProcessGroupVerified(identity, { timeoutMs: 2_000 });
+      }
+    }
+  }, 30_000);
 });
 
