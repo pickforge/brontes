@@ -224,12 +224,14 @@ function registerSessionCommands(program: Command): void {
 
 function registerProfileCommands(program: Command): void {
   const profile = program.command("profile").description("Manage persistent browser login profiles");
-  withJson(profile.command("list").description("Show profile name, size, last use, and holding session"))
+  const store = () => new Option("--isolation <mode>", "profile store (default: host)").choices(["host", "container"]);
+  withJson(profile.command("list").description("Show profile name, size, last use, and holding session").addOption(store()))
     .action(lazy(() => import("./commands/profile.js").then((m) => m.runProfileList)));
   withJson(
     profile.command("delete")
       .argument("<name>")
       .description("Delete a profile and its stored logins")
+      .addOption(store())
       .option("--yes", "confirm deletion without prompting"),
   ).action(lazy(() => import("./commands/profile.js").then((m) => m.runProfileDelete)));
 }
