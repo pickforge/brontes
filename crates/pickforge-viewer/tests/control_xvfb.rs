@@ -346,12 +346,14 @@ fn keyboard_takes_control_and_the_dock_keeps_its_clicks() {
         "watch keys reached the session: {presses:?}"
     );
 
-    // Under control every key goes to the session, Tab too.
+    // Under control every key goes to the session, Tab too, and the Enter
+    // that took control no longer swallows the next Enter.
     tap(&rig.screen, TAB);
+    tap(&rig.screen, RETURN);
     assert_eq!(
-        rig.listener.key_presses(1).len(),
-        1,
-        "Tab reaches the session"
+        rig.listener.key_presses(2).len(),
+        2,
+        "Tab and Enter reach the session"
     );
 
     let (rx, y) = return_point(&mut rig.screen, rig.window);

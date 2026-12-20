@@ -1734,6 +1734,9 @@ impl App {
                     .map(|rect| (Button::BannerTake, rect)),
             )
             .collect();
+        // A control cut off by a tiny window is no Tab stop.
+        let window = Rect::new(0, 0, self.size.width, self.size.height);
+        all.retain(|(_, r)| window.intersect(r) == *r);
         all.sort_by_key(|(_, r)| (r.y + r.h as i32 / 2, r.x));
         all
     }
@@ -1772,8 +1775,15 @@ impl App {
 
     /// Tab, Shift+Tab, Enter and Space while watching. Returns true when
     /// the key was used.
-    fn on_focus_key(&mut self, event: &KeyEvent) -> bool {
-        if event.state != ElementState::Pressed {
+    fn on_focus_key(&mut self, event: &KeyEvent, synthetic: bool) -> bool {
+        if event.state == ElementState::Released {
+            // A key that activated a control is up again, so the session
+            // may get its next press.
+            self.release_kept(event.physical_key);
+            return false;
+        }
+        // X11 repeats held keys as presses when focus returns.
+        if synthetic {
             return false;
         }
         let mods = self.modifiers.state();
@@ -1795,6 +1805,13 @@ impl App {
                 used
             }
             _ => false,
+        }
+    }
+
+    /// Forgets a key the viewer kept from the session once it is up.
+    fn release_kept(&mut self, key: PhysicalKey) {
+        if matches!(self.keys.get(&key), Some(Sent::Kept)) {
+            self.keys.remove(&key);
         }
     }
 
@@ -2796,6 +2813,10 @@ impl ApplicationHandler<UserEvent> for App {
                 if !focused {
                     self.on_focus_lost();
                 }
+                // The focus ring shows only in a focused window.
+                if self.focus_visible {
+                    self.damage_all();
+                }
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
                 if is_text(&text) {
@@ -2820,7 +2841,11 @@ impl ApplicationHandler<UserEvent> for App {
                 Mode::Expanded => self.collapse(),
                 Mode::Thumbnail => {}
             },
-            WindowEvent::KeyboardInput { ref event, .. } if self.on_focus_key(event) => {}
+            WindowEvent::KeyboardInput {
+                ref event,
+                is_synthetic,
+                ..
+            } if self.on_focus_key(event, is_synthetic) => {}
             WindowEvent::KeyboardInput { ref event, .. } if self.is_hide_shortcut(event) => {
                 if self.modifiers.state().shift_key() {
                     emit(&Event::StackHiddenRequested {

@@ -1196,7 +1196,7 @@ impl Bar {
                 + wide.map_or(0, |w| w + seg + if tools > 0 { divider } else { 0 })
         };
         let room = area.w.saturating_sub(2 * margin as u32);
-        let wide = mode.map(|_| {
+        let mut wide = mode.map(|_| {
             let plate = m.round(PLATE_ROOM) + margin as u32;
             if width(tools.len(), Some(labelled)) + plate <= room {
                 labelled
@@ -1204,9 +1204,19 @@ impl Bar {
                 iconic
             }
         });
-        // Drop tools from the left before the modes when space runs out.
+        // Too narrow for both modes: only the action stays, as a tool.
+        let mut mode = mode;
+        let alone;
         let mut tools = tools;
-        while !tools.is_empty() && width(tools.len(), wide) > room {
+        if wide.is_some() && width(0, wide) > room {
+            alone = [mode.take().unwrap()];
+            tools = &alone;
+            wide = None;
+        }
+        // Drop tools from the left when space runs out. A dock without
+        // modes keeps its last tool, such as the lone mode action.
+        let keep = usize::from(mode.is_none());
+        while tools.len() > keep && width(tools.len(), wide) > room {
             tools = &tools[1..];
         }
         let w = width(tools.len(), wide);
@@ -1250,6 +1260,11 @@ impl Bar {
         // Window chrome: 32 px segments in a 2 px top group, where the
         // buttons sat before they were grouped.
         let (small, inset) = (m.round(32.0), m.round(2.0));
+        // Narrow windows drop Fullscreen, then Collapse, and keep Close.
+        let mut chrome = chrome;
+        while chrome.len() > 1 && chrome.len() as u32 * small + 2 * inset > room {
+            chrome = &chrome[1..];
+        }
         if !chrome.is_empty() && dock.y > margin + 2 * small as i32 {
             let n = chrome.len() as u32;
             let group = Rect::new(
@@ -2536,6 +2551,22 @@ mod tests {
                 &mut text,
             );
             assert!(watch.buttons.iter().any(|b| b.0 == Close));
+            // The narrowest window keeps one visible action per group.
+            let tiny = Rect::new(0, 0, m.round(64.0), m.round(200.0));
+            for kind in [BarKind::Watch { take: true }, BarKind::Control] {
+                let bar = Bar::layout(tiny, m, false, kind, None, &mut text);
+                let kept: Vec<_> = bar.buttons.iter().map(|b| b.0).collect();
+                let want = if kind == BarKind::Control {
+                    vec![ReturnControl]
+                } else {
+                    vec![TakeControl, Close]
+                };
+                assert_eq!(kept, want, "{kind:?} at 64 px");
+                assert!(bar.modes.is_none());
+                for (_, r) in &bar.buttons {
+                    assert_eq!(r.intersect(&tiny), *r, "{kind:?} keeps its buttons inside");
+                }
+            }
         }
     }
 
