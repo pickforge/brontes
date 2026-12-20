@@ -46,7 +46,7 @@ describe("stackLayout", () => {
   it("offsets collapsed back cards by the title strip, newest in front", () => {
     const members = [card(1), card(2), card(3)];
     expect(ys(members, [3, 2, 1])).toEqual([TOP0, TOP0 - STACK_PEEK, TOP0 - 2 * STACK_PEEK]);
-    expect(STACK_PEEK).toBe(32);
+    expect(STACK_PEEK).toBe(48);
     expect(new Set(members.map((member) => stackLayout(members, member.launchId, AREA)?.x))).toEqual(new Set([X]));
   });
 
@@ -63,8 +63,8 @@ describe("stackLayout", () => {
       const rows = (members: StackMember[]): Array<[number, number]> =>
         members.map((member) => { const y = stackLayout(members, member.launchId, AREA)!.y; return [y, y + member.height]; });
       const cards = rows(fanned);
-      for (const [top] of rows(collapsed)) {
-        for (let y = top; y < top + STACK_PEEK; y++) {
+      for (const [top, bottom] of rows(collapsed)) {
+        for (let y = top; y < Math.min(bottom, top + STACK_PEEK); y++) {
           expect(cards.some(([from, to]) => y >= from && y < to)).toBe(true);
         }
       }

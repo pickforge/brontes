@@ -402,7 +402,7 @@ impl Screen {
 /// dock; Return control is the icon left of it, then a divider, then Paste.
 pub fn paste_point(screen: &mut Screen, window: Placed) -> (u32, u32) {
     let (x, y) = return_point(screen, window);
-    (x - 20 - 9 - 20, y)
+    (x - (window.w - 14 - x) / 3 - 9 - 24, y)
 }
 
 /// Locate Return control, the icon just left of the marble Control segment,
@@ -432,7 +432,8 @@ pub fn return_point(screen: &mut Screen, window: Placed) -> (u32, u32) {
         }),
         "live lease fuse and a settled marble Control segment"
     );
-    (found.unwrap() - 20, y)
+    let edge = found.unwrap();
+    (edge - (window.w - 14 - edge) / 2, y)
 }
 
 pub fn at(frame: &Frame, window: Placed, x: u32, y: u32) -> u32 {
