@@ -1,11 +1,9 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   callSessionAndroidDaemon,
   destroyAndroidSession,
@@ -47,6 +45,9 @@ import {
   SESSION_GRANT_TTL_MS,
   SESSION_ID_RE,
   timingSafeTokenEqual,
+  currentRemoteBuild,
+  DRAIN_TTL_MS,
+  resolveRemotePageDir,
   type RemoteInputAction,
   type RemoteSessionSummary,
 } from "./contract.js";
@@ -92,15 +93,6 @@ interface SessionGrant {
 interface AssetEntry {
   data: Buffer;
   contentType: string;
-}
-
-export function resolveRemotePageDir(moduleUrl: string = import.meta.url): string {
-  const here = path.dirname(fileURLToPath(moduleUrl));
-  const bundled = path.join(here, "remote", "page");
-  if (fs.existsSync(path.join(bundled, "index.html"))) return bundled;
-  const sibling = path.join(here, "page");
-  if (fs.existsSync(path.join(sibling, "index.html"))) return sibling;
-  return path.resolve(here, "..", "remote", "page");
 }
 
 async function loadPageAssets(pageDir: string): Promise<Map<string, AssetEntry>> {
@@ -533,6 +525,7 @@ class RemoteHubRuntime implements WsHubContext {
     if (key === "POST /api/launch") return this.handleMintLaunch(req, res);
     if (key === "POST /api/launch/exchange") return this.handleExchange(req, res, host);
     if (key === "GET /api/health") return this.handleHealth(req, res);
+    if (key === "POST /api/drain") return this.handleDrain(req, res);
     if (key === "GET /api/sessions") return this.handleListSessions(req, res);
     if (key === "POST /api/sessions") return this.handleCreateSession(req, res);
     const match = /^\/api\/sessions\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:\/(frame\.jpg|control))?$/.exec(url.pathname);
@@ -614,6 +607,19 @@ class RemoteHubRuntime implements WsHubContext {
       return;
     }
     sendJson(res, 200, { ok: true, port: this.boundPort, pid: process.pid });
+  }
+
+  private handleDrain(req: http.IncomingMessage, res: http.ServerResponse): void {
+    if (this.authenticateHttp(req, false)?.kind !== "hub") {
+      sendJson(res, 401, { ok: false, error: "Não autorizado." });
+      return;
+    }
+    const busy = this.control.drainIfIdle(DRAIN_TTL_MS);
+    if (busy.length > 0) {
+      sendJson(res, 409, { ok: false, error: "Controle humano ativo.", sessions: busy });
+      return;
+    }
+    sendJson(res, 200, { ok: true });
   }
 
   private async handleListSessions(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -862,7 +868,7 @@ export async function writeRemoteStateFile(port: number, token: string, env: Env
   const filePath = remoteStatePath(env);
   await fsp.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify({ pid: identity.pid, startTicks: identity.startTicks, port, token }), { mode: 0o600 });
+  await fsp.writeFile(tmp, JSON.stringify({ pid: identity.pid, startTicks: identity.startTicks, port, token, build: currentRemoteBuild() }), { mode: 0o600 });
   await fsp.chmod(tmp, 0o600);
   await fsp.rename(tmp, filePath);
 }

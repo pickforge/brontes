@@ -1,12 +1,16 @@
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const daemon = vi.hoisted(() => ({ start: vi.fn() }));
+const daemon = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), list: vi.fn(), lease: vi.fn() }));
 vi.mock("@pickforge/lab-core", async (orig) => ({
   ...(await orig<typeof import("@pickforge/lab-core")>()),
   startDaemon: daemon.start,
+  stopProcessGroupVerified: (...a: unknown[]) => daemon.stop(...a),
+  listSessions: (...a: unknown[]) => daemon.list(...a),
+  readHumanLease: (...a: unknown[]) => daemon.lease(...a),
 }));
 
 import { remoteStatePath } from "../src/remote/contract.js";
@@ -20,6 +24,7 @@ import {
 } from "../src/commands/remote.js";
 
 const TOKEN = "t".repeat(48);
+const { stopProcessGroupVerified: realStop } = await vi.importActual<typeof import("@pickforge/lab-core")>("@pickforge/lab-core");
 
 describe("brontes-lab remote commands", () => {
   let home: string;
@@ -37,6 +42,9 @@ describe("brontes-lab remote commands", () => {
     vi.spyOn(console, "log").mockImplementation((m: string) => void out.push(String(m)));
     vi.spyOn(console, "error").mockImplementation((m: string) => void err.push(String(m)));
     daemon.start.mockReset();
+    daemon.stop.mockReset().mockImplementation(realStop);
+    daemon.list.mockReset().mockResolvedValue([]);
+    daemon.lease.mockReset().mockResolvedValue(undefined);
   });
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -80,7 +88,7 @@ describe("brontes-lab remote commands", () => {
     expect(await runRemoteStatus({ json: true }, env)).toBe(0);
     expect(last()).toMatchObject({ running: true, port: hub.port, sessions: [] });
     expect(await runRemoteStatus({}, env)).toBe(0);
-    expect(out.at(-1)).toContain("0 sessões");
+    expect(out.at(-2)).toContain("0 sessões");
     expect(await runRemoteStart({ json: true }, env)).toBe(0);
     expect(last()).toMatchObject({ reused: true, port: hub.port });
     expect(await runRemoteStart({}, env)).toBe(0);
@@ -120,7 +128,8 @@ describe("brontes-lab remote commands", () => {
     });
     expect(await runRemoteStart({ port: "0" }, env)).toBe(0);
     expect(out.at(-1)).toContain("iniciado em");
-    expect(await runRemoteStart({ port: "abc" }, env)).toBe(0);
+    expect(await runRemoteStart({ port: "abc" }, env)).toBe(1);
+    expect(await runRemoteUrl({ port: "70000" }, env)).toBe(1);
   });
 
   it("rejects an invalid port", async () => {
@@ -169,5 +178,104 @@ describe("brontes-lab remote commands", () => {
     expect(out.some((l) => l.includes("Ctrl+C"))).toBe(true);
     handlers[2]!();
     expect(await human).toBe(0);
+  });
+
+  describe("hub from another build", () => {
+    // A hub started before #672 wrote no build into its state file; a later one writes its own.
+    async function legacyHub(build?: unknown): Promise<{ hub: RemoteHub; state: Record<string, any> }> {
+      const hub = await liveHub();
+      const { build: _build, ...state } = JSON.parse(fs.readFileSync(remoteStatePath(env), "utf8"));
+      writeState(build === undefined ? state : { ...state, build });
+      return { hub, state };
+    }
+    const otherBuild = { version: "0.0.1", id: "0123456789ab" };
+    const humanLease = (ownerPid: number, ownerStartTicks: number) => ({
+      leaseId: "l1", sessionId: "desk-1", ownerPid, ownerStartTicks, createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(), ttlMs: 60_000, heartbeatMs: 1_000,
+    });
+    // Same request the T3 preview tab sends through `environment-port`.
+    const t3Get = (port: number): Promise<number> => new Promise((resolve, reject) => {
+      http.get({ host: "127.0.0.1", port, path: "/", headers: { Host: `localhost:${port}` } }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      }).on("error", reject);
+    });
+    const restartOnStop = (old: RemoteHub): void => {
+      daemon.stop.mockImplementation(async () => {
+        await old.close();
+        return { outcome: "terminated", signaled: true };
+      });
+      daemon.start.mockImplementation(async (_cmd: string, args: string[]) => {
+        const port = Number(args[args.indexOf("--port") + 1]);
+        const hub = await startRemoteHub({ port, token: TOKEN, registryEnv: env });
+        hubs.push(hub);
+        await writeRemoteStateFile(hub.port, TOKEN, env);
+        return { release: vi.fn() };
+      });
+    };
+
+    it("restarts it on the same port for start and url, and serves the T3 localhost Host", async () => {
+      const { hub: old, state } = await legacyHub();
+      expect(await runRemoteStatus({ json: true }, env)).toBe(0);
+      expect(last()).toMatchObject({ running: true, hubBuild: null, sameBuild: false });
+      expect(last().installedBuild.version).toMatch(/^\d+\.\d+\.\d+/);
+
+      // A human lease held by another process does not block the restart.
+      daemon.list.mockResolvedValue([{ id: "desk-1" }]);
+      daemon.lease.mockResolvedValue(humanLease(1, 1));
+      restartOnStop(old);
+      expect(await runRemoteStart({ json: true }, env)).toBe(0);
+      expect(last()).toMatchObject({ reused: false, replacedPid: state.pid, port: old.port });
+      expect(daemon.stop).toHaveBeenCalledWith({ pid: state.pid, startTicks: state.startTicks });
+      expect(await t3Get(old.port)).toBe(200);
+      expect(await runRemoteStatus({ json: true }, env)).toBe(0);
+      expect(last()).toMatchObject({ sameBuild: true, hubBuild: last().installedBuild });
+
+      // A #672+ hub from another build stops new grants before it is stopped.
+      const again = await legacyHub(otherBuild);
+      const drain = vi.spyOn(again.hub.control, "drainIfIdle");
+      restartOnStop(again.hub);
+      expect(await runRemoteUrl({ json: true, ensure: false }, env)).toBe(0);
+      expect(drain).toHaveReturnedWith([]);
+      expect(last().url).toContain(`:${again.hub.port}/#code=`);
+      expect(daemon.start).toHaveBeenCalledTimes(2);
+    });
+
+    it("refuses to restart while the old hub holds human control", async () => {
+      const { hub, state } = await legacyHub();
+      // The lease is found from the session directory even when the session record is unreadable.
+      fs.mkdirSync(path.join(home, "sessions", "desk-1"), { recursive: true });
+      daemon.lease.mockImplementation(async (id: string) => id === "desk-1" ? humanLease(state.pid, state.startTicks) : undefined);
+      expect(await runRemoteStart({}, env)).toBe(1);
+      expect(err.at(-1)).toContain("controle humano em desk-1");
+      expect(await runRemoteUrl({}, env)).toBe(1);
+      expect(await runRemoteStop({ json: true, ifStale: true }, env)).toBe(0);
+      expect(last()).toMatchObject({ stopped: false, reason: "human-control", sessions: ["desk-1"] });
+      expect(daemon.stop).not.toHaveBeenCalled();
+      expect(daemon.start).not.toHaveBeenCalled();
+      expect(await runRemoteStatus({ json: true }, env)).toBe(0);
+      expect(last()).toMatchObject({ running: true, pid: state.pid, port: hub.port });
+
+      // A #672+ hub answers for its own control slots.
+      await legacyHub(otherBuild);
+      daemon.lease.mockResolvedValue(undefined);
+      vi.spyOn(hubs.at(-1)!.control, "drainIfIdle").mockReturnValue(["desk-9"]);
+      expect(await runRemoteUrl({}, env)).toBe(1);
+      expect(err.at(-1)).toContain("controle humano em desk-9");
+      expect(daemon.stop).not.toHaveBeenCalled();
+    });
+
+    it("stops only a stale hub with --if-stale", async () => {
+      expect(await runRemoteStop({ json: true, ifStale: true }, env)).toBe(0);
+      expect(last()).toMatchObject({ stopped: false, reason: "not-running" });
+      await liveHub();
+      expect(await runRemoteStop({ json: true, ifStale: true }, env)).toBe(0);
+      expect(last()).toMatchObject({ stopped: false, reason: "current-build" });
+      const { hub } = await legacyHub();
+      daemon.stop.mockResolvedValue({ outcome: "terminated", signaled: true });
+      expect(await runRemoteStop({ json: true, ifStale: true }, env)).toBe(0);
+      expect(last()).toMatchObject({ stopped: true, reason: "other-build", port: hub.port });
+      expect(fs.existsSync(remoteStatePath(env))).toBe(false);
+    });
   });
 });

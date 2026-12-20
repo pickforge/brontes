@@ -165,6 +165,16 @@ describe("Brontes Remote Hub security, auth, streaming, and exclusive control", 
     );
     expect(forbiddenCreate.status).toBe(403);
 
+    // Only the Hub token can stop new control grants.
+    const webDrain = await httpReq(
+      hub.port,
+      "POST",
+      "/api/drain",
+      { Cookie: cookie, Origin: `http://127.0.0.1:${hub.port}`, "X-Brontes-Remote-Token": grant.sessionToken, "X-Brontes-Csrf": grant.csrfToken },
+      {},
+    );
+    expect(webDrain.status).toBe(401);
+
     // Rejects tokens in WS query string.
     const wsRejected = await new Promise<boolean>((resolve) => {
       const ws = new WebSocket(`ws://127.0.0.1:${hub.port}/ws/sessions/brw-1?token=${HUB_TOKEN}`, {
@@ -242,6 +252,7 @@ describe("Brontes Remote Hub security, auth, streaming, and exclusive control", 
     expect(rpcCalls.some((r) => r.op === "releaseAll")).toBe(true);
     if (!b.ok) return;
     expect(b.generation).toBeGreaterThan(a.generation);
+    expect(mgr.drainIfIdle(1_000)).toEqual(["brw-1"]);
 
     // Input within LEASE_SAFETY_MARGIN_MS of lease expiry is blocked before checkHumanLeaseBusy opens.
     now += 7_000;
@@ -253,6 +264,14 @@ describe("Brontes Remote Hub security, auth, streaming, and exclusive control", 
       action: { kind: "click", x: 50, y: 50 },
     });
     expect(nearExpiry.ok).toBe(false);
+    await mgr.releaseAll("stopping");
+
+    // An idle drain refuses new grants until it expires.
+    expect(mgr.drainIfIdle(1_000)).toEqual([]);
+    const grant = { sessionId: "brw-1", env: {}, controllerId: "dev-c", controllerDevice: "C", callbacks: { onRevoked: () => {} } };
+    expect(await mgr.acquire(grant)).toMatchObject({ ok: false, error: expect.stringContaining("reiniciando") });
+    now += 1_001;
+    expect((await mgr.acquire(grant)).ok).toBe(true);
     await mgr.releaseAll("stopping");
   });
 
