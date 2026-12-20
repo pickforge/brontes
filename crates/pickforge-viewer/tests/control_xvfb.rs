@@ -258,9 +258,10 @@ fn return_control_releases_before_asking() {
     // The button release goes to the session; Shift stays held.
     rig.screen.button(1, false);
     assert!(wait_until(WAIT, || rig.listener.buttons_down() == 0));
-    // The Return control icon sits at the right of the gutter; Paste is left of it.
+    // Return control is the watch icon beside the marble Control segment.
+    let (x, y) = return_point(&mut rig.screen, rig.window);
     rig.screen
-        .click(rig.window.x + 614, rig.window.y + rig.window.h as i32 - 34);
+        .click(rig.window.x + x as i32, rig.window.y + y as i32);
     assert_eq!(rig.viewer.expect("returnRequested")["reason"], "button");
     rig.assert_released();
     rig.screen.key(SHIFT_L, false);
@@ -294,6 +295,85 @@ fn stdin_end_of_file_releases_input() {
     assert_eq!(rig.viewer.wait_exit(Duration::from_secs(3)), Some(0));
     assert!(start.elapsed() < Duration::from_secs(1));
     rig.assert_released();
+}
+
+const TAB: u32 = 0xff09;
+const RETURN: u32 = 0xff0d;
+
+fn tap(screen: &Screen, keysym: u32) {
+    screen.key(keysym, true);
+    screen.key(keysym, false);
+}
+
+/// Tab and Enter reach Take control while watching. Under control, Tab
+/// goes to the session, and clicks anywhere on the dock stay in the viewer.
+#[test]
+fn keyboard_takes_control_and_the_dock_keeps_its_clicks() {
+    if !xvfb_ready("control_keyboard") {
+        return;
+    }
+    let class = "pickforge-viewer-control-keyboard";
+    let mut rig = Rig::start(class, "self");
+    rig.screen.click(rig.window.x + 200, rig.window.y + 200);
+    assert_eq!(rig.viewer.expect("mode")["mode"], "expanded");
+    rig.window = rig.screen.wait_size(class, 640, 480);
+    rig.screen.focus(rig.window);
+    rig.listener.take_quiet();
+    // Fullscreen, Collapse, Close, Learn, then Take control.
+    for _ in 0..5 {
+        tap(&rig.screen, TAB);
+    }
+    let window = rig.window;
+    assert!(
+        wait_until(WAIT, || has_ember(
+            &rig.screen.shot(),
+            window,
+            window.h - 58..window.h - 10
+        )),
+        "an ember focus ring on Take control"
+    );
+    tap(&rig.screen, RETURN);
+    rig.viewer.expect("takeRequested");
+    rig.grant("L1", 10_000);
+    let presses: Vec<Event> = rig
+        .listener
+        .take_quiet()
+        .into_iter()
+        .filter(|e| matches!(e, Event::KeyPress(_)))
+        .collect();
+    assert!(
+        presses.is_empty(),
+        "watch keys reached the session: {presses:?}"
+    );
+
+    // Under control every key goes to the session, Tab too.
+    tap(&rig.screen, TAB);
+    assert_eq!(
+        rig.listener.key_presses(1).len(),
+        1,
+        "Tab reaches the session"
+    );
+
+    let (rx, y) = return_point(&mut rig.screen, rig.window);
+    let window = rig.window;
+    rig.listener.take_quiet();
+    for (x, y, what) in [
+        (rx + 40, y, "the selected Control segment"),
+        (rx + 40, y - 22, "the dock padding"),
+        (rx - 24, y, "the divider gap"),
+        (60, y, "the nameplate"),
+    ] {
+        rig.screen.click(window.x + x as i32, window.y + y as i32);
+        rig.viewer.expect_quiet(Duration::from_millis(200));
+        let presses: Vec<Event> = rig
+            .listener
+            .take_quiet()
+            .into_iter()
+            .filter(|e| matches!(e, Event::ButtonPress(_)))
+            .collect();
+        assert!(presses.is_empty(), "{what} forwarded {presses:?}");
+    }
+    rig.revoke("L1", "returned");
 }
 
 #[test]
@@ -635,8 +715,12 @@ fn paste_types_host_text_into_the_session_only() {
     rig.screen.click(thumb.x + 150, thumb.y + 16);
     assert_eq!(rig.viewer.expect("mode")["mode"], "expanded");
     rig.window = rig.screen.wait_size(class, 640, 480);
-    // The watch bar puts Learn where Paste sits under control.
-    rig.screen.click(rig.window.x + 578, rig.window.y + 446);
+    // The watch dock offers Learn, after the window chrome, but no Paste.
+    rig.screen.focus(rig.window);
+    for _ in 0..4 {
+        tap(&rig.screen, TAB);
+    }
+    tap(&rig.screen, RETURN);
     rig.viewer.expect("learnRequested");
     rig.viewer.expect_quiet(Duration::from_millis(300));
     assert_eq!(owner.requests(), 0, "no clipboard read without control");

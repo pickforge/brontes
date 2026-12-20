@@ -955,10 +955,14 @@ the muted session id beside it, updating within a few seconds. Viewers expand, c
 and close independently.
 
 The native window starts as a 384 px wide thumbnail (click to expand without forwarding
-input). Watch mode icons: Take control, Learn, Fullscreen, Collapse, and Close (Esc collapses).
-When capture ends, the viewer keeps its last frame and shows session-ended status. Control
-mode icons: Return control, Paste, Learn, and Fullscreen (Esc forwards to the session).
-Resting the pointer on an icon shows its name.
+input). A floating dock at the bottom right shows the mode: Watch and Control are two
+segments, and the current one is marble with its name. Click the other segment to take
+or return control. Watch mode also offers Learn in the dock and Fullscreen, Collapse, and
+Close at the top right (Esc collapses). Control mode offers Fullscreen, Learn, and Paste
+(Esc forwards to the session). When capture ends, the viewer keeps its last frame and
+shows session-ended status. Resting the pointer on an icon shows its name. While watching,
+Tab and Shift+Tab move an ember focus ring across the controls, and Enter or Space
+activates the ringed one.
 
 On Hyprland with a Lua or hyprlang config, the window floats and stays pinned in the bottom-right corner without taking initial focus.
 Pickforge installs a rule for this launch's exact class and disables it after mapping.

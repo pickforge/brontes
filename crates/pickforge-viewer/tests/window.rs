@@ -33,7 +33,7 @@ fn watches_a_session_then_shows_session_end() {
     let thumb = screen.wait_size(class, 384, 288);
     let shot = screen.shot();
     assert_near(&shot, thumb, 300, 60, BLUE, "top half");
-    assert_near(&shot, thumb, 300, 230, YELLOW, "bottom half");
+    assert_near(&shot, thumb, 300, 200, YELLOW, "bottom half");
     assert_near(&shot, thumb, 48, 48, WHITE, "white square");
     save(&shot, thumb, "thumbnail.png");
 

@@ -398,25 +398,41 @@ impl Screen {
     }
 }
 
-/// Locate Paste to the left of the marble Return control icon.
+/// Locate Paste in the control dock. The marble Control segment ends the
+/// dock; Return control is the icon left of it, then a divider, then Paste.
 pub fn paste_point(screen: &mut Screen, window: Placed) -> (u32, u32) {
+    let (x, y) = return_point(screen, window);
+    (x - 20 - 9 - 20, y)
+}
+
+/// Locate Return control, the icon just left of the marble Control segment,
+/// once the mode switch settles.
+pub fn return_point(screen: &mut Screen, window: Placed) -> (u32, u32) {
     let y = window.h - 34;
-    // Below the icon strokes, the marble circle spans 12 px from its center.
-    let row = y + 10;
-    let mut shot = screen.shot();
+    // On the center row the segment starts with 14 px of marble before its
+    // icon, which no icon stroke or hairline matches.
+    let left_edge = |shot: &Frame| {
+        let marble = |x: u32| near(at(shot, window, x, y), MARBLE, 12);
+        (window.w - 260..window.w - 8).find(|&x| (x..x + 8).all(marble))
+    };
+    let mut last = None;
+    let mut found = None;
     assert!(
         wait_until(WAIT, || {
-            shot = screen.shot();
-            near(at(&shot, window, 20, window.h - 1), EMBER, 12)
+            let shot = screen.shot();
+            let live = near(at(&shot, window, 20, window.h - 1), EMBER, 12);
+            let edge = left_edge(&shot).filter(|_| live);
+            let settled = edge.is_some() && edge == last;
+            last = edge;
+            if !settled {
+                thread::sleep(Duration::from_millis(60));
+            }
+            found = edge;
+            settled
         }),
-        "live lease fuse"
+        "live lease fuse and a settled marble Control segment"
     );
-    // Scan from the right so the host pointer on Paste is never mistaken for it.
-    let right = (window.w - 150..window.w)
-        .rev()
-        .find(|&x| near(at(&shot, window, x, row), MARBLE, 12))
-        .expect("Return control");
-    (right - 12 - 36, y)
+    (found.unwrap() - 20, y)
 }
 
 pub fn at(frame: &Frame, window: Placed, x: u32, y: u32) -> u32 {

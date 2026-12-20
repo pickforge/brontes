@@ -134,14 +134,30 @@ fails.
   inside the window. Leaving, clicking, or a mode change hides it at once. The attention
   banner's Take control and the request card keep text buttons.
 - **Window title:** `<title> · <label> · Pickforge viewer`, omitting absent parts.
-- **Expanded:** round 32 logical pixel icon buttons: Fullscreen, Collapse, and Close at the
-  top right, and Learn and Take control (when available) at the bottom right. Remaining
+- **Dock:** controls sit in floating stadium groups. The bottom right dock is 48 logical
+  pixels high, the height of the nameplate, so it fits the 68 logical pixel control
+  gutter. It ends with two mode segments, Watch and Control, when control can be taken
+  or is held. The current mode is a marble segment with its icon and name, and the
+  other is an icon button: Take control while watching, Return control while
+  controlling. Both segments keep their place in either mode. The marble light moves
+  between them over 360 ms on the ease-forge curve, continues from where it is when the
+  mode changes again, and snaps with `PICKFORGE_VIEWER_REDUCED_MOTION=1`. Mode names drop
+  to icons when they would leave the nameplate less than 180 logical pixels, as on a
+  thumbnail. Clicks on any part of a dock, its padding included,
+  stay in the viewer: they never reach the session, drag the window, or expand a
+  thumbnail.
+- **Keyboard focus:** while not controlling, Tab and Shift+Tab move a 2 logical pixel ember
+  ring across the strip, bar, and banner controls in reading order, and Enter or Space
+  activates the ringed control. A click hides the ring. The key that takes control stays
+  in the viewer until it is released.
+- **Expanded:** Fullscreen, Collapse, and Close in a top right group of 32 logical pixel
+  icons, and Learn, Watch, and Control (when control is available) in the dock. Remaining
   space shows the title and muted session id (or label alone), truncating the title with
   an ellipsis first and hiding the caption before any button. The controlling bar shows this caption too. Close emits
   `closed`. Esc collapses in watch mode.
-- **Controlling:** the bottom gutter shows Fullscreen, Learn, Paste, and the marble Return
-  control icon at the right, and an ember underline. Narrow bars drop Fullscreen first,
-  then Learn and Paste. All keys but the paste shortcuts (including Esc) forward to the
+- **Controlling:** the bottom gutter dock shows Fullscreen, Learn, and Paste, a hairline,
+  then Return control beside the marble Control segment, and an ember underline. Narrow
+  bars drop Fullscreen first, then Learn and Paste. All keys but the paste shortcuts (including Esc) forward to the
   session, so Esc neither collapses nor leaves fullscreen.
   Closing via the compositor returns control first. Pointer coordinates map through
   current scale and letterbox; clicks on the bar or letterbox stay in the viewer. A button
