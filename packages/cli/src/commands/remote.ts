@@ -158,7 +158,13 @@ async function leaseSessionIdsIn(dir: string): Promise<string[]> {
     throw error;
   }
   const ids = names.filter((id) => SESSION_ID_RE.test(id) && !id.includes(".."));
-  const present = await Promise.all(ids.map((id) => fsp.lstat(path.join(dir, id, HUMAN_LEASE_FILE)).then(() => true, () => false)));
+  // Only a missing file means no lease; any other error fails the check.
+  const hasLease = (id: string): Promise<boolean> =>
+    fsp.lstat(path.join(dir, id, HUMAN_LEASE_FILE)).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+      throw error;
+    });
+  const present = await Promise.all(ids.map(hasLease));
   return ids.filter((_, i) => present[i]);
 }
 
@@ -174,14 +180,14 @@ function ownsLiveLease(lease: HumanLease | undefined, state: RemoteHubStateRecor
  * cannot be read fails the check.
  */
 async function legacyHubHumanControl(state: RemoteHubStateRecord, env: EnvLike): Promise<string[]> {
-  const held: string[] = [];
+  const held = new Set<string>();
   for (const home of [pickforgeHome(env), ...legacyPickforgeHomes(env)]) {
     const homeEnv: EnvLike = { ...env, BRONTES_HOME: home };
     for (const id of await leaseSessionIdsIn(sessionsDir(homeEnv))) {
-      if (ownsLiveLease(await readHumanLease(id, homeEnv), state)) held.push(id);
+      if (ownsLiveLease(await readHumanLease(id, homeEnv), state)) held.add(id);
     }
   }
-  return held;
+  return [...held];
 }
 
 /**

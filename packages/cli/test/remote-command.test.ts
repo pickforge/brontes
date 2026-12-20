@@ -256,6 +256,14 @@ describe("brontes-lab remote commands", () => {
       expect(await runRemoteStart({}, env)).toBe(1);
       expect(err.at(-1)).toContain("controle humano em desk-1");
       expect(await runRemoteUrl({}, env)).toBe(1);
+      // A session directory that cannot be inspected fails the check instead of hiding a lease.
+      if (process.getuid?.() !== 0) {
+        const locked = path.join(home, "sessions", "locked-1");
+        fs.mkdirSync(locked, { mode: 0o000 });
+        expect(await runRemoteStart({}, env)).toBe(1);
+        expect(err.at(-1)).toContain("EACCES");
+        fs.chmodSync(locked, 0o700);
+      }
       expect(await runRemoteStop({ json: true, ifStale: true }, env)).toBe(0);
       expect(last()).toMatchObject({ stopped: false, reason: "human-control", sessions: ["desk-1"] });
       expect(daemon.stop).not.toHaveBeenCalled();
