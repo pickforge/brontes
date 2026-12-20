@@ -1447,52 +1447,57 @@ impl Modes {
         };
         // Paint the same glyphs twice so each side of a moving edge stays legible.
         let clip = canvas.clip;
-        for selected in [false, true] {
-            if selected {
-                canvas.rounded(lit, lit.h as f32 / 2., palette::MARBLE, 255);
-                canvas.clip = clip.intersect(&lit);
-            }
-            for (seg, label) in [(watch, WATCH_LABEL), (control, CONTROL_LABEL)] {
-                if canvas.clip.intersect(&seg).is_empty() {
-                    continue;
-                }
-                let fg = if selected {
-                    palette::ON_MARBLE
-                } else if seg == target {
-                    ink
-                } else {
-                    palette::TEXT
-                };
-                let font = m.label_px();
-                let icon = (m.px(16.), m.px(1.5));
-                let gap = m.px(8.);
-                let extra = if self.labels {
-                    gap + text.width(label, font)
-                } else {
-                    0.
-                };
-                let center = (
-                    seg.x as f32 + (seg.w as f32 - extra) / 2.,
-                    seg.y as f32 + seg.h as f32 / 2.,
-                );
-                if label == WATCH_LABEL {
-                    draw_icon(canvas, &eye(false), center, icon, fg);
-                } else {
-                    cursor::icon(canvas, center, icon, fg);
-                }
-                if self.labels {
-                    text.draw(
-                        canvas,
-                        label,
-                        (center.0 + icon.0 / 2. + gap).round(),
-                        center.1,
-                        font,
-                        fg,
-                    );
-                }
-            }
+        let segments = [(watch, WATCH_LABEL), (control, CONTROL_LABEL)];
+        for (seg, label) in segments {
+            let fg = if seg == target { ink } else { palette::TEXT };
+            self.draw_segment(canvas, m, text, (seg, label), fg);
+        }
+        canvas.rounded(lit, lit.h as f32 / 2., palette::MARBLE, 255);
+        canvas.clip = clip.intersect(&lit);
+        for segment in segments {
+            self.draw_segment(canvas, m, text, segment, palette::ON_MARBLE);
         }
         canvas.clip = clip;
+    }
+
+    fn draw_segment(
+        &self,
+        canvas: &mut Canvas,
+        m: Metrics,
+        text: &mut Text,
+        (seg, label): (Rect, &str),
+        fg: u32,
+    ) {
+        if canvas.clip.intersect(&seg).is_empty() {
+            return;
+        }
+        let font = m.label_px();
+        let icon = (m.px(16.), m.px(1.5));
+        let gap = m.px(8.);
+        let extra = if self.labels {
+            gap + text.width(label, font)
+        } else {
+            0.
+        };
+        let center = (
+            seg.x as f32 + (seg.w as f32 - extra) / 2.,
+            seg.y as f32 + seg.h as f32 / 2.,
+        );
+        if label == WATCH_LABEL {
+            draw_icon(canvas, &eye(false), center, icon, fg);
+        } else {
+            cursor::icon(canvas, center, icon, fg);
+        }
+        if self.labels {
+            text.draw(
+                canvas,
+                label,
+                (center.0 + icon.0 / 2. + gap).round(),
+                center.1,
+                font,
+                fg,
+            );
+        }
     }
 }
 
