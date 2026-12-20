@@ -10,6 +10,7 @@ import {
   pickforgeHome,
   processIdentityMatches,
   readHumanLease,
+  sessionsDir,
   startDaemon,
   stopProcessGroupVerified,
   type EnvLike,
@@ -55,7 +56,6 @@ function isValidBuild(build: unknown): build is RemoteHubBuild {
 function isValidRemoteState(parsed: Partial<RemoteHubStateRecord>): parsed is RemoteHubStateRecord {
   if (typeof parsed.pid !== "number" || typeof parsed.startTicks !== "number") return false;
   if (typeof parsed.port !== "number" || parsed.port <= 0 || parsed.port > 65_535) return false;
-  if (parsed.build !== undefined && !isValidBuild(parsed.build)) return false;
   return typeof parsed.token === "string" && parsed.token.length >= 32;
 }
 
@@ -65,7 +65,10 @@ function readRawRemoteState(env: EnvLike = process.env): RemoteHubStateRecord | 
     const stat = fs.lstatSync(filePath);
     if (!stat.isFile() || (stat.mode & 0o077) !== 0) return undefined;
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<RemoteHubStateRecord>;
-    return isValidRemoteState(parsed) ? parsed : undefined;
+    if (!isValidRemoteState(parsed)) return undefined;
+    // An unknown build format counts as another build; the hub record stays usable.
+    if (!isValidBuild(parsed.build)) delete parsed.build;
+    return parsed;
   } catch {
     return undefined;
   }
@@ -143,15 +146,39 @@ function buildLabel(build: RemoteHubBuild | undefined): string {
   return build === undefined ? "desconhecida" : `${build.version} (${build.id})`;
 }
 
-/** Sessions where this hub process holds live human control (HumanLease owned by its pid). */
-async function hubHumanControlSessions(state: RemoteHubStateRecord, env: EnvLike): Promise<string[]> {
+/**
+ * Sessions where a hub from before #672 holds live human control (HumanLease owned by its pid).
+ * Reads every session directory too, so an unreadable session record cannot hide a lease.
+ */
+async function legacyHubHumanControl(state: RemoteHubStateRecord, env: EnvLike): Promise<string[]> {
+  const ids = new Set((await listSessions(env)).map((s) => s.id));
+  try {
+    for (const name of await fsp.readdir(sessionsDir(env))) {
+      const id = name.endsWith(".json") ? name.slice(0, -5) : name;
+      if (SESSION_ID_RE.test(id) && !id.includes("..")) ids.add(id);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
   const held: string[] = [];
-  for (const session of await listSessions(env)) {
-    const lease = await readHumanLease(session.id, env);
+  for (const id of ids) {
+    const lease = await readHumanLease(id, env);
     if (lease === undefined || lease.ownerPid !== state.pid || isHumanLeaseStale(lease)) continue;
-    if (lease.ownerStartTicks === undefined || lease.ownerStartTicks === state.startTicks) held.push(session.id);
+    if (lease.ownerStartTicks === undefined || lease.ownerStartTicks === state.startTicks) held.push(id);
   }
   return held;
+}
+
+/**
+ * Sessions under human control through this hub. A hub from #672 on also stops new
+ * grants when it is idle, so the caller can stop it without dropping a person.
+ */
+async function hubHumanControlSessions(state: RemoteHubStateRecord, env: EnvLike): Promise<string[]> {
+  if (state.build === undefined) return legacyHubHumanControl(state, env);
+  const res = await hubHttpRequest(state, "POST", "/api/drain", {});
+  if (res.status === 200 && res.json?.ok === true) return [];
+  if (res.status === 409 && Array.isArray(res.json?.sessions)) return res.json.sessions.map(String);
+  throw new Error(`Não foi possível confirmar que o Brontes Remote Hub (pid ${state.pid}) está sem controle humano (HTTP ${res.status}).`);
 }
 
 async function stopHub(state: RemoteHubStateRecord, env: EnvLike): Promise<string> {
@@ -160,7 +187,8 @@ async function stopHub(state: RemoteHubStateRecord, env: EnvLike): Promise<strin
     throw new Error(`Não foi possível confirmar a parada do Brontes Remote Hub (pid ${state.pid}, status ${stopRes.outcome}).`);
   }
   // Keep a state file that a newer hub wrote meanwhile.
-  if (readRawRemoteState(env)?.pid === state.pid) await removeRemoteStateFile(env);
+  const current = readRawRemoteState(env);
+  if (current?.pid === state.pid && current.startTicks === state.startTicks) await removeRemoteStateFile(env);
   return stopRes.outcome;
 }
 
@@ -184,9 +212,17 @@ async function liveCurrentHub(env: EnvLike): Promise<{ live?: RemoteHubStateReco
   return { replaced: live };
 }
 
+/** Validate `--port` before any hub is stopped. */
+function explicitPort(port: string | undefined): number | undefined {
+  if (port === undefined) return undefined;
+  const value = parseIntArg(port, "--port");
+  if (value > 65_535) throw new Error(`Invalid --port "${port}": expected at most 65535`);
+  return value;
+}
+
 /** A replacement hub keeps the old port unless `--port` asks for another. */
-function hubPort(port: string | undefined, replaced: RemoteHubStateRecord | undefined): number {
-  return port === undefined ? replaced?.port ?? DEFAULT_REMOTE_PORT : parseIntArg(port, "--port");
+function hubPort(port: number | undefined, replaced: RemoteHubStateRecord | undefined): number {
+  return port ?? replaced?.port ?? DEFAULT_REMOTE_PORT;
 }
 
 async function startDetachedHub(port: number, env: EnvLike = process.env): Promise<RemoteHubStateRecord> {
@@ -243,6 +279,7 @@ export async function runRemoteHubInternal(opts: { port?: string }, env: EnvLike
 
 export async function runRemoteStart(opts: RemoteStartOptions, env: EnvLike = process.env): Promise<number> {
   return runReported(opts, async () => {
+    const port = explicitPort(opts.port);
     const { live: existing, replaced } = await liveCurrentHub(env);
     if (existing !== undefined) {
       const baseUrl = `http://${REMOTE_HOST}:${existing.port}/`;
@@ -251,7 +288,7 @@ export async function runRemoteStart(opts: RemoteStartOptions, env: EnvLike = pr
         lines: [`Brontes Remote Hub em execução em ${baseUrl} (pid ${existing.pid})`],
       };
     }
-    const desiredPort = hubPort(opts.port, replaced);
+    const desiredPort = hubPort(port, replaced);
     const replacedPid = replaced?.pid ?? null;
     if (opts.daemon === false) {
       const token = randomBytes(32).toString("base64url");
@@ -361,9 +398,10 @@ export async function runRemoteUrl(opts: RemoteUrlOptions, env: EnvLike = proces
     if (opts.session !== undefined && !SESSION_ID_RE.test(opts.session)) {
       throw new Error("Invalid --session id");
     }
+    const port = explicitPort(opts.port);
     let { live: state, replaced } = await liveCurrentHub(env);
     if (state === undefined && (opts.ensure !== false || replaced !== undefined)) {
-      const desiredPort = hubPort(opts.port, replaced);
+      const desiredPort = hubPort(port, replaced);
       state = await startDetachedHub(desiredPort, env);
     }
     if (state === undefined) {

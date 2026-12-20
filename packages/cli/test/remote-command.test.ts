@@ -128,7 +128,8 @@ describe("brontes-lab remote commands", () => {
     });
     expect(await runRemoteStart({ port: "0" }, env)).toBe(0);
     expect(out.at(-1)).toContain("iniciado em");
-    expect(await runRemoteStart({ port: "abc" }, env)).toBe(0);
+    expect(await runRemoteStart({ port: "abc" }, env)).toBe(1);
+    expect(await runRemoteUrl({ port: "70000" }, env)).toBe(1);
   });
 
   it("rejects an invalid port", async () => {
@@ -180,13 +181,14 @@ describe("brontes-lab remote commands", () => {
   });
 
   describe("hub from another build", () => {
-    // A hub started before #672 wrote no build into its state file.
-    async function legacyHub(): Promise<{ hub: RemoteHub; state: Record<string, any> }> {
+    // A hub started before #672 wrote no build into its state file; a later one writes its own.
+    async function legacyHub(build?: unknown): Promise<{ hub: RemoteHub; state: Record<string, any> }> {
       const hub = await liveHub();
       const { build: _build, ...state } = JSON.parse(fs.readFileSync(remoteStatePath(env), "utf8"));
-      writeState(state);
+      writeState(build === undefined ? state : { ...state, build });
       return { hub, state };
     }
+    const otherBuild = { version: "0.0.1", id: "0123456789ab" };
     const humanLease = (ownerPid: number, ownerStartTicks: number) => ({
       leaseId: "l1", sessionId: "desk-1", ownerPid, ownerStartTicks, createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(), ttlMs: 60_000, heartbeatMs: 1_000,
@@ -229,17 +231,21 @@ describe("brontes-lab remote commands", () => {
       expect(await runRemoteStatus({ json: true }, env)).toBe(0);
       expect(last()).toMatchObject({ sameBuild: true, hubBuild: last().installedBuild });
 
-      const again = await legacyHub();
+      // A #672+ hub from another build stops new grants before it is stopped.
+      const again = await legacyHub(otherBuild);
+      const drain = vi.spyOn(again.hub.control, "drainIfIdle");
       restartOnStop(again.hub);
       expect(await runRemoteUrl({ json: true, ensure: false }, env)).toBe(0);
+      expect(drain).toHaveReturnedWith([]);
       expect(last().url).toContain(`:${again.hub.port}/#code=`);
       expect(daemon.start).toHaveBeenCalledTimes(2);
     });
 
     it("refuses to restart while the old hub holds human control", async () => {
       const { hub, state } = await legacyHub();
-      daemon.list.mockResolvedValue([{ id: "desk-1" }]);
-      daemon.lease.mockResolvedValue(humanLease(state.pid, state.startTicks));
+      // The lease is found from the session directory even when the session record is unreadable.
+      fs.mkdirSync(path.join(home, "sessions", "desk-1"), { recursive: true });
+      daemon.lease.mockImplementation(async (id: string) => id === "desk-1" ? humanLease(state.pid, state.startTicks) : undefined);
       expect(await runRemoteStart({}, env)).toBe(1);
       expect(err.at(-1)).toContain("controle humano em desk-1");
       expect(await runRemoteUrl({}, env)).toBe(1);
@@ -249,6 +255,14 @@ describe("brontes-lab remote commands", () => {
       expect(daemon.start).not.toHaveBeenCalled();
       expect(await runRemoteStatus({ json: true }, env)).toBe(0);
       expect(last()).toMatchObject({ running: true, pid: state.pid, port: hub.port });
+
+      // A #672+ hub answers for its own control slots.
+      await legacyHub(otherBuild);
+      daemon.lease.mockResolvedValue(undefined);
+      vi.spyOn(hubs.at(-1)!.control, "drainIfIdle").mockReturnValue(["desk-9"]);
+      expect(await runRemoteUrl({}, env)).toBe(1);
+      expect(err.at(-1)).toContain("controle humano em desk-9");
+      expect(daemon.stop).not.toHaveBeenCalled();
     });
 
     it("stops only a stale hub with --if-stale", async () => {

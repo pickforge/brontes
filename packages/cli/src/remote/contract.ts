@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { pickforgeHome, type EnvLike } from "@pickforge/lab-core";
 
 /** Loopback-only bind address for the Brontes Remote Hub. Never 0.0.0.0 or localhost. */
@@ -15,6 +16,8 @@ export const FRAME_MAGIC = Buffer.from([0x42, 0x52, 0x4a, 0x46]);
 export const FRAME_HEADER_BYTES = 16;
 
 export const LAUNCH_CODE_TTL_MS = 60_000;
+/** How long `POST /api/drain` refuses new control grants while a caller stops the Hub. */
+export const DRAIN_TTL_MS = 15_000;
 export const MAX_PENDING_LAUNCH_CODES = 128;
 export const SESSION_GRANT_TTL_MS = 12 * 60 * 60 * 1000;
 export const MAX_SESSION_GRANTS = 64;
@@ -37,7 +40,7 @@ export const TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
 /** Build that runs a hub. Hubs from before #672 have none and count as another build. */
 export interface RemoteHubBuild {
   version: string;
-  /** Hash of the resolved CLI entry path and its mtime, so a reinstall or rebuild differs. */
+  /** Hash of the resolved CLI entry path and of the Remote Hub module contents. */
   id: string;
 }
 
@@ -57,14 +60,14 @@ const cliVersion = (() => {
 })();
 
 export function currentRemoteBuild(entry: string | undefined = process.argv[1]): RemoteHubBuild {
-  let source = entry ?? "";
-  try {
-    const real = fs.realpathSync(source);
-    source = `${real}\0${fs.statSync(real).mtimeMs}`;
-  } catch {
-    // Keep the raw entry path when it cannot be resolved.
-  }
-  return { version: cliVersion, id: createHash("sha256").update(source).digest("hex").slice(0, 12) };
+  const hash = createHash("sha256");
+  const resolve = (file: string): string => {
+    try { return fs.realpathSync(file); } catch { return file; }
+  };
+  hash.update(resolve(entry ?? "")).update("\0");
+  // In a bundle this is the chunk that holds this module; from source, this file.
+  try { hash.update(fs.readFileSync(fileURLToPath(import.meta.url))); } catch { /* path only */ }
+  return { version: cliVersion, id: hash.digest("hex").slice(0, 12) };
 }
 
 export function isSameRemoteBuild(a: RemoteHubBuild | undefined, b: RemoteHubBuild): boolean {

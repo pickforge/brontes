@@ -48,6 +48,7 @@ import {
   SESSION_ID_RE,
   timingSafeTokenEqual,
   currentRemoteBuild,
+  DRAIN_TTL_MS,
   type RemoteInputAction,
   type RemoteSessionSummary,
 } from "./contract.js";
@@ -534,6 +535,7 @@ class RemoteHubRuntime implements WsHubContext {
     if (key === "POST /api/launch") return this.handleMintLaunch(req, res);
     if (key === "POST /api/launch/exchange") return this.handleExchange(req, res, host);
     if (key === "GET /api/health") return this.handleHealth(req, res);
+    if (key === "POST /api/drain") return this.handleDrain(req, res);
     if (key === "GET /api/sessions") return this.handleListSessions(req, res);
     if (key === "POST /api/sessions") return this.handleCreateSession(req, res);
     const match = /^\/api\/sessions\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:\/(frame\.jpg|control))?$/.exec(url.pathname);
@@ -615,6 +617,19 @@ class RemoteHubRuntime implements WsHubContext {
       return;
     }
     sendJson(res, 200, { ok: true, port: this.boundPort, pid: process.pid });
+  }
+
+  private handleDrain(req: http.IncomingMessage, res: http.ServerResponse): void {
+    if (this.authenticateHttp(req, false)?.kind !== "hub") {
+      sendJson(res, 401, { ok: false, error: "Não autorizado." });
+      return;
+    }
+    const busy = this.control.drainIfIdle(DRAIN_TTL_MS);
+    if (busy.length > 0) {
+      sendJson(res, 409, { ok: false, error: "Controle humano ativo.", sessions: busy });
+      return;
+    }
+    sendJson(res, 200, { ok: true });
   }
 
   private async handleListSessions(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {

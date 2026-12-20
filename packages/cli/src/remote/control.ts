@@ -100,6 +100,7 @@ export class RemoteControlManager {
   private readonly slots = new Map<string, ActiveSlot>();
   private readonly pending = new Map<string, Promise<void>>();
   private readonly generations = new Map<string, number>();
+  private drainUntilMs = Number.NEGATIVE_INFINITY;
   private readonly deps: Required<Pick<RemoteControlDeps, "heartbeatTimeoutMs" | "leaseSafetyMarginMs" | "nowMs">> &
     Omit<RemoteControlDeps, "heartbeatTimeoutMs" | "leaseSafetyMarginMs" | "nowMs">;
 
@@ -134,6 +135,16 @@ export class RemoteControlManager {
     };
   }
 
+  /**
+   * Refuse new grants for `ms` when no session holds or is changing control, so a
+   * caller can stop the Hub without dropping a person. Otherwise return the busy sessions.
+   */
+  drainIfIdle(ms: number): string[] {
+    const busy = [...new Set([...this.slots.keys(), ...this.pending.keys()])];
+    if (busy.length === 0) this.drainUntilMs = this.deps.nowMs() + ms;
+    return busy;
+  }
+
   isController(sessionId: string, controllerId: string): boolean {
     return this.slots.get(sessionId)?.controllerId === controllerId;
   }
@@ -165,6 +176,9 @@ export class RemoteControlManager {
     callbacks: RemoteControllerCallbacks;
   }): Promise<{ ok: true; generation: number; leaseExpiresInMs: number } | { ok: false; error: string }> {
     return this.enqueue(params.sessionId, async () => {
+      if (this.deps.nowMs() < this.drainUntilMs) {
+        return { ok: false, error: "O Hub está reiniciando. Tente de novo em instantes." };
+      }
       const existing = this.slots.get(params.sessionId);
       if (existing !== undefined) {
         if (existing.controllerId === params.controllerId) {
