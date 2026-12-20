@@ -4,6 +4,16 @@ The experimental `brontes-lab macos` commands check Xcode and build an existing
 project for the iOS Simulator. They can display and control a logged-in Mac.
 They need no provider API key. Start the VM yourself. Builds use no signing identity.
 
+## Choose a Mac
+
+For a personal Mac you maintain, use the open-source tailscaled service with
+persistent state and a dedicated tagged account. Use a login service to start it
+when the account signs in. Keep its state folder private. Check the same node ID
+after a restart. Never copy state between machines. Use the SSH policy below.
+
+For a provider VM, keep the ephemeral setup below. Its identity ends when the
+daemon stops. After replacement, verify the new node and run `macos use` again.
+
 ## Isolate the Mac first
 
 Use a disposable VM and a project you trust. Xcode builds can run project scripts.
@@ -87,7 +97,8 @@ The session shows the entire main screen, including notifications. Use a dedicat
 account. Anyone who controls this session controls the Mac as that account.
 
 Open the returned desktop in the Brontes Remote Hub. Click or drag in the
-simulator as on the Mac. Ctrl acts as Command. Run
+simulator as on the Mac. Ctrl acts as Command. Simulator keyboard input assumes a US layout.
+Some non-ASCII characters only work in native Mac apps. Run
 `brontes-lab session destroy "$SESSION_ID"` to end viewing. This closes SSH.
 The simulator remains running. If the Mac sleeps, destroy the session and reopen it.
 
@@ -101,7 +112,8 @@ brontes-lab macos build --revision "$(git rev-parse HEAD)" --project App.xcodepr
 
 This sends the Git archive, up to 64 MiB compressed, including tracked files
 outside the project folder. Check for private data before running it. Submodule
-contents and untracked dependencies stay local. Brontes creates a temporary
+contents and untracked dependencies stay local. This mode does not run
+`flutter pub get` or `pod install`. Use a prepared workspace for those projects. Brontes creates a temporary
 directory for sources and derived data and removes it on shell exit. This
 does not isolate build scripts from the Mac account. Use only trusted sources.
 

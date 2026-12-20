@@ -1,8 +1,9 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { findOnPath, pickforgeHome, runCommand, withAgentPermit } from "@pickforge/lab-core";
+import { AgentPermitUnavailableError, HumanControlActiveError, findOnPath, pickforgeHome, runCommand, withAgentPermit } from "@pickforge/lab-core";
 import { runReported, type BaseCliOptions } from "./shared.js";
 
 interface MacOptions extends BaseCliOptions {
@@ -83,7 +84,7 @@ function remoteCommand({ project, scheme, revision }: MacOptions): string {
     : `cd ${source}/'${project}' && /usr/bin/xcodebuild`;
   const prepare = revision
     ? `umask 077 && work=$(/usr/bin/mktemp -d /tmp/brontes-ci.XXXXXXXX) && ` +
-      `trap '/bin/rm -rf "$work"' EXIT && /usr/bin/base64 -D | /usr/bin/tar -xzf - -C "$work" && `
+      `trap '/bin/rm -rf "$work"' EXIT && trap 'exit 1' HUP INT TERM && /usr/bin/base64 -D | /usr/bin/tar -xzf - -C "$work" && `
     : "";
   return prepare + check + ` && ${target} -scheme '${scheme}'` +
     (revision ? ' -derivedDataPath "$work/.derived"' : "") +
@@ -114,7 +115,7 @@ async function targetFor(opts: MacOptions): Promise<Target> {
     }
   }
   if (typeof node !== "string" || !node || typeof user !== "string" ||
-      !/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || user === "root") {
+      !/^[A-Za-z_][A-Za-z0-9._-]{0,31}$/.test(user) || user.toLowerCase() === "root") {
     throw new Error("Specify a node ID and a non-root macOS username together.");
   }
   return { node, user };
@@ -145,7 +146,7 @@ async function withMac<T>(target: Target, build: boolean, use: (ssh: string, arg
       "-F", "/dev/null", "-T", "-e", "none",
       "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
       "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile=" + hosts,
-      "-o", "IdentityAgent=none", "-o", "PubkeyAuthentication=no",
+      "-o", "UpdateHostKeys=no", "-o", "IdentityAgent=none", "-o", "PubkeyAuthentication=no",
       "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
       "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10", "-o", build ? "ServerAliveCountMax=6" : "ServerAliveCountMax=2",
       target.user + "@" + ip,
@@ -155,13 +156,22 @@ async function withMac<T>(target: Target, build: boolean, use: (ssh: string, arg
   }
 }
 
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+
+async function viewerPython() {
+  const probe = "import gi,cairo;gi.require_version('Gtk','3.0');gi.require_foreign('cairo');from gi.repository import Gtk,Gdk,GdkPixbuf";
+  for (const bin of new Set([findOnPath("python3"), "/usr/bin/python3"])) {
+    if (bin && existsSync(bin) && (await runCommand(bin, ["-I", "-c", probe], { timeoutMs: 5000 })).ok) return bin;
+  }
+  throw new Error("Install Python 3 with GTK 3, PyGObject and Pycairo on Linux.");
+}
+
 async function openView(ssh: string, args: string[], simulator?: string) {
-  const python = findOnPath("python3");
-  if (!python) throw new Error("Python 3 with GTK 3 and PyGObject is required on Linux.");
+  if (simulator !== undefined && !uuid.test(simulator)) {
+    throw new Error("Select an available device UDID from macos simulators.");
+  }
+  const python = await viewerPython();
   if (simulator) {
-    if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(simulator)) {
-      throw new Error("Select an available device UDID from macos simulators.");
-    }
     const launch = `/bin/bash -c '/usr/bin/xcrun simctl bootstatus ${simulator} -b && ` +
       `for app in "$(/usr/bin/xcode-select -p)/Applications/Simulator.app" /Applications/Xcode*.app/Contents/Developer/Applications/Simulator.app; do ` +
       `if [ -d "$app" ]; then /usr/bin/open "$app" --args -CurrentDeviceUDID ${simulator}; exit $?; fi; done; exit 1'`;
@@ -173,26 +183,41 @@ async function openView(ssh: string, args: string[], simulator?: string) {
   const session = await createDesktopSession({ projectDir: process.cwd(), width: 1280, height: 800,
     title: simulator ? "Mac · iOS Simulator" : "Mac · Desktop" });
   try {
-    const client = fileURLToPath(new URL("./macos/view.py", import.meta.url));
+    const bundled = new URL("./macos/view.py", import.meta.url);
+    const client = fileURLToPath(existsSync(bundled) ? bundled : new URL("../macos/view.py", import.meta.url));
     await withAgentPermit(session.id, process.env, async () => {
       const isolation = await ensureDesktopSessionIsolation(session.id);
       await execApp({ ...isolation, command: python, args: ["-I", client, ssh, ...args],
         display: session.display, logDir: session.logDir, windowTimeoutMs: 120_000 });
     });
     return { data: { sessionId: session.id }, lines: [session.id] };
-  } catch {
+  } catch (error) {
     await destroyDesktopSession(session.id);
+    if (error instanceof HumanControlActiveError || error instanceof AgentPermitUnavailableError) throw error;
     throw new Error("Mac display unavailable. Check Swift, Screen Recording, Accessibility and Linux GTK 3.");
   }
 }
 
 function simulators(stdout: string) {
-  const { devices } = JSON.parse(stdout.split(marker).at(-1)!) as { devices: Record<string, { name: string; udid: string; state: string }[]> };
-  const list = Object.entries(devices).filter(([runtime]) => runtime.includes(".iOS-"))
-    .flatMap(([runtime, entries]) => entries.map(({ name, udid, state }) => ({
-      name: name.replace(/[^a-zA-Z0-9 ()._-]/g, "").slice(0, 80), udid,
-      runtime: runtime.split(".iOS-")[1], booted: state === "Booted",
-    }))).filter((item) => /^[a-f0-9-]{36}$/i.test(item.udid) && /^[0-9-]+$/.test(item.runtime));
+  const list: { name: string; udid: string; runtime: string; booted: boolean }[] = [];
+  try {
+    const prefix = "\n" + marker + "\n";
+    const start = stdout.lastIndexOf(prefix);
+    if (start < 0) throw new Error();
+    const { devices } = JSON.parse(stdout.slice(start + prefix.length));
+    if (!devices || typeof devices !== "object" || Array.isArray(devices)) throw new Error();
+    for (const [key, rows] of Object.entries(devices)) {
+      const runtime = key.match(/\.iOS-([0-9-]+)$/)?.[1];
+      if (!runtime) continue;
+      if (!Array.isArray(rows)) throw new Error();
+      for (const { name, udid, state } of rows) {
+        if (typeof name !== "string" || typeof udid !== "string" || !uuid.test(udid)) throw new Error();
+        list.push({ name: name.replace(/[^a-zA-Z0-9 ()._-]/g, "").slice(0, 80), udid, runtime, booted: state === "Booted" });
+      }
+    }
+  } catch {
+    throw new Error("Invalid simulator list from the Mac.");
+  }
   return { data: { devices: list }, lines: list.map(d => `${d.udid}  ${d.name} iOS ${d.runtime}${d.booted ? " (booted)" : ""}`) };
 }
 
@@ -201,16 +226,17 @@ export async function runMac(opts: MacOptions, action: MacAction): Promise<numbe
     const target = await targetFor(opts);
     const command = action === "simulators" ? `printf '\\n${marker}\\n' && /usr/bin/xcrun simctl list devices available --json` : remoteCommand(opts);
     const input = opts.revision === undefined ? undefined : await archive(opts.revision);
-    return withMac(target, action === "build", async (ssh, args) => {
+    return withMac(target, action === "build" || action === "view", async (ssh, args) => {
       if (action === "view") return openView(ssh, args, opts.simulator);
       const result = await runCommand(ssh, [...args, command],
-        { input, timeoutMs: opts.project ? 1_200_000 : 60_000, maxOutputBytes: 256 * 1024 });
+        { input, timeoutMs: opts.project ? 1_200_000 : 60_000, maxOutputBytes: action === "simulators" ? 2 * 1024 * 1024 : 256 * 1024 });
       if (result.timedOut) throw new Error("Mac operation timed out. Check whether the VM is awake.");
       if (!result.ok) throw new Error(result.code === 255
         ? "Tailscale SSH failed. Check connectivity, node identity, SSH policy and account."
         : "Remote Xcode check or build failed. Inspect the project on the Mac.");
       // Never relay arbitrary build logs, shell banners or remote environment values.
       if (opts.project) return { data: { built: true }, lines: ["iOS Simulator build succeeded."] };
+      if (result.stdoutTruncated) throw new Error("Incomplete Mac diagnostic output.");
       if (action === "simulators") return simulators(result.stdout);
       const report = parseDoctor(result.stdout);
       if (action === "use") await setDefault(target);

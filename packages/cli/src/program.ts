@@ -1206,7 +1206,7 @@ function registerLearnCommands(program: Command): void {
 }
 
 function registerMacosCommands(program: Command): void {
-  const macos = program.command("macos").description("Use a temporary Mac over Tailscale SSH (experimental)");
+  const macos = program.command("macos").description("Use a Mac over Tailscale SSH (experimental)");
   const actions = {
     use: "Verify and remember the primary Mac on this PC",
     doctor: "Check macOS, Xcode and iOS runtimes",

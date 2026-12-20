@@ -89,3 +89,10 @@ it("rejects malformed device and commit selectors before SSH", async () => {
   }
   expect(fs.existsSync(path.join(env.HOME, "args"))).toBe(false);
 });
+
+it("keeps malformed simulator responses private", async () => {
+  const result = await runCli(["macos", "simulators", ...target], fixture());
+  expect(result.code).toBe(1);
+  expect(result.stdout + result.stderr).not.toContain("private-banner");
+  expect(result.stdout).toContain("Invalid simulator list");
+});

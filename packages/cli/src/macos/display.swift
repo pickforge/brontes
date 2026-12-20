@@ -18,8 +18,10 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
                  colorSpace: color, options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.70])
             else { return }
         var length = UInt32(frame.count).bigEndian
-        FileHandle.standardOutput.write(Data(bytes: &length, count: 4))
-        FileHandle.standardOutput.write(frame)
+        do {
+            try FileHandle.standardOutput.write(contentsOf: Data(bytes: &length, count: 4))
+            try FileHandle.standardOutput.write(contentsOf: frame)
+        } catch { exit(1) }
     }
     func start() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -32,7 +34,7 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
         config.queueDepth = 3
         let filter = SCContentFilter(display: screen, excludingWindows: [])
         let capture = SCStream(filter: filter, configuration: config, delegate: self)
-        try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label:"frames"))
+        try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "frames", autoreleaseFrequency: .workItem))
         stream = capture
         try await capture.startCapture()
     }
@@ -75,11 +77,14 @@ func input(_ line: String) {
 
 guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { exit(3) }
 let display = Display()
+DispatchQueue.global().async {
+    while let line = readLine() { input(line) }
+    exit(0)
+}
 Task {
-    do { try await display.start() } catch { exit(4) }
-    DispatchQueue.global().async {
-        while let line = readLine() { input(line) }
-        exit(0)
-    }
+    do {
+        try FileHandle.standardOutput.write(contentsOf: Data("\n__BRONTES_MAC_STREAM_V1__\n".utf8))
+        try await display.start()
+    } catch { exit(4) }
 }
 dispatchMain()
