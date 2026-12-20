@@ -5,17 +5,23 @@ import http from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  isHumanLeaseStale,
+  listSessions,
   pickforgeHome,
   processIdentityMatches,
+  readHumanLease,
   startDaemon,
   stopProcessGroupVerified,
   type EnvLike,
 } from "@pickforge/lab-core";
 import {
+  currentRemoteBuild,
   DEFAULT_REMOTE_PORT,
+  isSameRemoteBuild,
   REMOTE_HOST,
   remoteStatePath,
   SESSION_ID_RE,
+  type RemoteHubBuild,
   type RemoteHubStateRecord,
 } from "../remote/contract.js";
 import {
@@ -30,15 +36,26 @@ export interface RemoteStartOptions extends BaseCliOptions {
   daemon?: boolean;
 }
 
+export interface RemoteStopOptions extends BaseCliOptions {
+  ifStale?: boolean;
+}
+
 export interface RemoteUrlOptions extends BaseCliOptions {
   session?: string;
   ensure?: boolean;
   port?: string;
 }
 
+function isValidBuild(build: unknown): build is RemoteHubBuild {
+  const b = build as Partial<RemoteHubBuild> | null;
+  return typeof b === "object" && b !== null && typeof b.version === "string" && b.version.length <= 128
+    && typeof b.id === "string" && /^[a-f0-9]{12}$/.test(b.id);
+}
+
 function isValidRemoteState(parsed: Partial<RemoteHubStateRecord>): parsed is RemoteHubStateRecord {
   if (typeof parsed.pid !== "number" || typeof parsed.startTicks !== "number") return false;
   if (typeof parsed.port !== "number" || parsed.port <= 0 || parsed.port > 65_535) return false;
+  if (parsed.build !== undefined && !isValidBuild(parsed.build)) return false;
   return typeof parsed.token === "string" && parsed.token.length >= 32;
 }
 
@@ -122,6 +139,56 @@ async function probeLiveHub(env: EnvLike = process.env): Promise<RemoteHubStateR
   }
 }
 
+function buildLabel(build: RemoteHubBuild | undefined): string {
+  return build === undefined ? "desconhecida" : `${build.version} (${build.id})`;
+}
+
+/** Sessions where this hub process holds live human control (HumanLease owned by its pid). */
+async function hubHumanControlSessions(state: RemoteHubStateRecord, env: EnvLike): Promise<string[]> {
+  const held: string[] = [];
+  for (const session of await listSessions(env)) {
+    const lease = await readHumanLease(session.id, env);
+    if (lease === undefined || lease.ownerPid !== state.pid || isHumanLeaseStale(lease)) continue;
+    if (lease.ownerStartTicks === undefined || lease.ownerStartTicks === state.startTicks) held.push(session.id);
+  }
+  return held;
+}
+
+async function stopHub(state: RemoteHubStateRecord, env: EnvLike): Promise<string> {
+  const stopRes = await stopProcessGroupVerified({ pid: state.pid, startTicks: state.startTicks });
+  if (stopRes.outcome !== "terminated" && stopRes.outcome !== "already-dead") {
+    throw new Error(`Não foi possível confirmar a parada do Brontes Remote Hub (pid ${state.pid}, status ${stopRes.outcome}).`);
+  }
+  // Keep a state file that a newer hub wrote meanwhile.
+  if (readRawRemoteState(env)?.pid === state.pid) await removeRemoteStateFile(env);
+  return stopRes.outcome;
+}
+
+/**
+ * Return the live hub when it runs this build. Stop a live hub from another build,
+ * unless it holds human control: then refuse and leave it running.
+ */
+async function liveCurrentHub(env: EnvLike): Promise<{ live?: RemoteHubStateRecord; replaced?: RemoteHubStateRecord }> {
+  const live = await probeLiveHub(env);
+  const installed = currentRemoteBuild();
+  if (live === undefined || isSameRemoteBuild(live.build, installed)) return { live };
+  const held = await hubHumanControlSessions(live, env);
+  if (held.length > 0) {
+    throw new Error(
+      `O Brontes Remote Hub em execução (pid ${live.pid}) é de outra build (${buildLabel(live.build)}; ` +
+        `instalada ${buildLabel(installed)}) e está com controle humano em ${held.join(", ")}. ` +
+        "Devolva o controle e rode o comando de novo.",
+    );
+  }
+  await stopHub(live, env);
+  return { replaced: live };
+}
+
+/** A replacement hub keeps the old port unless `--port` asks for another. */
+function hubPort(port: string | undefined, replaced: RemoteHubStateRecord | undefined): number {
+  return port === undefined ? replaced?.port ?? DEFAULT_REMOTE_PORT : parseIntArg(port, "--port");
+}
+
 async function startDetachedHub(port: number, env: EnvLike = process.env): Promise<RemoteHubStateRecord> {
   const cliEntry = process.argv[1];
   if (cliEntry === undefined) {
@@ -176,7 +243,7 @@ export async function runRemoteHubInternal(opts: { port?: string }, env: EnvLike
 
 export async function runRemoteStart(opts: RemoteStartOptions, env: EnvLike = process.env): Promise<number> {
   return runReported(opts, async () => {
-    const existing = await probeLiveHub(env);
+    const { live: existing, replaced } = await liveCurrentHub(env);
     if (existing !== undefined) {
       const baseUrl = `http://${REMOTE_HOST}:${existing.port}/`;
       return {
@@ -184,14 +251,15 @@ export async function runRemoteStart(opts: RemoteStartOptions, env: EnvLike = pr
         lines: [`Brontes Remote Hub em execução em ${baseUrl} (pid ${existing.pid})`],
       };
     }
-    const desiredPort = opts.port === undefined ? DEFAULT_REMOTE_PORT : parseIntArg(opts.port, "--port");
+    const desiredPort = hubPort(opts.port, replaced);
+    const replacedPid = replaced?.pid ?? null;
     if (opts.daemon === false) {
       const token = randomBytes(32).toString("base64url");
       const hub = await startRemoteHub({ port: desiredPort, token, registryEnv: env });
       await writeRemoteStateFile(hub.port, token, env);
       const baseUrl = `http://${REMOTE_HOST}:${hub.port}/`;
       if (opts.json === true) {
-        console.log(JSON.stringify({ ok: true, reused: false, pid: process.pid, port: hub.port, baseUrl }));
+        console.log(JSON.stringify({ ok: true, reused: false, replacedPid, pid: process.pid, port: hub.port, baseUrl }));
       } else {
         console.log(`Brontes Remote Hub ativo em ${baseUrl} (Ctrl+C para encerrar)`);
       }
@@ -204,19 +272,24 @@ export async function runRemoteStart(opts: RemoteStartOptions, env: EnvLike = pr
         process.once("SIGINT", stop);
         process.once("SIGTERM", stop);
       });
-      return { data: { reused: false, pid: process.pid, port: hub.port, baseUrl }, lines: [] };
+      return { data: { reused: false, replacedPid, pid: process.pid, port: hub.port, baseUrl }, lines: [] };
     }
     const live = await startDetachedHub(desiredPort, env);
     const baseUrl = `http://${REMOTE_HOST}:${live.port}/`;
     return {
-      data: { reused: false, pid: live.pid, port: live.port, baseUrl },
-      lines: [`Brontes Remote Hub iniciado em ${baseUrl} (pid ${live.pid})`],
+      data: { reused: false, replacedPid, pid: live.pid, port: live.port, baseUrl },
+      lines: [
+        replaced === undefined
+          ? `Brontes Remote Hub iniciado em ${baseUrl} (pid ${live.pid})`
+          : `Brontes Remote Hub reiniciado na build instalada em ${baseUrl} (pid ${replaced.pid} → ${live.pid})`,
+      ],
     };
   });
 }
 
-export async function runRemoteStop(opts: BaseCliOptions, env: EnvLike = process.env): Promise<number> {
+export async function runRemoteStop(opts: RemoteStopOptions, env: EnvLike = process.env): Promise<number> {
   return runReported(opts, async () => {
+    if (opts.ifStale === true) return stopStaleHub(env);
     const state = readRawRemoteState(env);
     if (state === undefined) {
       await removeRemoteStateFile(env);
@@ -225,33 +298,60 @@ export async function runRemoteStop(opts: BaseCliOptions, env: EnvLike = process
         lines: ["Brontes Remote Hub não estava em execução."],
       };
     }
-    const stopRes = await stopProcessGroupVerified({ pid: state.pid, startTicks: state.startTicks });
-    if (stopRes.outcome !== "terminated" && stopRes.outcome !== "already-dead") {
-      throw new Error(`Não foi possível confirmar a parada do Brontes Remote Hub (pid ${state.pid}, status ${stopRes.outcome}).`);
-    }
-    await removeRemoteStateFile(env);
+    const outcome = await stopHub(state, env);
     return {
-      data: { stopped: true, pid: state.pid, port: state.port, outcome: stopRes.outcome },
+      data: { stopped: true, pid: state.pid, port: state.port, outcome },
       lines: [`Brontes Remote Hub parado (pid ${state.pid}).`],
     };
   });
 }
 
+/** For updates: stop only a live hub from another build that holds no human control. */
+async function stopStaleHub(env: EnvLike): Promise<{ data: Record<string, unknown>; lines: string[] }> {
+  const live = await probeLiveHub(env);
+  if (live === undefined) {
+    return { data: { stopped: false, reason: "not-running" }, lines: ["Brontes Remote Hub não estava em execução."] };
+  }
+  if (isSameRemoteBuild(live.build, currentRemoteBuild())) {
+    return { data: { stopped: false, reason: "current-build", pid: live.pid }, lines: ["Brontes Remote Hub já usa a build instalada."] };
+  }
+  const held = await hubHumanControlSessions(live, env);
+  if (held.length > 0) {
+    return {
+      data: { stopped: false, reason: "human-control", pid: live.pid, sessions: held },
+      lines: [`Brontes Remote Hub mantido (pid ${live.pid}): controle humano ativo em ${held.join(", ")}.`],
+    };
+  }
+  const outcome = await stopHub(live, env);
+  return {
+    data: { stopped: true, reason: "other-build", pid: live.pid, port: live.port, outcome },
+    lines: [`Brontes Remote Hub de outra build parado (pid ${live.pid}).`],
+  };
+}
+
 export async function runRemoteStatus(opts: BaseCliOptions, env: EnvLike = process.env): Promise<number> {
   return runReported(opts, async () => {
     const state = await probeLiveHub(env);
+    const installedBuild = currentRemoteBuild();
     if (state === undefined) {
       return {
-        data: { running: false, port: null, pid: null, sessions: [] },
+        data: { running: false, port: null, pid: null, sessions: [], hubBuild: null, installedBuild, sameBuild: null },
         lines: ["Brontes Remote Hub inativo."],
       };
     }
     const listRes = await hubHttpRequest(state, "GET", "/api/sessions").catch(() => undefined);
     const sessions = Array.isArray(listRes?.json?.sessions) ? listRes.json.sessions : [];
     const baseUrl = `http://${REMOTE_HOST}:${state.port}/`;
+    const sameBuild = isSameRemoteBuild(state.build, installedBuild);
     return {
-      data: { running: true, pid: state.pid, port: state.port, baseUrl, sessions },
-      lines: [`Brontes Remote Hub ativo em ${baseUrl} (${sessions.length} sessões)`],
+      data: { running: true, pid: state.pid, port: state.port, baseUrl, sessions, hubBuild: state.build ?? null, installedBuild, sameBuild },
+      lines: [
+        `Brontes Remote Hub ativo em ${baseUrl} (${sessions.length} sessões)`,
+        sameBuild
+          ? `Build: ${buildLabel(state.build)}`
+          : `Build do Hub: ${buildLabel(state.build)}; instalada: ${buildLabel(installedBuild)}. ` +
+            "Rode `brontes-lab remote start` para reiniciar.",
+      ],
     };
   });
 }
@@ -261,9 +361,9 @@ export async function runRemoteUrl(opts: RemoteUrlOptions, env: EnvLike = proces
     if (opts.session !== undefined && !SESSION_ID_RE.test(opts.session)) {
       throw new Error("Invalid --session id");
     }
-    let state = await probeLiveHub(env);
-    if (state === undefined && opts.ensure !== false) {
-      const desiredPort = opts.port === undefined ? DEFAULT_REMOTE_PORT : parseIntArg(opts.port, "--port");
+    let { live: state, replaced } = await liveCurrentHub(env);
+    if (state === undefined && (opts.ensure !== false || replaced !== undefined)) {
+      const desiredPort = hubPort(opts.port, replaced);
       state = await startDetachedHub(desiredPort, env);
     }
     if (state === undefined) {

@@ -4,6 +4,11 @@
 
 ## Changes
 
+- `remote start` and `remote url` restart a Remote Hub left running by an older build, on the
+  same port. An old hub rejected the T3 preview tab with `Host não permitido.` If a person
+  controls a session through that hub, they refuse with a clear error and keep it running.
+  `remote status --json` shows `hubBuild` and `installedBuild`. Updaters can run
+  `remote stop --if-stale`, which stops only an old hub with no human control. (#672)
 - The native viewer groups its controls in a floating dock. Watch and Control are two
   segments, and the current mode is marble with its name, so it is clear who drives the
   session. While watching, Tab, Shift+Tab, Enter and Space reach every control. Clicks

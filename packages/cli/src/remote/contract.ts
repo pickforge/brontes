@@ -1,4 +1,6 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
+import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { pickforgeHome, type EnvLike } from "@pickforge/lab-core";
 
@@ -32,12 +34,41 @@ export const MAX_STREAM_FPS = 20;
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
 
+/** Build that runs a hub. Hubs from before #672 have none and count as another build. */
+export interface RemoteHubBuild {
+  version: string;
+  /** Hash of the resolved CLI entry path and its mtime, so a reinstall or rebuild differs. */
+  id: string;
+}
+
 export interface RemoteHubStateRecord {
   pid: number;
   startTicks: number;
   port: number;
   /** Capability token stored only inside mode 0600 state file. Never printed. */
   token: string;
+  build?: RemoteHubBuild;
+}
+
+const require = createRequire(import.meta.url);
+const cliVersion = (() => {
+  try { return (require("../package.json") as { version: string }).version; }
+  catch { return (require("../../package.json") as { version: string }).version; }
+})();
+
+export function currentRemoteBuild(entry: string | undefined = process.argv[1]): RemoteHubBuild {
+  let source = entry ?? "";
+  try {
+    const real = fs.realpathSync(source);
+    source = `${real}\0${fs.statSync(real).mtimeMs}`;
+  } catch {
+    // Keep the raw entry path when it cannot be resolved.
+  }
+  return { version: cliVersion, id: createHash("sha256").update(source).digest("hex").slice(0, 12) };
+}
+
+export function isSameRemoteBuild(a: RemoteHubBuild | undefined, b: RemoteHubBuild): boolean {
+  return a !== undefined && a.version === b.version && a.id === b.id;
 }
 
 export interface RemoteSessionSummary {

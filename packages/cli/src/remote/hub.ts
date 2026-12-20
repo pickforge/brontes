@@ -47,6 +47,7 @@ import {
   SESSION_GRANT_TTL_MS,
   SESSION_ID_RE,
   timingSafeTokenEqual,
+  currentRemoteBuild,
   type RemoteInputAction,
   type RemoteSessionSummary,
 } from "./contract.js";
@@ -862,7 +863,7 @@ export async function writeRemoteStateFile(port: number, token: string, env: Env
   const filePath = remoteStatePath(env);
   await fsp.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify({ pid: identity.pid, startTicks: identity.startTicks, port, token }), { mode: 0o600 });
+  await fsp.writeFile(tmp, JSON.stringify({ pid: identity.pid, startTicks: identity.startTicks, port, token, build: currentRemoteBuild() }), { mode: 0o600 });
   await fsp.chmod(tmp, 0o600);
   await fsp.rename(tmp, filePath);
 }

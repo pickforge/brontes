@@ -1213,7 +1213,7 @@ function registerRemoteCommands(program: Command): void {
   withJson(
     remote
       .command("start")
-      .description("Start (or reuse) the loopback Brontes Remote Hub")
+      .description("Start or reuse the loopback Brontes Remote Hub, restarting a hub from another build")
       .option("--port <port>", "loopback TCP port (default 47821)")
       .option("--no-daemon", "run in foreground instead of detaching"),
   ).action(lazy(() => import("./commands/remote.js").then((m) => m.runRemoteStart)));
@@ -1221,7 +1221,8 @@ function registerRemoteCommands(program: Command): void {
   withJson(
     remote
       .command("stop")
-      .description("Stop the running Brontes Remote Hub and release remote control leases"),
+      .description("Stop the running Brontes Remote Hub and release remote control leases")
+      .option("--if-stale", "stop only a hub from another build with no human control; exit 0 otherwise"),
   ).action(lazy(() => import("./commands/remote.js").then((m) => m.runRemoteStop)));
 
   withJson(
