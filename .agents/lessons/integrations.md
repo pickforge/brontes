@@ -1,9 +1,10 @@
 ---
-read_when: changing agent registration, telemetry, CLI startup or CI and release jobs
+read_when: changing agent registration, telemetry, CLI startup, remote diagnostics or CI and release jobs
 paths:
   - "packages/agent-installers/**"
   - "packages/cli/src/*mcp*.ts"
   - "packages/cli/src/telemetry.ts"
+  - "packages/cli/src/commands/macos.ts"
   - "packages/cli/test/telemetry*"
   - ".github/workflows/**"
 ---
@@ -20,3 +21,5 @@ paths:
   [PR #1](https://github.com/pickforge/brontes/pull/1#discussion_r3482783167) _Enforced:_ review
 - Keep coverage artifacts available after a failed gate. Report optional source map upload failures without blocking publication of verified artifacts.
   [PR #7](https://github.com/pickforge/brontes/pull/7#discussion_r3525656407) [PR #11](https://github.com/pickforge/brontes/pull/11#discussion_r3544835627) _Enforced:_ review
+- Delimit remote diagnostic output before parsing it. Shell startup files can print a banner even without a terminal. Test that the parser ignores the banner and keeps it out of the report.
+  [Issue #676](https://github.com/pickforge/brontes/issues/676) _Enforced:_ test

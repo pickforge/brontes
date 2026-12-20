@@ -1205,6 +1205,21 @@ function registerLearnCommands(program: Command): void {
   registerLearnDraftCommands(learn);
 }
 
+function registerMacosCommands(program: Command): void {
+  const macos = program.command("macos").description("Use a temporary Mac over Tailscale SSH (experimental)");
+  for (const action of ["doctor", "build"] as const) {
+    const command = macos.command(action)
+      .description(action === "doctor" ? "Check macOS, Xcode and iOS runtimes" : "Build an existing Xcode scheme for the iOS Simulator")
+      .requiredOption("--node <id>", "Tailscale node ID of the tagged Mac")
+      .requiredOption("--user <name>", "non-root macOS account");
+    if (action === "build") {
+      command.requiredOption("--project <path>", "directory, .xcodeproj or .xcworkspace relative to the remote home")
+        .requiredOption("--scheme <name>", "Xcode scheme");
+    }
+    withJson(command).action(lazy(() => import("./commands/macos.js").then((m) => m.runMac)));
+  }
+}
+
 function registerRemoteCommands(program: Command): void {
   const remote = program
     .command("remote")
@@ -1278,6 +1293,7 @@ its own. Use brontes update to install the release.
   registerIdentityCommands(program);
   registerWatchAndBrowserCommands(program);
   registerRemoteCommands(program);
+  registerMacosCommands(program);
   registerDesktopCommands(program);
   registerAndroidCommands(program);
   registerArtifactCommands(program);

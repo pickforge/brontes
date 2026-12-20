@@ -1,0 +1,82 @@
+# Use a temporary Mac from Linux
+
+The experimental `brontes-lab macos` commands check Xcode and build an existing
+project for the iOS Simulator. They need no cloud provider API key. They do not
+create a VM, transfer files, drive a desktop or sign a release.
+
+## Isolate the Mac first
+
+Use a disposable VM and a project you trust. Xcode builds can run project scripts.
+Keep signing keys, personal logins and production data off the VM.
+
+Ask the tailnet owner to reserve `tag:brontes-mac` for temporary Macs.
+Allow TCP 22 only from the chosen Linux client to the tag. Add a
+[Tailscale SSH rule](https://tailscale.com/docs/features/tailscale-ssh)
+for the operator and the Mac's exact non-root account. For unattended builds,
+use `"action": "accept"` only within this narrow rule. If policy requires
+`"check"`, authenticate interactively with Tailscale SSH first. Run Brontes
+within the check period. It cannot answer a browser prompt on each connection.
+
+Give the tag no outbound
+access to other peers or subnets. Grants add up. Check existing wildcard grants
+and test the policy before enrollment. Use a separate tailnet if isolation is uncertain.
+
+Create a single-use, ephemeral, short-lived auth key with only that tag.
+Never paste the key into a prompt, command line, build script or saved environment.
+Use a private terminal with recording disabled. If the provider records input,
+use its protected secret input or stop.
+
+## On the Mac
+
+Use the open source Homebrew package. Run the following in zsh as the build user.
+Keep this terminal open. The daemon uses memory for node state and a private socket.
+[Cloud VMs require userspace networking](https://docs.grok.com/build/agents-window/cloud-agent/vpn).
+
+```zsh
+brew install tailscale
+id -un
+umask 077
+work=$(mktemp -d /tmp/brontes.XXXXXXXX) || exit 1
+sock="$work/tailscaled.sock"
+tailscaled --tun=userspace-networking --state=mem: --socket="$sock" --statedir="$work" &
+daemon=$!
+```
+
+When the socket is ready, enter the key at the hidden prompt.
+
+```zsh
+read -rs 'key?One-time Tailscale key: ' && print -rn -- "$key" |
+  tailscale --socket="$sock" up --auth-key=file:/dev/stdin --ssh --accept-dns=false --accept-routes=false --hostname=brontes-mac
+unset key
+tailscale --socket="$sock" status --json | /usr/bin/plutil -extract Self.ID raw -o - -
+```
+
+## On Linux
+
+Use the node ID and account printed on the Mac. The client needs a running
+Tailscale connection and OpenSSH. It checks the node ID, OS, tag, online state
+and SSH host key on each call. It never changes local routes or SSH settings.
+
+```sh
+brontes-lab macos doctor --node "$NODE_ID" --user "$MAC_USER" --json
+brontes-lab macos build --node "$NODE_ID" --user "$MAC_USER" --project Code/App --scheme App
+```
+
+The path is relative to the remote home. Choose a directory with one Xcode
+project, an explicit `.xcodeproj`, or a workspace such as `Code/App/ios/Runner.xcworkspace` with
+`--scheme Runner`. Prepare Flutter dependencies on the Mac before building. Inspect build errors on the Mac.
+Brontes discards remote logs. The build timeout is 20 minutes. A disconnect
+does not guarantee that remote work stopped. Check before retrying.
+
+## Disconnect
+
+In the original Mac terminal, run the following while the daemon is active.
+
+```zsh
+tailscale --socket="$sock" logout
+kill "$daemon"
+```
+
+Verify removal in the tailnet admin console. Revoke any unused auth key.
+If the VM sleeps, check the daemon before reconnecting. A new enrollment
+requires a fresh key and node ID. Never reuse an address as proof of identity.
