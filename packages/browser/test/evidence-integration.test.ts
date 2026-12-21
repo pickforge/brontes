@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { once } from "node:events";
-import { Readable, Writable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   acquireHumanLease,
@@ -64,6 +64,47 @@ async function recursiveText(dir: string): Promise<string> {
 }
 
 describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browser evidence integration", () => {
+  it("negotiates page tools with one client and refuses unsupported commands without navigating", async () => {
+    const env = { PATH: process.env.PATH, PICKFORGE_HOME: path.join(root, "home") };
+    const session = await createBrowserSession({ projectDir, registryEnv: env });
+    const input = new PassThrough();
+    const chunks: Buffer[] = [];
+    const relay = runProjectDevtoolsMcp({ projectDir, env, input, output: sink(chunks) });
+    const send = (method: string, id?: number, params?: object) =>
+      input.write(JSON.stringify({ jsonrpc: "2.0", method, id, params }) + "\n");
+    try {
+      send("initialize", 1, { protocolVersion: "2025-03-26" });
+      send("notifications/initialized");
+      send("tools/list", 2);
+      await expect.poll(() => chunks.length).toBe(2);
+      await expect(runProjectDevtoolsMcp({
+        projectDir, env, input: Readable.from([]), output: sink([]),
+      })).rejects.toThrow(/already attached/);
+      send("tools/call", undefined, { name: "new_page", arguments: { url: "http://127.0.0.1/" } });
+      send("tools/call", 3, { name: "evaluate_script", arguments: { function: TYPED_PASSWORD } });
+      send("tools/call", 4, { name: "navigate_page", arguments: { type: "reload", script: TYPED_PASSWORD } });
+      send("tools/call", 5, { name: "select_page", arguments: { pageId: 0 } });
+      send("tools/call", 6, { name: "list_pages" });
+      send("ping", 7);
+      input.end();
+      await relay;
+      const output = Buffer.concat(chunks).toString();
+      expect(output).not.toContain(TYPED_PASSWORD);
+      const replies = output.trim().split("\n").map(line => JSON.parse(line));
+      expect(replies.map(reply => reply.id)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(replies[0].result.protocolVersion).toBe("2025-03-26");
+      const names = replies[1].result.tools.map((tool: { name: string }) => tool.name);
+      expect(names).toEqual(expect.arrayContaining(["take_snapshot", "drag", "resize_page"]));
+      expect(names).not.toContain("evaluate_script");
+      expect(replies.slice(2, 5).map(reply => reply.error.code)).toEqual([-32602, -32602, -32602]);
+      expect(replies[5].result.structuredContent.pages).toEqual([]);
+      expect(replies[6].result).toEqual({});
+    } finally {
+      input.end();
+      await relay.finally(() => destroyBrowserSession(session.id, env));
+    }
+  }, 30_000);
+
   it("runs page tools, pauses on takeover and reports failures without field values or URL queries", async () => {
     let loads = 0;
     let held: http.ServerResponse | undefined;

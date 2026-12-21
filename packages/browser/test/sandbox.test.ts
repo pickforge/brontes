@@ -10,6 +10,7 @@ import {
   createBrowserSession,
   SANDBOX_PROFILE_DIR,
 } from "../src/index.js";
+import { writeExecutable } from "./fakes.js";
 import { resolveBrowserSessionConfig } from "../src/session.js";
 
 const tempDirs: string[] = [];
@@ -109,6 +110,27 @@ describe("browser sandbox spec", () => {
     await expect(
       resolveBrowserSessionConfig({ projectDir: dir, egress, sandboxNetwork: "none" }, registryEnv),
     ).rejects.toThrow(/cannot be combined with egress mode "proxy"/);
+  });
+
+  it("refuses to expose the session bridge to a container network that allows peer traffic", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brontes-container-"));
+    tempDirs.push(dir);
+    const env = { HOME: dir, PATH: dir, PICKFORGE_HOME: path.join(dir, "home") };
+    writeExecutable(path.join(dir, "docker"), `#!/bin/sh
+case "$1 $2" in
+  "context show") echo local ;;
+  "context inspect") echo unix:///local.sock ;;
+  "image inspect") echo ready ;;
+  "network inspect")
+    [ "$DOCKER_HOST" = unix:///local.sock ] || exit 1
+    echo "bridge true" ;;
+  *) echo unexpected > "$HOME/unexpected"; exit 1 ;;
+esac
+`);
+    await expect(createBrowserSession({
+      projectDir: dir, isolation: "container", env, registryEnv: env,
+    })).rejects.toThrow(/inter-container traffic off/);
+    expect(fs.existsSync(path.join(dir, "unexpected"))).toBe(false);
   });
 
   it("refuses --no-sandbox switches in sandbox isolation", async () => {
