@@ -1,7 +1,7 @@
 """Cloud planner for Brontes Dive, served by the signed-in Claude Code CLI.
 
 - Uses the subscription login of the official `claude` CLI. Provider keys and base URLs are never
-  inherited, so a call cannot fall through to pay-per-use billing.
+  inherited and an API-key login is refused, so a call cannot fall through to pay-per-use billing.
 - One fresh process answers one request, so screen text never carries over to the next command.
   A spare process waits already booted and exits after IDLE_STOP_S without use.
 - Any failure raises PlannerUnavailable. Callers warn the user and do nothing. There is no local model.
@@ -26,6 +26,7 @@ TEXT_TIMEOUT_S = 8.0
 VISION_TIMEOUT_S = 15.0
 IDLE_STOP_S = 300.0
 QUOTA_RECHECK_S = 300.0
+SUBSCRIPTION_LOGINS = frozenset({"claude.ai", "oauth_token"})
 
 ENV_KEEP = frozenset(
     "HOME PATH USER LOGNAME SHELL LANG LC_ALL TMPDIR XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_STATE_HOME "
@@ -79,11 +80,13 @@ def _fit_string(value: Any, spec: dict) -> str:
     return text[: spec.get("maxLength")]
 
 
-def _fit_integer(value: Any, spec: dict) -> int:
-    number = 0 if value is None else value
-    if type(number) is not int or not spec["minimum"] <= number <= spec["maximum"]:
+def _fit_integer(value: Any, spec: dict) -> int | None:
+    """Keep a missing number as None: a coordinate must never turn into a real (0, 0) click."""
+    if value is None:
+        return None
+    if type(value) is not int or not spec["minimum"] <= value <= spec["maximum"]:
         raise ValueError("integer")
-    return number
+    return value
 
 
 def _fit_array(value: Any, spec: dict) -> list[str]:
@@ -93,7 +96,7 @@ def _fit_array(value: Any, spec: dict) -> list[str]:
     return [_fit_string(item, spec["items"]) for item in items][: spec.get("maxItems")]
 
 
-# The small schema subset Dive uses. A missing value becomes "", 0 or [].
+# The small schema subset Dive uses. A missing value becomes "", [] or None.
 FITTERS = {"string": _fit_string, "integer": _fit_integer, "array": _fit_array}
 
 
@@ -116,6 +119,20 @@ def build_content(messages: list[dict], schema: dict) -> list[dict]:
         for img in m.get("images", [])
     ]
     return [*images, {"type": "text", "text": text}]
+
+
+def check_subscription() -> None:
+    """Refuse a CLI signed in with an API key, before anything is sent."""
+    binary = shutil.which(CLAUDE_BIN)
+    if binary is None:
+        raise PlannerUnavailable("CLI do Claude não encontrada")
+    try:
+        out = sp.run([binary, "auth", "status"], capture_output=True, text=True, timeout=5, env=_child_env()).stdout
+        status = json.loads(out)
+    except (OSError, sp.TimeoutExpired, ValueError) as exc:
+        raise PlannerUnavailable("Login do Claude não confirmado") from exc
+    if status.get("authMethod") not in SUBSCRIPTION_LOGINS or status.get("apiProvider") != "firstParty":
+        raise PlannerUnavailable("Claude sem login de assinatura")
 
 
 class _Worker:
@@ -150,22 +167,26 @@ class _Worker:
         return self.proc.poll() is None
 
     def send(self, content: list[dict]) -> None:
-        assert self.proc.stdin is not None
+        """Write off-thread: a screenshot overfills the pipe if the CLI is stuck."""
         line = json.dumps({"type": "user", "message": {"role": "user", "content": content}}, ensure_ascii=False)
-        self.proc.stdin.write(line + "\n")
-        self.proc.stdin.flush()
+        threading.Thread(target=self._write, args=(line + "\n",), daemon=True, name="brontes-planner-write").start()
+
+    def _write(self, line: str) -> None:
+        assert self.proc.stdin is not None
+        try:
+            self.proc.stdin.write(line)
+            self.proc.stdin.flush()
+        except (OSError, ValueError):
+            self.events.put(None)
 
     def close(self) -> None:
-        for sig in (signal.SIGTERM, signal.SIGKILL):
+        """Kill the whole group while the unreaped leader still pins its id. Nothing in it needs saving."""
+        if self.proc.returncode is None:
             try:
-                os.killpg(self.proc.pid, sig)
+                os.killpg(self.proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            try:
-                self.proc.wait(timeout=2)
-                return
-            except sp.TimeoutExpired:
-                continue
+            self.proc.wait()
 
 
 class CloudPlanner:
@@ -173,8 +194,10 @@ class CloudPlanner:
         self.model = model
         self._lock = threading.Lock()
         self._spare: _Worker | None = None
+        self._active: set[_Worker] = set()
         self._idle: threading.Timer | None = None
         self._closed = False
+        self._subscription_ok = False
         self._blocked_until = 0.0
 
     def warm(self) -> None:
@@ -183,15 +206,24 @@ class CloudPlanner:
             if self._closed:
                 return
             if self._spare is None or not self._spare.alive():
-                self._spare = _Worker(self.model)
+                self._spare = self._spawn()
             if self._idle is not None:
                 self._idle.cancel()
-            self._idle = threading.Timer(IDLE_STOP_S, self._drop_spare)
-            self._idle.daemon = True
-            self._idle.start()
+            timer = threading.Timer(IDLE_STOP_S, lambda: self._drop_idle(timer))
+            timer.daemon = True
+            self._idle = timer
+            timer.start()
 
-    def _drop_spare(self) -> None:
+    def _spawn(self) -> _Worker:
+        if not self._subscription_ok:
+            check_subscription()
+            self._subscription_ok = True
+        return _Worker(self.model)
+
+    def _drop_idle(self, timer: threading.Timer) -> None:
         with self._lock:
+            if timer is not self._idle:  # A newer warm() already took over.
+                return
             worker, self._spare = self._spare, None
         if worker is not None:
             worker.close()
@@ -201,15 +233,25 @@ class CloudPlanner:
             self._closed = True
             if self._idle is not None:
                 self._idle.cancel()
-        self._drop_spare()
+            workers = [*self._active, *([self._spare] if self._spare else [])]
+            self._spare = None
+        for worker in workers:
+            worker.close()
 
     def _take(self) -> _Worker:
         with self._lock:
+            if self._closed:
+                raise PlannerCancelled("interrompido")
             worker, self._spare = self._spare, None
-        return worker if worker is not None and worker.alive() else _Worker(self.model)
+            if worker is None or not worker.alive():
+                worker = self._spawn()
+            self._active.add(worker)
+            return worker
 
     def _refill(self, used: _Worker) -> None:
         used.close()
+        with self._lock:
+            self._active.discard(used)
         try:
             self.warm()
         except (OSError, PlannerUnavailable):
@@ -227,9 +269,10 @@ class CloudPlanner:
             raise PlannerUnavailable("CLI do Claude não abriu") from exc
         try:
             worker.send(build_content(messages, schema))
-            return self._wait_plan(worker, schema, deadline, abort_fn)
-        except OSError as exc:
-            raise PlannerUnavailable("Nuvem sem resposta; nada foi feito") from exc
+            plan = self._wait_plan(worker, schema, deadline, abort_fn)
+            if abort_fn():
+                raise PlannerCancelled("interrompido")
+            return plan
         finally:
             threading.Thread(target=self._refill, args=(worker,), daemon=True, name="brontes-planner-refill").start()
 

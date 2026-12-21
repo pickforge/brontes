@@ -36,6 +36,7 @@ from motion import (
 )
 from policy import Ledger, ResolvedControl, cloud_block_reason, cloud_safe_controls, evaluate_policy, redact_for_cloud
 from reflex import ReflexContext, match_reflex, strip_wake_word
+from session_memory import ActiveTask, SessionMemory
 from ui_index import BrowserBridgeServer, UISnapshot
 from voice_dive import UtteranceMeta, VoiceConfig, VoiceDive, WhisperServerClient, _is_hallucination, pcm_to_wav_bytes
 
@@ -371,10 +372,13 @@ def test_native_bridge_and_replay() -> dict:
 
 FAKE_CLAUDE = """#!/usr/bin/env python3
 import json, os, sys, time
+mode = open(os.environ["HOME"] + "/mode").read()
+if sys.argv[1:] == ["auth", "status"]:
+    print(json.dumps({"authMethod": "api_key" if mode == "console" else "oauth_token", "apiProvider": "firstParty"}))
+    sys.exit()
 open(os.environ["HOME"] + "/env.json", "w").write(json.dumps(dict(os.environ)))
 sys.stdin.readline()
 open(os.environ["HOME"] + "/calls", "a").write("x")
-mode = open(os.environ["HOME"] + "/mode").read()
 def out(event): print(json.dumps(event), flush=True)
 if mode == "hang": time.sleep(60)
 if mode == "die": sys.exit(1)
@@ -417,11 +421,12 @@ def test_cloud_planner_failures_never_act() -> dict:
             assert good["ok"] and acted == ["Feed"], good
             child_env = json.loads((Path(home) / "env.json").read_text(encoding="utf-8"))
             assert not [k for k in child_env if k.startswith("ANTHROPIC_")], "a provider key reached the CLI"
-            for mode in ("rejected", "overage", "auth", "die", "invalid", "hang"):
+            for mode in ("console", "rejected", "overage", "auth", "die", "invalid", "hang"):
                 res = run(mode)
                 assert res["ok"] is False and res["tier"] == "cloud_unavailable", (mode, res)
                 outcomes[mode] = res["error"]
             assert "Cota" in outcomes["rejected"] and "Cota" in outcomes["overage"] and "Login" in outcomes["auth"]
+            assert "assinatura" in outcomes["console"]
 
             run("rejected")
             calls = (Path(home) / "calls").stat().st_size
@@ -434,9 +439,11 @@ def test_cloud_planner_failures_never_act() -> dict:
             assert run("hang").get("aborted") and time.monotonic() - t0 < 1.3
 
             calls = (Path(home) / "calls").stat().st_size
-            room = {"cmd": "do", "text": "entao amanha a gente conversa na reuniao", "display": ":none"}
-            assert engine.handle_request(room)["ignored"] == "chatter"
-            assert (Path(home) / "calls").stat().st_size == calls, "room talk must stay local"
+            for talk in ("entao amanha a gente conversa na reuniao", "a gente almoca e depois vamos embora"):
+                assert engine.handle_request({"cmd": "do", "text": talk, "display": ":none"})["ignored"] == "chatter"
+            secret = {"cmd": "do", "text": "Clica no campo senha e digita demo42", "addressed": True, "display": ":none"}
+            assert "Senha" in engine.handle_request(secret)["error"]
+            assert (Path(home) / "calls").stat().st_size == calls, "room talk and dictated secrets must stay local"
             assert acted == ["Feed"], f"a failed plan acted: {acted}"
         finally:
             engine.close()
@@ -459,18 +466,27 @@ def test_cloud_privacy_rules() -> dict:
     def ocr(label: str, y: int) -> Control:
         return Control(label, "ocr-line", 100, y, 200, 24, app="t3", source="ocr", surface="page")
 
-    kept = [c.label for c in cloud_safe_controls([ocr("Senha", 100), ocr("hunter2", 130), ocr("Entrar", 400)])]
-    assert kept == ["Senha", "Entrar"]
+    mail = Control("Fatura - Gmail", "browser-tab", 0, 0, 90, 20, app="helium", source="helium_ext", surface="browser_tabs")
+    screen = [ocr("Senha", 100), ocr("hunter2", 130), ocr("Senha demo42", 300), ocr("Entrar", 700), mail]
+    assert [c.label for c in cloud_safe_controls(screen, screen)] == ["Entrar"]
+    memory = SessionMemory(load_persisted=False)
+    memory.start_or_update_task(ActiveTask(goal="abre o email do banco", kind="generic", origin_app="helium"))
+    assert "banco" not in memory.format_for_llm()
+    point = {"properties": {"kind": {"type": "string"}, "x": {"type": "integer", "minimum": 0, "maximum": 1000}}}
+    assert cloud_planner.parse_plan('{"kind":"click_xy"}', point)["x"] is None
 
     engine = HandsEngine(start_ui_index=False)
     engine.planner.ask = lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("screenshot left the machine"))
-    snap = UISnapshot(1, 0.0, "", "app", "Login", 1, None, None, "", (ocr("Senha", 100),), False, ("ocr_live",))
+    snap = UISnapshot(1, 0.0, "", "app", "Login", 1, None, None, "", (), False, ("ocr_live",))
+    saved = hands_actions.capture_region_jpeg_b64
+    hands_actions.capture_region_jpeg_b64 = lambda *_a, **_k: ("img", (0, 0, 9, 9), [ocr("Senha demo42", 100)])
     try:
         hands_actions.vision_click(engine, "clica no icone", "icone", snap, display=":none")
         raise AssertionError("password screen was captured")
     except cloud_planner.PlannerUnavailable as exc:
         assert "senha" in str(exc)
     finally:
+        hands_actions.capture_region_jpeg_b64 = saved
         engine.close()
     return {"ok": True}
 

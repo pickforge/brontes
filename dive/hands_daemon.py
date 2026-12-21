@@ -56,7 +56,7 @@ from hands_goals import (
 from matcher import PersonalAliasStore, norm, rank_controls
 from motion import HyprIPC, WaylandHands, X11Hands
 from panteao_bridge import agents_status, list_routines, panteao_status
-from policy import Ledger, cloud_block_reason, redact_for_cloud
+from policy import SECRET_FIELD_RE, Ledger, cloud_block_reason, cloud_safe_text, redact_for_cloud
 from reflex import ReflexContext, match_reflex, strip_wake_word
 from session_memory import SessionMemory, canonical_app_name, parse_steering_cue
 from ui_index import BROWSER_CLASSES, UIIndex, UISnapshot
@@ -438,11 +438,13 @@ class HandsEngine:
         sp.Popen([bin_cmd, url], stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
         return {"ok": True, "opened_url": url, "browser": browser}
 
-    def plan_json(self, messages: list[dict], schema: dict, snap: UISnapshot) -> dict:
+    def plan_json(self, messages: list[dict], schema: dict, snap: UISnapshot, *, spoken: str) -> dict:
         """Ask the cloud planner about `snap`. Raises PlannerUnavailable instead of guessing."""
         blocked = cloud_block_reason(snap.window_class, snap.window_title, snap.tab_url)
         if blocked:
             raise PlannerUnavailable(blocked)
+        if snap.has_secret_field or SECRET_FIELD_RE.search(spoken):
+            raise PlannerUnavailable("Senha na tela ou na fala; nada foi enviado")
         safe = [{**m, "content": redact_for_cloud(m["content"])} for m in messages]
         return self.planner.ask(safe, schema, abort_fn=self._abort_check)
 
@@ -502,6 +504,11 @@ class HandsEngine:
                 "clicked": ctrl.label[:50],
                 "role": ctrl.role,
                 "overlay": snap.active_overlay,
+                "private": bool(
+                    snap.has_secret_field
+                    or cloud_block_reason(snap.window_class, snap.window_title, snap.tab_url)
+                    or not cloud_safe_text(snap.window_class, ctrl.label)
+                ),
             }
         )
         if len(self.recent_history) > 8:
@@ -800,9 +807,10 @@ class HandsEngine:
 
         if is_partial:
             return {"ok": True, "tier": "partial_skip", "route_ms": route_ms}
-        if needs_goal_loop(command, active_is_browser=is_browser):
-            return run_goal_loop(self, command, display=display, speed=speed)
         engaged = addressed or float(req.get("recent_cmd_age_s", 999.0)) <= FOLLOW_UP_WINDOW_S
+        may_plan = engaged or self._looks_like_command(command) or bool(COMMAND_HINT_RE.search(norm(command)))
+        if may_plan and needs_goal_loop(command, active_is_browser=is_browser):
+            return run_goal_loop(self, command, display=display, speed=speed)
         return self._handle_freeform_do(command, display, speed, t0, engaged=engaged)
 
     def _handle_freeform_do(
@@ -833,6 +841,16 @@ class HandsEngine:
         }
 
     def handle_request(self, req: dict) -> dict:
+        try:
+            return self._route_request(req)
+        except PlannerCancelled:
+            return {"ok": False, "aborted": True, "tier": "cloud_llm"}
+        except PlannerUnavailable as exc:
+            play_earcon("error")
+            self.ledger.append("planner.unavailable", reason=str(exc))
+            return {"ok": False, "tier": "cloud_unavailable", "error": str(exc)}
+
+    def _route_request(self, req: dict) -> dict:
         t0 = time.monotonic()
         cmd = str(req.get("cmd", "")).strip()
         display = req.get("display")
@@ -850,14 +868,7 @@ class HandsEngine:
         if direct_res is not None:
             return direct_res
         if cmd == "do":
-            try:
-                return self._handle_do_cmd(req, display, speed, t0)
-            except PlannerCancelled:
-                return {"ok": False, "aborted": True, "tier": "cloud_llm"}
-            except PlannerUnavailable as exc:
-                play_earcon("error")
-                self.ledger.append("planner.unavailable", reason=str(exc))
-                return {"ok": False, "tier": "cloud_unavailable", "error": str(exc)}
+            return self._handle_do_cmd(req, display, speed, t0)
         return {"ok": False, "error": f"Unknown cmd: {cmd}"}
 
 

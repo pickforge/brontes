@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from matcher import norm
+from policy import cloud_safe_text
 
 LEARNED_PATH = Path.home() / ".local" / "state" / "brontes-dive" / "session_learned.json"
 ACTIVE_TASK_TTL_S = 180.0
@@ -57,7 +58,7 @@ def canonical_app_name(raw: str) -> str:
 class ActiveTask:
     goal: str
     kind: str  # "open_links" | "search" | "activate" | "generic"
-    status: str = "in_progress"  # "in_progress" | "waiting_context" | "partial" | "completed" | "cancelled"
+    status: str = "in_progress"  # "in_progress" | "waiting_context" | "partial" | "completed" | "cancelled" | "failed"
     target_browser: str = ""
     wanted_items: list[str] = field(default_factory=list)
     completed_items: list[str] = field(default_factory=list)
@@ -194,6 +195,7 @@ def _format_recent_turns(turns: list[TurnRecord]) -> str:
     recent = [
         f"{r.action}({r.utterance[:26]})->{'ok' if r.ok else 'fail'}"
         for r in turns[-3:]
+        if cloud_safe_text(r.window_class, r.utterance)
     ]
     return "RecentTurns: " + "; ".join(recent)
 
@@ -495,7 +497,7 @@ class SessionMemory:
     def get_last_retryable_goal(self) -> str | None:
         """For follow-ups like 'tenta de novo' / 'try again'."""
         with self._lock:
-            if self.active_task and self.active_task.is_active():
+            if self.active_task and (self.active_task.is_active() or self.active_task.status == "failed"):
                 return self.active_task.goal
             for rec in reversed(self.turns):
                 if rec.action not in {"retry", "stop", "sleep"} and rec.utterance:
@@ -507,7 +509,7 @@ class SessionMemory:
         lines: list[str] = []
         with self._lock:
             t = self.get_active_task()
-            if t is not None:
+            if t is not None and cloud_safe_text(t.origin_app, t.goal):
                 lines.append(_format_active_task_line(t))
             if self.workspace_apps:
                 ws_parts = [f"WS{ws}:{','.join(apps[:3])}" for ws, apps in sorted(self.workspace_apps.items())[:5]]

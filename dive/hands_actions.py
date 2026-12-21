@@ -9,13 +9,13 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from a11y import Control, capture_patch_hash, capture_region_jpeg_b64, ocr_scan_region
+from a11y import Control, capture_patch_hash, capture_region_jpeg_b64
 from cloud_planner import PlannerUnavailable
 from earcons import play as play_earcon
 from matcher import norm, rank_controls, score_candidate
 from motion import MotionOpts
 from panteao_bridge import agents_status, list_routines, panteao_status, resolve_routine
-from policy import ResolvedControl, cloud_safe_controls, evaluate_policy, has_secret_field
+from policy import ResolvedControl, cloud_block_reason, cloud_safe_controls, evaluate_policy, has_secret_field
 from session_memory import TurnRecord
 from ui_index import UISnapshot
 
@@ -244,10 +244,10 @@ def _build_pick_messages(engine: Any, query: PickQuery) -> list[dict]:
     recent_parts = [
         f"{h['clicked'][:24]}({round(now - h['ts'])}s)"
         for h in engine.recent_history[-4:]
-        if now - h["ts"] <= 90.0
+        if now - h["ts"] <= 90.0 and not h.get("private")
     ]
     recent_ctx = "; ".join(recent_parts)
-    cands_txt = format_compact_cands(cloud_safe_controls(query.candidates), query.snap, limit=60)
+    cands_txt = format_compact_cands(cloud_safe_controls(query.candidates, query.snap.controls), query.snap, limit=60)
     mem_ctx = engine.memory.format_for_llm()
     snap = query.snap
 
@@ -299,14 +299,25 @@ def pick_id(engine: Any, query: PickQuery) -> dict:
         "required": ["kind", "id", "ids", "value", "reason"],
         "additionalProperties": False,
     }
-    return engine.plan_json(_build_pick_messages(engine, query), schema, query.snap)
+    return engine.plan_json(_build_pick_messages(engine, query), schema, query.snap, spoken=query.utterance)
 
 
-def _ocr_labels(engine: Any, snap: UISnapshot, display: str | None) -> list[Control]:
-    """Text actually visible in the window, read locally before any screenshot leaves the machine."""
-    if any(src.startswith("ocr") for src in snap.sources):
-        return []
-    return ocr_scan_region(display=display, region=snap.window_region, screen_size=None if display else engine._screen_size())
+def _som_controls(snap: UISnapshot) -> list[Control]:
+    """Controls numbered on the screenshot. The reply's tag indexes this same list."""
+    visible = [c for c in snap.controls if c.surface in ("page", "browser_tabs")]
+    return cloud_safe_controls(visible, snap.controls)[:24]
+
+
+def _check_screenshot(engine: Any, snap: UISnapshot, texts: list[Control], display: str | None) -> None:
+    """Judge the captured pixels themselves, since the window can change while the text plan is in flight."""
+    if snap.has_secret_field is not False or has_secret_field(snap.controls) or has_secret_field(texts):
+        raise PlannerUnavailable("Tela com campo de senha; captura não enviada")
+    if display:
+        return
+    win = engine.hypr.active_window() if engine.hypr.available else {}
+    same_window = bool(snap.window_addr) and str(win.get("address") or "") == snap.window_addr
+    if not same_window or cloud_block_reason(str(win.get("class") or ""), str(win.get("title") or ""), ""):
+        raise PlannerUnavailable("Janela mudou; captura não enviada")
 
 
 def vision_click(
@@ -318,11 +329,11 @@ def vision_click(
     display: str | None = None,
 ) -> tuple[dict | None, tuple[int, int, int, int] | None]:
     """High-res (1440px) SoM-annotated vision fallback ONLY for genuinely visual targets."""
-    if snap.has_secret_field or has_secret_field(snap.controls) or has_secret_field(_ocr_labels(engine, snap, display)):
-        raise PlannerUnavailable("Tela com campo de senha; captura não enviada")
-    visible_for_som = [c for c in snap.controls if c.surface in ("page", "browser_tabs")][:24]
+    if not display and snap.window_region is None:  # Never fall back to the whole desktop.
+        return None, None
+    visible_for_som = _som_controls(snap)
     try:
-        img_b64, shot_region = capture_region_jpeg_b64(
+        img_b64, shot_region, texts = capture_region_jpeg_b64(
             snap.window_region,
             max_width=1440,
             screen_size=None if display else engine._screen_size(),
@@ -331,6 +342,7 @@ def vision_click(
         )
     except Exception:
         return None, None
+    _check_screenshot(engine, snap, texts, display)
 
     schema = {
         "type": "object",
@@ -360,7 +372,7 @@ def vision_click(
         "Otherwise return kind='click_xy' with normalized 0..1000 coordinates of the center of the element. "
         "Return kind='unresolved' only if the target is truly absent from the image."
     )
-    return engine.plan_json([{"role": "system", "content": sys_prompt}, user_msg], schema, snap), shot_region
+    return engine.plan_json([{"role": "system", "content": sys_prompt}, user_msg], schema, snap, spoken=utterance), shot_region
 
 
 def _check_control_policy(engine: Any, ctrl: Control, snap: UISnapshot, opts: ActivateOpts) -> dict | None:
@@ -817,8 +829,8 @@ def _try_conjunction_multi(
 
 
 def _handle_vision_tag(engine: Any, v_res: dict, target: str, snap: UISnapshot, act_opts: ActivateOpts) -> dict | None:
-    vis_list = [c for c in snap.controls if c.surface in ("page", "browser_tabs")][:24]
-    tag_idx = int(v_res.get("tag", 0)) - 1
+    vis_list = _som_controls(snap)
+    tag_idx = int(v_res.get("tag") or 0) - 1
     if not (0 <= tag_idx < len(vis_list)):
         return None
     cand_ctrl = vis_list[tag_idx]
@@ -874,7 +886,8 @@ def _handle_vision_pick(engine: Any, target: str, snap: UISnapshot, opts: Action
     act_opts = ActivateOpts(display=opts.display, speed=opts.speed, utterance=opts.utterance, spoken_target=target)
     if v_res.get("kind") == "pick_tag":
         return _handle_vision_tag(engine, v_res, target, snap, act_opts)
-    if v_res.get("kind") == "click_xy" and shot_region is not None:
+    has_point = v_res.get("x") is not None and v_res.get("y") is not None
+    if v_res.get("kind") == "click_xy" and has_point and shot_region is not None:
         return _handle_vision_xy(engine, v_res, shot_region, target, snap, act_opts)
     return None
 

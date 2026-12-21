@@ -819,14 +819,15 @@ def capture_region_jpeg_b64(
     screen_size: tuple[int, int] | None = None,
     annotate_controls: list[Control] | None = None,
     display: str | None = None,
-) -> tuple[str, tuple[int, int, int, int]]:
-    """Capture region or full screen as JPEG (1440px default, overlay masked, optional numbered SoM tags)."""
+) -> tuple[str, tuple[int, int, int, int], list[Control]]:
+    """Capture region as JPEG (1440px default, overlay masked, optional numbered SoM tags) plus its own OCR text."""
     from PIL import Image, ImageDraw
 
     with tempfile.TemporaryDirectory(prefix="brontes-shot-") as tmp:
         shot = Path(tmp) / ("screen.bmp" if display else "screen.ppm")
         capture_region_png(shot, display=display, region=region)
         img = Image.open(io.BytesIO(shot.read_bytes())).convert("RGB")
+        texts, _ = ocr_extract_controls(shot, (0, 0), screen_size=screen_size, mask_overlay=not display)
     orig_w, orig_h = img.size
     origin_x, origin_y = (region[0], region[1]) if region else (0, 0)
 
@@ -861,7 +862,7 @@ def capture_region_jpeg_b64(
 
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=82)
-    return base64.b64encode(buf.getvalue()).decode("ascii"), (origin_x, origin_y, orig_w, orig_h)
+    return base64.b64encode(buf.getvalue()).decode("ascii"), (origin_x, origin_y, orig_w, orig_h), texts
 
 
 def ocr_scan_region(

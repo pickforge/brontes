@@ -132,7 +132,7 @@ CLOUD_DENIED_WINDOW_RE = re.compile(
     re.IGNORECASE,
 )
 SECRET_FIELD_RE = re.compile(
-    r"\b(?:password|passwd|passphrase|passcode|senha|otp|2fa|totp|mfa|cvv|cvc|pin|"
+    r"\b(?:password|passwd|passphrase|passcode|senha|otp|2fa|totp|mfa|cvv|cvc|pin\s?code|c[oó]digo\s+pin|"
     r"verification\s+code|c[oó]digo\s+de\s+(?:verifica[cç][aã]o|seguran[cç]a)|"
     r"card\s+number|n[uú]mero\s+do\s+cart[aã]o|api\s?key|secret\s?key|access\s+token)\b",
     re.IGNORECASE,
@@ -227,18 +227,38 @@ def cloud_block_reason(window_class: str, window_title: str, tab_url: str) -> st
     return ""
 
 
+def _secret_labels(controls: Any) -> list[Any]:
+    return [c for c in controls if len(c.label) <= SECRET_LABEL_MAX and SECRET_FIELD_RE.search(c.label)]
+
+
 def has_secret_field(controls: Any) -> bool:
-    return any(len(c.label) <= SECRET_LABEL_MAX and SECRET_FIELD_RE.search(c.label) for c in controls)
+    return bool(_secret_labels(controls))
 
 
-def cloud_safe_controls(controls: list[Any]) -> list[Any]:
-    """Drop OCR text on or just below a password-like label, where a revealed value would be read."""
-    fields = [c for c in controls if len(c.label) <= SECRET_LABEL_MAX and SECRET_FIELD_RE.search(c.label)]
+def cloud_safe_controls(controls: list[Any], screen: Any) -> list[Any]:
+    """Keep controls that may be named to a cloud model.
 
-    def near_field(ctrl: Any) -> bool:
-        return any(-24 <= ctrl.y - f.y <= f.height + 72 and abs(ctrl.x - f.x) <= 640 for f in fields)
+    Drops other sensitive tabs and windows, plus OCR text that names a secret or sits on or just
+    below such a label anywhere on `screen`, where a revealed value would be read.
+    """
+    fields = _secret_labels(screen)
 
-    return [c for c in controls if not (c.source == "ocr" and c not in fields and near_field(c))]
+    def safe(ctrl: Any) -> bool:
+        if ctrl.surface in ("browser_tabs", "desktop") and cloud_block_reason(ctrl.app, ctrl.label, ctrl.href):
+            return False
+        if ctrl.surface == "browser_tabs" and CLOUD_DENIED_WINDOW_RE.search(ctrl.label):
+            return False
+        if not ctrl.source.startswith("ocr"):
+            return True
+        near = any(-24 <= ctrl.y - f.y <= f.height + 72 and abs(ctrl.x - f.x) <= 640 for f in fields)
+        return not near and not SECRET_FIELD_RE.search(ctrl.label)
+
+    return [c for c in controls if safe(c)]
+
+
+def cloud_safe_text(window_class: str, text: str) -> bool:
+    """True when a remembered command may be repeated to the cloud from another screen."""
+    return not (CLOUD_DENIED_WINDOW_RE.search(f"{window_class} {text}") or SECRET_FIELD_RE.search(text))
 
 
 def redact_for_cloud(text: str) -> str:

@@ -22,10 +22,12 @@ SCROLL_DELTAS = {
 
 
 def _send_socket_rpc(payload: dict, sock_path: Path, timeout: float) -> dict | None:
+    sent = False
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(timeout)
             s.connect(str(sock_path))
+            sent = True
             s.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
             buf = b""
             while b"\n" not in buf:
@@ -36,8 +38,9 @@ def _send_socket_rpc(payload: dict, sock_path: Path, timeout: float) -> dict | N
             if buf:
                 return json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
     except OSError:
-        return None
-    return None
+        pass
+    # The daemon may still be acting on a request it received. Replaying it would act twice.
+    return {"ok": False, "error": "Dive não respondeu a tempo"} if sent else None
 
 
 def rpc(payload: dict, sock_path: Path = DEFAULT_SOCK, timeout: float = 30.0) -> dict:

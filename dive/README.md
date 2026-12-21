@@ -6,16 +6,17 @@ The voice controller in `voice_dive.py` records microphone audio, runs local Whi
 
 ## Cloud planner
 
-`cloud_planner.py` plans steps, picks controls and reads screenshots through the `claude` CLI and the Claude subscription it is signed in to. It passes no API keys to the CLI and stops when the included allowance runs out, so it never uses paid overage. If the network, the login or the allowance fails, Dive shows a warning, plays the error sound and does nothing. There is no local fallback model. Run `claude` once to sign in before you use Dive.
+`cloud_planner.py` plans steps, picks controls and reads screenshots through the `claude` CLI and the Claude subscription it is signed in to. It passes no API keys to the CLI, refuses a CLI signed in with an API key and stops at the first reply that reports the included allowance as used up. Turn off usage credits in your Claude account if you want no paid overage at all. If the network, the login or the allowance fails, Dive shows a warning, plays the error sound and does nothing. There is no local fallback model. Run `claude` once to sign in before you use Dive.
 
 Each request uses a new process, so screen text from one command never reaches the next. One spare process starts when you begin to speak and exits after five minutes without use. Set `BRONTES_PLANNER_MODEL` or `BRONTES_CLAUDE_BIN` to change the model or the CLI.
 
 A text request contains the transcript, the active window, up to 60 control labels and a short summary of recent commands. Dive sends a screenshot of the active window only when no label matches. These rules live in `policy.py`:
 
 - Speech that does not look like a command and does not follow one stays on your machine.
-- Password managers, banks, mail and chat apps are never described to the model.
-- Dive takes no screenshot while a password, code or card field is visible, and drops OCR text next to one.
-- URL queries and token-like values are removed.
+- Password managers, banks, mail and chat apps are never described to the model, not even as background tabs.
+- A command that mentions a password or code, or a page with a password field, never reaches the model.
+- Dive sends no screenshot while a password, code or card field is visible, and drops OCR text next to one. An older browser extension cannot report these fields, so reload it to use screenshots in the browser.
+- URL queries and token-like values are removed. Clipboard links stay on your machine.
 
 ## Setup
 
