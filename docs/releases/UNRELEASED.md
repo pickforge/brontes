@@ -1,8 +1,4 @@
-# Pickforge <version>
-
-<One paragraph summarizing this release.>
-
-## Changes
+# Brontes 0.8.1
 
 - Chromium starts without automation or remote debugging flags. Watch and Control
   keep the same browser open without reloading tabs. Recreate legacy debugging
@@ -117,14 +113,64 @@
   legacy `pickforge` installs to `@pickforge/brontes` with rollback on failure. (#554)
 - Evidence reports and exports can now draw Android tap markers when `evidence.androidTapCaptures` is enabled in config (default off). A marker is drawn only when the default display (`mDisplayId=0`), rotation, and rotated logical size match around both the tap and the capture and equal the PNG dimensions, with no automatic density scaling; unknown or changed mappings stay unmarked and `android_tap` MCP arguments and responses are unchanged. (#230)
 
+## Included changes
 
-## Validation
-
-- <What was run and where its evidence lives. Nothing aspirational.>
-
-## Known limits
-
-- <What this release does not support or has not verified yet.>
-- `pickforge-lab update` works starting from the first release that ships `update.json`;
-  upgrading to this release from an older version still requires the installer. The Rust
-  `pickforge` CLI prints no update notice. (#523)
+- `d116d4c6` `fix(browser): keep drafts and tabs intact when switching control (#682)`
+- `d805813d` `feat(cli): control a Mac and build iOS simulator apps from Linux (#681)`
+- `0cd7ec13` `feat(remote): align Remote Hub UI with native viewer floating language (#680)`
+- `6c70ddfe` `feat(viewer): keep mode labels still and enlarge native controls (#678)`
+- `ac577bad` `fix(remote): let the update stop an old hub despite orphaned session dirs (#675)`
+- `725d0444` `fix(remote): restart a Remote Hub left by an older build (#674)`
+- `30b0d357` `feat(viewer): show Radar while watching and requesting control (#673)`
+- `1409a878` `feat(browser): keep named Docker profiles separate from host logins (#671)`
+- `5af567a6` `feat(viewer): make watch and control a clear floating dock (#669)`
+- `4215ffa4` `fix(remote): allow the T3 localhost preview on the bound Hub port (#667)`
+- `0926aedc` `feat(mcp,installers): add compact MCP profile, brontes_unslop tool, and chezmoi drift guard (#666)`
+- `162ab305` `feat(android,viewer,remote): resident Android daemon, mobile gesture protocol, HumanLease takeover, and Remote Hub (#664)`
+- `a0c3ddca` `feat(android,cli): add hybrid parallel Android pool (Redroid Tier 1 + AVD Tier 2 + Genymotion Tier 3) (#663)`
+- `75ef2a95` `feat(core,cli): add Brontes Unslop measured UI/UX engine and Flutter/React/RN language integrations (#662)`
+- `5fd930ad` `perf(cli,android): fast-dispatch desktop CLI, cache Android density, and add AVD GPU defaults (#658)`
+- `90a324fb` `docs(lessons): check Remote Hub toolbars at phone widths`
+- `52a8142d` `feat(remote): watch and control lab sessions from a phone or the web`
+- `2a8eb659` `feat(viewer): make the expanded bar match the PiP icons and explain each button`
+- `65d71fb3` `perf: reduce screenshot processing and repeated MCP observations`
+- `47274355` `feat(browser): on-demand proxy egress via per-session SOCKS5 bridge (#631)`
+- `41ae7f10` `feat(viewer): keep active desktop sessions across nightly upgrades`
+- `16f832f5` `feat(viewer): copy session clipboard text to the host during control`
+- `d4d9fea9` `test(viewer): stabilize host, bridge and takeover tests under load`
+- `cdf916f4` `feat(session): open start URLs and let agents wait for returned control`
+- `ca83efec` `feat(viewer): show what the pointer is over with a Brontes cursor theme`
+- `cc83a259` `fix(viewer): find the Hyprland instance from WAYLAND_DISPLAY`
+- `638b57da` `perf(mcp): halve screenshot vision tokens and skip unchanged frames`
+- `2e9d6e5f` `fix(browser): enable WebGL so map and 3D apps load in browser sessions`
+- `c8109300` `feat(browser): Camoufox engine, persistent identities, fail-closed egress, and takeover quiescence (#631)`
+- `d134d1bf` `feat(x11-daemon): persistent Rust X11 session daemon with SHM tiles, XTEST/XKB, and XDamage settle (#631) (#633)`
+- `64af402c` `feat(sandbox): unified bwrap + pasta isolation for browser and desktop (#631) (#632)`
+- `b9e21441` `feat(browser): open Docker lab sessions in the native viewer with Take control`
+- `9868e31c` `feat(learn): add Brontes Learn by Demonstration with native viewer entry and portable SKILL.md export`
+- `bcf49b1a` `feat(viewer): show PiP thumbnail actions as icons (#629)`
+- `a19c087b` `fix(viewer): suppress Hyprland hyprbars titlebar on PiP viewer (#626)`
+- `6d119071` `feat(viewer): paste passwords with Ctrl+Shift+V or Shift+Insert during control`
+- `6685e09e` `feat(dive): add Brontes Dive local voice desktop controller (#618)`
+- `322bf053` `feat(design-system): adopt v3.3.0 warm bronze app surfaces and calm motion (#617)`
+- `fd591759` `feat(viewer): adopt pickforge-ui-tokens v3.2 and collapsible request card (#615)`
+- `94e06f8c` `feat(cli): adopt pickforge-cli-ui v3.2 signature and interactive installer stages (#616)`
+- `94873af4` `docs(lessons): route review feedback by changed files (#614)`
+- `00b38548` `feat(captcha): always resolve CAPTCHAs with GLM fallback instead of takeover`
+- `1d0a79de` `feat(desktop): speed up repeated actions and steer work in progress (#607)`
+- `a10c3d1d` `docs(brontes): clarify installation, lab controls and evidence (#602)`
+- `7deafa2d` `feat(brand): identify Brontes by its playback screen`
+- `39bcbe94` `feat(cli): update and remove standalone Brontes installs without losing user data`
+- `e4fca8d4` `fix(redact): share one corpus between the Rust and TypeScript redactors (#389)`
+- `d53195d0` `feat(desktop): record a bounded video of a desktop session (#365)`
+- `30efe796` `feat(brand): use the cyclops portrait in Brontes viewers and releases (#596)`
+- `4ad4603a` `feat(packs): add Next.js 16+ runtime MCP pack (#362)`
+- `6b9b5e42` `feat(android,evidence): draw tap markers on paired screenshots using verified display mapping (#230)`
+- `26518a51` `docs(angular): document pairing ng mcp with a Pickforge browser session (#363)`
+- `8790e783` `docs(flutter): warn against Dart MCP launch_app for isolated desktop sessions`
+- `fd427ed5` `fix(test): resolve bun past HOME-dependent shims in session-status and isolation tests (#490)`
+- `abb7c289` `feat(evidence): add local rules to verdicts schema v4, evaluator, and rules skill`
+- `c6f52635` `perf(desktop): pipeline X11 keymap reads and reuse unmutated free plan across grab retries (#266)`
+- `40fbe93e` `perf(viewer): pause browser viewer VNC stream while window is hidden (#227)`
+- `a408b2d1` `feat(cli): framework-neutral init and evidence with native Android pack (#357)`
+- `5ddab5dc` `docs(device-pass): add adaptive layout recipes for Android, browser, and desktop (#356)`
