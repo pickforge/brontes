@@ -128,11 +128,13 @@ CLOUD_DENIED_HOSTS = (
 )
 CLOUD_DENIED_WINDOW_RE = re.compile(
     r"\b(?:1password|bitwarden|keepassxc?|dashlane|proton\s?pass|seahorse|pinentry|gcr-prompter|polkit|"
-    r"gmail|whatsapp|telegram|paypal|nubank|ita[uú]|bradesco|santander|btg|banco)\b",
+    r"gmail|whatsapp|telegram|paypal|nubank|ita[uú]|bradesco|santander|btg|banco\s+(?:do\s+brasil|inter)|"
+    r"internet\s+banking)\b",
     re.IGNORECASE,
 )
+BROWSER_WINDOW_RE = re.compile(r"helium|chrom|firefox|zen|brave", re.IGNORECASE)
 SECRET_FIELD_RE = re.compile(
-    r"\b(?:password|passwd|passphrase|passcode|senha|otp|2fa|totp|mfa|cvv|cvc|pin\s?code|c[oó]digo\s+pin|"
+    r"\b(?:password|passwd|passphrase|passcode|senha|otp|2fa|totp|mfa|cvv|cvc|pin\s?code|(?:c[oó]digo|digite|enter|seu|your)\s+(?:o\s+)?pin|"
     r"verification\s+code|c[oó]digo\s+de\s+(?:verifica[cç][aã]o|seguran[cç]a)|"
     r"card\s+number|n[uú]mero\s+do\s+cart[aã]o|api\s?key|secret\s?key|access\s+token)\b",
     re.IGNORECASE,
@@ -221,8 +223,10 @@ def evaluate_policy(
 def cloud_block_reason(window_class: str, window_title: str, tab_url: str) -> str:
     """Return PT-BR overlay text when this window may not be described to a cloud model."""
     host = (urlsplit(tab_url).hostname or "").lower() if tab_url else ""
-    denied_host = any(host == h or host.endswith(f".{h}") for h in CLOUD_DENIED_HOSTS)
-    if denied_host or CLOUD_DENIED_WINDOW_RE.search(f"{window_class} {'' if host else window_title}"):
+    denied_host = any(host == h or host.endswith(f".{h}") or h in window_class.lower() for h in CLOUD_DENIED_HOSTS)
+    # A title names the page only in a browser that did not report its URL. Editors put any topic there.
+    title = window_title if not host and BROWSER_WINDOW_RE.search(window_class) else ""
+    if denied_host or CLOUD_DENIED_WINDOW_RE.search(f"{window_class} {title}"):
         return "Tela sensível; nada foi enviado à nuvem"
     return ""
 
@@ -263,7 +267,7 @@ def cloud_safe_text(window_class: str, text: str) -> bool:
 
 def redact_for_cloud(text: str) -> str:
     """Remove token-like values plus the query and fragment of every URL."""
-    text = re.sub(r"(https?://[^\s?#|]+)[?#][^\s|]*", r"\1", text)
+    text = re.sub(r"(https?://[^\s?#|\"]+)[?#][^\s|\"]*", r"\1", text)
     return SECRET_VALUE_RE.sub("[redacted]", text)
 
 

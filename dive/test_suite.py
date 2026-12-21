@@ -460,6 +460,10 @@ def test_cloud_privacy_rules() -> dict:
     assert cloud_block_reason("helium", "x", "https://mail.google.com/mail/u/0")
     assert cloud_block_reason("1Password", "Vault", "")
     assert not cloud_block_reason("helium", "Issue about Gmail", "https://github.com/o/r/issues/1")
+    assert not cloud_block_reason("t3-code", "Migracao do banco de dados - WhatsApp webhook", "")
+    long_token = Control("Convite ghp_" + "a" * 60, "link", 0, 0, 9, 9, app="x", source="atspi", control_id="c1")
+    line = hands_actions.format_compact_cands([long_token], UISnapshot(1, 0.0, "", "x", "", 1, None, None, "", (), False, ()))
+    assert "ghp_" not in line, "cutting a label must not hide a token from redaction"
     sent = redact_for_cloud("Win: x | https://a.dev/cb?code=SECRET#t | token ghp_abcdefghijklmnop1234")
     assert "SECRET" not in sent and "ghp_" not in sent and "https://a.dev/cb" in sent
 
@@ -470,8 +474,8 @@ def test_cloud_privacy_rules() -> dict:
     screen = [ocr("Senha", 100), ocr("hunter2", 130), ocr("Senha demo42", 300), ocr("Entrar", 700), mail]
     assert [c.label for c in cloud_safe_controls(screen, screen)] == ["Entrar"]
     memory = SessionMemory(load_persisted=False)
-    memory.start_or_update_task(ActiveTask(goal="abre o email do banco", kind="generic", origin_app="helium"))
-    assert "banco" not in memory.format_for_llm()
+    memory.start_or_update_task(ActiveTask(goal="abre o extrato do nubank", kind="generic", origin_app="helium"))
+    assert "nubank" not in memory.format_for_llm()
     point = {"properties": {"kind": {"type": "string"}, "x": {"type": "integer", "minimum": 0, "maximum": 1000}}}
     assert cloud_planner.parse_plan('{"kind":"click_xy"}', point)["x"] is None
 

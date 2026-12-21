@@ -10,9 +10,8 @@ The voice controller in `voice_dive.py` records microphone audio, runs local Whi
 
 Each request uses a new process, so screen text from one command never reaches the next. One spare process starts when you begin to speak and exits after five minutes without use. Set `BRONTES_PLANNER_MODEL` or `BRONTES_CLAUDE_BIN` to change the model or the CLI.
 
-A text request contains the transcript, the active window, up to 60 control labels and a short summary of recent commands. Dive sends a screenshot of the active window only when no label matches. These rules live in `policy.py`:
+A text request contains the transcript, the active window, up to 60 control labels and a short summary of recent commands. Dive sends a screenshot of the active window only when no label matches. Speech that does not look like a command and does not follow one stays on your machine. These rules live in `policy.py`:
 
-- Speech that does not look like a command and does not follow one stays on your machine.
 - Password managers, banks, mail and chat apps are never described to the model, not even as background tabs.
 - A command that mentions a password or code, or a page with a password field, never reaches the model.
 - Dive sends no screenshot while a password, code or card field is visible, and drops OCR text next to one. An older browser extension cannot report these fields, so reload it to use screenshots in the browser.

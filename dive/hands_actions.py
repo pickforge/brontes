@@ -15,7 +15,7 @@ from earcons import play as play_earcon
 from matcher import norm, rank_controls, score_candidate
 from motion import MotionOpts
 from panteao_bridge import agents_status, list_routines, panteao_status, resolve_routine
-from policy import ResolvedControl, cloud_block_reason, cloud_safe_controls, evaluate_policy, has_secret_field
+from policy import ResolvedControl, cloud_block_reason, cloud_safe_controls, evaluate_policy, has_secret_field, redact_for_cloud
 from session_memory import TurnRecord
 from ui_index import UISnapshot
 
@@ -51,6 +51,7 @@ ORDINAL_PATTERNS = (
     (3, r"\b(?:fourth|4th|quarto|quarta)\b"),
 )
 
+PAGE_NOUN_RE = re.compile(r"\b(?:icone|icon|botao|button|menu|link|aba|tab)\b")
 SKIP_SIDEBAR_LABELS = {"no project", "pinned", "threads", "search", "snoozed", "settled"}
 SEARCH_BOX_LABELS = {"search", "busca", "pesquisa"}
 CLEAR_BEFORE_TYPE_LABELS = {"search", "busca", "pesquisa", "filter", "filtro"}
@@ -136,7 +137,7 @@ def format_compact_cands(candidates: list[Control], snap: UISnapshot, *, limit: 
         cx, cy = ctrl.center
         zone = _control_zone(ctrl, win_rect)
         chk = f"|chk={int(bool(ctrl.checked))}" if ctrl.checked is not None else ""
-        lbl = ctrl.label.replace("|", " ").replace("\n", " ").strip()[:52]
+        lbl = redact_for_cloud(ctrl.label).replace("|", " ").replace("\n", " ").strip()[:52]
         lines.append(f"{ctrl.control_id}|{lbl}|{ctrl.role}|{zone}|({cx},{cy}){chk}")
     return "\n".join(lines)
 
@@ -254,7 +255,8 @@ def _build_pick_messages(engine: Any, query: PickQuery) -> list[dict]:
     lines = [
         f"Utterance: {query.utterance}",
         f"Target: {query.spoken_target}",
-        f"Win: {snap.window_class} | {snap.window_title[:70]}" + (f" | {snap.tab_url[:70]}" if snap.tab_url else ""),
+        f"Win: {snap.window_class} | {redact_for_cloud(snap.window_title)[:70]}"
+        + (f" | {redact_for_cloud(snap.tab_url)[:70]}" if snap.tab_url else ""),
     ]
     if snap.active_overlay:
         lines.append(f"Overlay: {snap.active_overlay}")
@@ -356,7 +358,7 @@ def vision_click(
         "required": ["kind", "tag", "x", "y", "reason"],
         "additionalProperties": False,
     }
-    tags_legend = [{"tag": i + 1, "label": c.label[:40]} for i, c in enumerate(visible_for_som)]
+    tags_legend = [{"tag": i + 1, "label": redact_for_cloud(c.label)[:40]} for i, c in enumerate(visible_for_som)]
     user_msg = {
         "role": "user",
         "content": json.dumps(
@@ -980,6 +982,20 @@ def _apply_llm_pick(engine: Any, pick: dict, target: str, snap: UISnapshot, opts
     return None
 
 
+def _open_known_target(engine: Any, args: dict, utterance: str, display: str | None) -> dict | None:
+    """Open a known site or app without a model, unless the user named something inside the page."""
+    if display or PAGE_NOUN_RE.search(norm(utterance)):
+        return None
+    if args.get("fallback_url"):
+        res = engine._open_url_in_browser(str(args["fallback_url"]), browser="helium")
+        return {**res, "tier": "site_fallback"}
+    app = args.get("fallback_app")
+    if not args.get("allow_window_fallback") or not isinstance(app, dict) or not app.get("app"):
+        return None
+    res = engine._focus_or_launch(str(app.get("match") or app["app"]), app_cmd=str(app["app"]))
+    return {**res, "tier": "app_fallback"} if res.get("ok") else None
+
+
 def _apply_scoped_fallback(engine: Any, args: dict, target: str, display: str | None) -> dict | None:
     if display:  # An isolated display must never move the host desktop.
         return None
@@ -1066,7 +1082,7 @@ def resolve_and_activate_control(engine: Any, args: dict, opts: ActionOpts | Non
     if direct is not None:
         return _stamp_resolve_ms(direct, t0)
     if ranked is None:
-        known = _apply_scoped_fallback(engine, args, target, cfg.display)
+        known = _open_known_target(engine, args, cfg.utterance, cfg.display)
         if known is not None:
             return known
 

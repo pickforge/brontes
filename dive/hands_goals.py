@@ -25,7 +25,7 @@ from hands_actions import (
     select_candidates_for_llm,
 )
 from matcher import norm
-from policy import cloud_safe_controls
+from policy import cloud_safe_controls, redact_for_cloud
 from session_memory import ActiveTask, TurnRecord, canonical_app_name, parse_steering_cue
 from ui_index import UISnapshot
 
@@ -615,7 +615,7 @@ def plan_goal_step(
     lines = [
         f"Goal: {state.goal}",
         f"Step: {state.step_num}/{state.max_steps}",
-        f"Win: {snap.window_class} | {snap.window_title[:65]}",
+        f"Win: {snap.window_class} | {redact_for_cloud(snap.window_title)[:65]}",
     ]
     if wins_txt:
         lines.append(f"OpenWins: {wins_txt}")
@@ -795,7 +795,7 @@ def _try_goal_fast_path(engine: Any, ctx: GoalRunContext, t0: float) -> dict | N
 
     if fast_opened:
         engine.memory.mark_task_progress(status="partial", completed_items=ctx.opened_tags, opened_urls=ctx.opened_urls)
-        ctx.steps_taken.append({"step": 0, "action": "fast_links", "outcome": f"opened {fast_opened}; still need {fast_missing}"})
+        ctx.steps_taken.append({"step": 0, "action": "fast_links", "outcome": f"opened {fast_tags}; still need {fast_missing}"})
     return None
 
 

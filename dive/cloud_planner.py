@@ -203,7 +203,7 @@ class CloudPlanner:
     def warm(self) -> None:
         """Keep one booted process ready. Safe to call often."""
         with self._lock:
-            if self._closed:
+            if self._closed or time.time() < self._blocked_until:
                 return
             if self._spare is None or not self._spare.alive():
                 self._spare = self._spawn()
@@ -312,5 +312,9 @@ class CloudPlanner:
         """Stop at the included allowance: a rejected window or paid overage blocks further calls."""
         if info.get("status") != "rejected" and not info.get("isUsingOverage"):
             return
-        self._blocked_until = min(float(info.get("resetsAt") or 0) or float("inf"), time.time() + QUOTA_RECHECK_S)
+        wait_until = time.time() + QUOTA_RECHECK_S
+        if info.get("isUsingOverage"):  # Each further call would be paid, so wait for the real reset.
+            resets_at = info.get("resetsAt")
+            wait_until = max(wait_until, float(resets_at) if isinstance(resets_at, int | float) else time.time() + 86400)
+        self._blocked_until = wait_until
         raise PlannerUnavailable("Cota do Claude esgotada; nada foi feito")

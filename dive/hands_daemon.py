@@ -84,7 +84,9 @@ INPUT_FOCUS_HINTS = (
 FOLLOW_UP_WINDOW_S = 12.0
 COMMAND_HINT_RE = re.compile(
     r"\b(?:open|abr(?:e|a|ir)|clic\w*|cliq\w*|click|cleek|teak|tick\w*|step on|tap|toca|toque|go|vai (?:pro|pra|para)|digit\w+|"
-    r"escrev\w+|type|scroll|rola|foca|focus|fech\w+|close|selecion\w+|select|marca|desmarca|muda (?:pro|pra|para)|"
+    r"escrev\w+|type|vai (?:la )?(?:no|na|em)|delet\w*|apag\w*|exclu\w*|remov\w*|envia\w*|send|submit|toggle|ativar?|"
+    r"desativar?|check|uncheck|hide|escond\w*|filtr\w*|filter|press|apert\w*|hit|switch|button|icone|icon|campo|"
+    r"scroll|rola|foca|focus|fech\w+|close|selecion\w+|select|marca|desmarca|muda (?:pro|pra|para)|"
     r"switch to|mostra|show me|procura|pesquisa|busca|search|(?:quero|queria|preciso|pode|poderia) (?:ver|abrir|ir|voltar)|"
     r"volta (?:pro|pra|para)|entra (?:em|no|na)|prs?|pull requests?|browser|navegador|aba|janela|botao|menu|link)\b"
 )
@@ -819,7 +821,8 @@ class HandsEngine:
         is_cmd = self._looks_like_command(command)
         recent_input = self._recent_input_focus()
         snap = self.ui_index.snapshot(display=display, allow_ocr=False)
-        if not snap.browser_connected and (is_cmd or recent_input):
+        may_name_label = engaged or bool(COMMAND_HINT_RE.search(norm(command))) or len(command.split()) <= 6
+        if not snap.browser_connected and (is_cmd or recent_input or may_name_label):
             snap = self.ui_index.snapshot(display=display, allow_ocr=True)
         if not (is_cmd or recent_input or engaged) and not self._may_be_command(command, snap):
             return {"ok": True, "ignored": "chatter", "tier": "local_chatter"}

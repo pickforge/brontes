@@ -21,7 +21,7 @@ SCROLL_DELTAS = {
 }
 
 
-def _send_socket_rpc(payload: dict, sock_path: Path, timeout: float) -> dict | None:
+def send_socket_rpc(payload: dict, sock_path: Path, timeout: float) -> dict | None:
     sent = False
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -45,7 +45,7 @@ def _send_socket_rpc(payload: dict, sock_path: Path, timeout: float) -> dict | N
 
 def rpc(payload: dict, sock_path: Path = DEFAULT_SOCK, timeout: float = 30.0) -> dict:
     if sock_path.exists():
-        reply = _send_socket_rpc(payload, sock_path, timeout)
+        reply = send_socket_rpc(payload, sock_path, timeout)
         if reply is not None:
             return reply
     # Fallback: run directly in-process when daemon is not started.
@@ -149,7 +149,7 @@ _CMD_BUILDERS = {
     "key": lambda a: {"cmd": "key", "combo": a.combo},
     "type": lambda a: {"cmd": "type", "text": " ".join(a.text)},
     "find": lambda a: {"cmd": "find", "target": " ".join(a.target), "app_hint": a.app},
-    "do": lambda a: {"cmd": "do", "text": " ".join(a.text), "partial": a.partial},
+    "do": lambda a: {"cmd": "do", "text": " ".join(a.text), "partial": a.partial, "addressed": True},
 }
 
 
