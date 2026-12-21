@@ -442,6 +442,7 @@ class SessionMemory:
     def push_steer(self, text: str, parsed: dict[str, Any] | None = None) -> dict[str, Any]:
         """Inject a live mid-task steering cue from voice_dive while a task is executing."""
         now = time.monotonic()
+        text = text.strip() if cloud_safe_text("", text) else "[private]"
         item = {"text": text.strip(), "parsed": dict(parsed or {}), "ts": now}
         with self._lock:
             self._pending_steers.append(item)
@@ -497,8 +498,10 @@ class SessionMemory:
     def get_last_retryable_goal(self) -> str | None:
         """For follow-ups like 'tenta de novo' / 'try again'."""
         with self._lock:
-            if self.active_task and (self.active_task.is_active() or self.active_task.status == "failed"):
-                return self.active_task.goal
+            t = self.active_task
+            newest_turn = self.turns[-1].ts if self.turns else 0.0
+            if t and (t.is_active() or (t.status == "failed" and t.updated_at >= newest_turn)):
+                return t.goal
             for rec in reversed(self.turns):
                 if rec.action not in {"retry", "stop", "sleep"} and rec.utterance:
                     return rec.utterance

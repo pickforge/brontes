@@ -85,7 +85,7 @@ FOLLOW_UP_WINDOW_S = 12.0
 COMMAND_HINT_RE = re.compile(
     r"\b(?:open|abr(?:e|a|ir)|clic\w*|cliq\w*|click|cleek|teak|tick\w*|step on|tap|toca|toque|go|vai (?:pro|pra|para)|digit\w+|"
     r"escrev\w+|type|vai (?:la )?(?:no|na|em)|delet\w*|apag\w*|exclu\w*|remov\w*|envia\w*|send|submit|toggle|ativar?|"
-    r"desativar?|check|uncheck|hide|escond\w*|filtr\w*|filter|press|apert\w*|hit|switch|button|icone|icon|campo|"
+    r"desativar?|check|uncheck|hide|escond\w*|filtr\w*|filter|press|apert\w*|hit|switch|button|icone|icon|"
     r"scroll|rola|foca|focus|fech\w+|close|selecion\w+|select|marca|desmarca|muda (?:pro|pra|para)|"
     r"switch to|mostra|show me|procura|pesquisa|busca|search|(?:quero|queria|preciso|pode|poderia) (?:ver|abrir|ir|voltar)|"
     r"volta (?:pro|pra|para)|entra (?:em|no|na)|prs?|pull requests?|browser|navegador|aba|janela|botao|menu|link)\b"
@@ -530,6 +530,8 @@ class HandsEngine:
         return snap.window_addr, snap.window_class, str(snap.workspace_id or "")
 
     def _observe_snapshot(self, snap: UISnapshot) -> None:
+        if snap.has_secret_field or cloud_block_reason(snap.window_class, snap.window_title, snap.tab_url):
+            return  # Remembered links reach later cloud requests.
         try:
             w_addr, w_cls, ws_id = self._current_ctx_meta(snap)
             self.memory.observe_screen(

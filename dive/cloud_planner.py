@@ -197,7 +197,6 @@ class CloudPlanner:
         self._active: set[_Worker] = set()
         self._idle: threading.Timer | None = None
         self._closed = False
-        self._subscription_ok = False
         self._blocked_until = 0.0
 
     def warm(self) -> None:
@@ -215,9 +214,7 @@ class CloudPlanner:
             timer.start()
 
     def _spawn(self) -> _Worker:
-        if not self._subscription_ok:
-            check_subscription()
-            self._subscription_ok = True
+        check_subscription()  # Every time: the CLI login can change while Dive runs.
         return _Worker(self.model)
 
     def _drop_idle(self, timer: threading.Timer) -> None:

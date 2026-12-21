@@ -476,6 +476,13 @@ def test_cloud_privacy_rules() -> dict:
     memory = SessionMemory(load_persisted=False)
     memory.start_or_update_task(ActiveTask(goal="abre o extrato do nubank", kind="generic", origin_app="helium"))
     assert "nubank" not in memory.format_for_llm()
+    memory.push_steer("volta pro T3 e digita a senha demo42")
+    memory.active_task.goal = "abre os PRs"
+    assert "demo42" not in memory.format_for_llm()
+    memory.mark_task_progress(status="failed")
+    assert memory.get_last_retryable_goal() == "abre os PRs"
+    pin = [ocr("PIN", 100), ocr("1234", 130), ocr("Pin thread", 700)]
+    assert [c.label for c in cloud_safe_controls(pin, pin)] == ["Pin thread"]
     point = {"properties": {"kind": {"type": "string"}, "x": {"type": "integer", "minimum": 0, "maximum": 1000}}}
     assert cloud_planner.parse_plan('{"kind":"click_xy"}', point)["x"] is None
 

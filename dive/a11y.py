@@ -827,9 +827,10 @@ def capture_region_jpeg_b64(
         shot = Path(tmp) / ("screen.bmp" if display else "screen.ppm")
         capture_region_png(shot, display=display, region=region)
         img = Image.open(io.BytesIO(shot.read_bytes())).convert("RGB")
-        texts, _ = ocr_extract_controls(shot, (0, 0), screen_size=screen_size, mask_overlay=not display)
+        origin_x, origin_y = (region[0], region[1]) if region else (0, 0)
+        # Same origin as the mask below, so OCR reads every pixel that will be sent.
+        texts, _ = ocr_extract_controls(shot, (origin_x, origin_y), screen_size=screen_size, mask_overlay=not display)
     orig_w, orig_h = img.size
-    origin_x, origin_y = (region[0], region[1]) if region else (0, 0)
 
     mask_box = None if display else _overlay_mask_box(
         img_w=orig_w,
