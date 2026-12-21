@@ -9,6 +9,7 @@ import statistics
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -19,9 +20,12 @@ try:
     import net
 except ImportError:
     net = None  # Optional sibling module when running standalone dive/
+import cloud_planner
+import hands_actions
 from a11y import Control, list_atspi_controls
 from earcons import ensure_cues
 from hands_cli import rpc as hands_rpc
+from hands_daemon import HandsEngine
 from motion import (
     MotionOpts,
     X11Hands,
@@ -30,9 +34,9 @@ from motion import (
     plan_glide_path,
     plan_scroll_pacing,
 )
-from policy import Ledger, ResolvedControl, evaluate_policy
+from policy import Ledger, ResolvedControl, cloud_block_reason, cloud_safe_controls, evaluate_policy, redact_for_cloud
 from reflex import ReflexContext, match_reflex, strip_wake_word
-from ui_index import BrowserBridgeServer
+from ui_index import BrowserBridgeServer, UISnapshot
 from voice_dive import UtteranceMeta, VoiceConfig, VoiceDive, WhisperServerClient, _is_hallucination, pcm_to_wav_bytes
 
 
@@ -365,6 +369,112 @@ def test_native_bridge_and_replay() -> dict:
     return {"ok": True, "native_bridge_roundtrip": True, "github_replay": hits}
 
 
+FAKE_CLAUDE = """#!/usr/bin/env python3
+import json, os, sys, time
+open(os.environ["HOME"] + "/env.json", "w").write(json.dumps(dict(os.environ)))
+sys.stdin.readline()
+open(os.environ["HOME"] + "/calls", "a").write("x")
+mode = open(os.environ["HOME"] + "/mode").read()
+def out(event): print(json.dumps(event), flush=True)
+if mode == "hang": time.sleep(60)
+if mode == "die": sys.exit(1)
+if mode == "rejected": out({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": time.time() + 900}})
+if mode == "overage": out({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "isUsingOverage": True}})
+bad = {"auth": "Please run /login", "invalid": '{"kind":"rm"}'}
+plan = '{"kind":"pick_id","id":"c1","ids":null}'
+out({"type": "result", "is_error": mode == "auth", "result": bad.get(mode, plan)})
+"""
+
+
+def test_cloud_planner_failures_never_act() -> dict:
+    """Success, quota, overage, login, network, garbage and barge-in through a fake `claude`."""
+    saved_env = {k: os.environ.get(k) for k in ("HOME", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL")}
+    saved = (cloud_planner.CLAUDE_BIN, cloud_planner.TEXT_TIMEOUT_S, hands_actions.activate_control)
+    feed = Control("Feed", "link", 10, 10, 80, 20, app="t3", source="ocr", surface="page", control_id="c1")
+    snap = UISnapshot(1, 0.0, "", "t3-code", "T3", 1, None, None, "", (feed,), False, ("ocr_live",))
+    engine = HandsEngine(start_ui_index=False)
+    engine.ui_index.snapshot = lambda **_kw: snap
+    acted: list[str] = []
+    outcomes: dict[str, str] = {}
+    with tempfile.TemporaryDirectory(prefix="brontes-fake-claude-") as home:
+        fake = Path(home) / "claude"
+        fake.write_text(FAKE_CLAUDE, encoding="utf-8")
+        fake.chmod(0o700)
+        os.environ.update(HOME=home, ANTHROPIC_API_KEY="k", ANTHROPIC_BASE_URL="http://127.0.0.1:9")
+        cloud_planner.CLAUDE_BIN = str(fake)
+        cloud_planner.TEXT_TIMEOUT_S = 1.5
+        hands_actions.activate_control = lambda _e, ctrl, *_a: acted.append(ctrl.label) or {"ok": True}
+
+        def run(mode: str) -> dict:
+            (Path(home) / "mode").write_text(mode, encoding="utf-8")
+            engine.planner.close()
+            engine.planner = cloud_planner.CloudPlanner()
+            req = {"cmd": "do", "text": "Clica no negocio laranja", "addressed": True, "display": ":none"}
+            return engine.handle_request(req)
+
+        try:
+            good = run("ok")
+            assert good["ok"] and acted == ["Feed"], good
+            child_env = json.loads((Path(home) / "env.json").read_text(encoding="utf-8"))
+            assert not [k for k in child_env if k.startswith("ANTHROPIC_")], "a provider key reached the CLI"
+            for mode in ("rejected", "overage", "auth", "die", "invalid", "hang"):
+                res = run(mode)
+                assert res["ok"] is False and res["tier"] == "cloud_unavailable", (mode, res)
+                outcomes[mode] = res["error"]
+            assert "Cota" in outcomes["rejected"] and "Cota" in outcomes["overage"] and "Login" in outcomes["auth"]
+
+            run("rejected")
+            calls = (Path(home) / "calls").stat().st_size
+            req = {"cmd": "do", "text": "Clica no negocio laranja", "addressed": True, "display": ":none"}
+            assert engine.handle_request(req)["tier"] == "cloud_unavailable"
+            assert (Path(home) / "calls").stat().st_size == calls, "quota block must not call again"
+
+            threading.Timer(0.4, engine.trigger_abort).start()
+            t0 = time.monotonic()
+            assert run("hang").get("aborted") and time.monotonic() - t0 < 1.3
+
+            calls = (Path(home) / "calls").stat().st_size
+            room = {"cmd": "do", "text": "entao amanha a gente conversa na reuniao", "display": ":none"}
+            assert engine.handle_request(room)["ignored"] == "chatter"
+            assert (Path(home) / "calls").stat().st_size == calls, "room talk must stay local"
+            assert acted == ["Feed"], f"a failed plan acted: {acted}"
+        finally:
+            engine.close()
+            cloud_planner.CLAUDE_BIN, cloud_planner.TEXT_TIMEOUT_S, hands_actions.activate_control = saved
+            for key, val in saved_env.items():
+                if val is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = val
+    return {"ok": True, "warnings": outcomes}
+
+
+def test_cloud_privacy_rules() -> dict:
+    assert cloud_block_reason("helium", "x", "https://mail.google.com/mail/u/0")
+    assert cloud_block_reason("1Password", "Vault", "")
+    assert not cloud_block_reason("helium", "Issue about Gmail", "https://github.com/o/r/issues/1")
+    sent = redact_for_cloud("Win: x | https://a.dev/cb?code=SECRET#t | token ghp_abcdefghijklmnop1234")
+    assert "SECRET" not in sent and "ghp_" not in sent and "https://a.dev/cb" in sent
+
+    def ocr(label: str, y: int) -> Control:
+        return Control(label, "ocr-line", 100, y, 200, 24, app="t3", source="ocr", surface="page")
+
+    kept = [c.label for c in cloud_safe_controls([ocr("Senha", 100), ocr("hunter2", 130), ocr("Entrar", 400)])]
+    assert kept == ["Senha", "Entrar"]
+
+    engine = HandsEngine(start_ui_index=False)
+    engine.planner.ask = lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("screenshot left the machine"))
+    snap = UISnapshot(1, 0.0, "", "app", "Login", 1, None, None, "", (ocr("Senha", 100),), False, ("ocr_live",))
+    try:
+        hands_actions.vision_click(engine, "clica no icone", "icone", snap, display=":none")
+        raise AssertionError("password screen was captured")
+    except cloud_planner.PlannerUnavailable as exc:
+        assert "senha" in str(exc)
+    finally:
+        engine.close()
+    return {"ok": True}
+
+
 def test_whisper_gpu_stt() -> dict:
     # Generate 1.2s silent/tone WAV + ensure earcons work, then warm-benchmark whisper-server on GPU!
     cue_dir = ensure_cues()
@@ -402,6 +512,8 @@ def main() -> int:
         "reflex_and_policy": test_reflex_and_policy_safety(),
         "native_bridge_and_replay": test_native_bridge_and_replay(),
         "hands_daemon_and_x11": test_hands_daemon_ipc_and_x11_live(),
+        "cloud_planner_failures": test_cloud_planner_failures_never_act(),
+        "cloud_privacy": test_cloud_privacy_rules(),
         "whisper_gpu_stt": test_whisper_gpu_stt(),
     }
     print(json.dumps(results, ensure_ascii=False, indent=2))

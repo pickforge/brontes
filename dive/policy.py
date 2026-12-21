@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 STATE_DIR = Path(
     os.environ.get("BRONTES_DIVE_STATE", Path.home() / ".local" / "state" / "brontes-dive")
@@ -103,6 +105,43 @@ SAFE_ACTIONS = frozenset(
     }
 )
 
+# Screens that never leave the machine, not even as control labels.
+CLOUD_DENIED_HOSTS = (
+    "accounts.google.com",
+    "myaccount.google.com",
+    "mail.google.com",
+    "vault.bitwarden.com",
+    "1password.com",
+    "dashlane.com",
+    "stripe.com",
+    "paypal.com",
+    "nubank.com.br",
+    "itau.com.br",
+    "bradesco.com.br",
+    "bb.com.br",
+    "santander.com.br",
+    "inter.co",
+    "btgpactual.com",
+    "xp.com.br",
+    "web.whatsapp.com",
+    "web.telegram.org",
+)
+CLOUD_DENIED_WINDOW_RE = re.compile(
+    r"\b(?:1password|bitwarden|keepassxc?|dashlane|proton\s?pass|seahorse|pinentry|gcr-prompter|polkit|"
+    r"gmail|whatsapp|telegram|paypal|nubank|ita[uú]|bradesco|santander|btg|banco)\b",
+    re.IGNORECASE,
+)
+SECRET_FIELD_RE = re.compile(
+    r"\b(?:password|passwd|passphrase|passcode|senha|otp|2fa|totp|mfa|cvv|cvc|pin|"
+    r"verification\s+code|c[oó]digo\s+de\s+(?:verifica[cç][aã]o|seguran[cç]a)|"
+    r"card\s+number|n[uú]mero\s+do\s+cart[aã]o|api\s?key|secret\s?key|access\s+token)\b",
+    re.IGNORECASE,
+)
+SECRET_VALUE_RE = re.compile(
+    r"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[abprs]|AKIA|AIza|eyJ)[-_A-Za-z0-9]{12,}|\b[A-Fa-f0-9]{32,}\b"
+)
+SECRET_LABEL_MAX = 40
+
 
 @dataclass(frozen=True)
 class ResolvedControl:
@@ -177,6 +216,35 @@ def evaluate_policy(
         return PolicyDecision("run", "safe_local_action")
 
     return PolicyDecision("confirm", f"Confirmar ação '{action}'")
+
+
+def cloud_block_reason(window_class: str, window_title: str, tab_url: str) -> str:
+    """Return PT-BR overlay text when this window may not be described to a cloud model."""
+    host = (urlsplit(tab_url).hostname or "").lower() if tab_url else ""
+    denied_host = any(host == h or host.endswith(f".{h}") for h in CLOUD_DENIED_HOSTS)
+    if denied_host or CLOUD_DENIED_WINDOW_RE.search(f"{window_class} {'' if host else window_title}"):
+        return "Tela sensível; nada foi enviado à nuvem"
+    return ""
+
+
+def has_secret_field(controls: Any) -> bool:
+    return any(len(c.label) <= SECRET_LABEL_MAX and SECRET_FIELD_RE.search(c.label) for c in controls)
+
+
+def cloud_safe_controls(controls: list[Any]) -> list[Any]:
+    """Drop OCR text on or just below a password-like label, where a revealed value would be read."""
+    fields = [c for c in controls if len(c.label) <= SECRET_LABEL_MAX and SECRET_FIELD_RE.search(c.label)]
+
+    def near_field(ctrl: Any) -> bool:
+        return any(-24 <= ctrl.y - f.y <= f.height + 72 and abs(ctrl.x - f.x) <= 640 for f in fields)
+
+    return [c for c in controls if not (c.source == "ocr" and c not in fields and near_field(c))]
+
+
+def redact_for_cloud(text: str) -> str:
+    """Remove token-like values plus the query and fragment of every URL."""
+    text = re.sub(r"(https?://[^\s?#|]+)[?#][^\s|]*", r"\1", text)
+    return SECRET_VALUE_RE.sub("[redacted]", text)
 
 
 class Ledger:

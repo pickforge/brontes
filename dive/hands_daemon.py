@@ -4,8 +4,8 @@ Architecture (post-council redesign):
 - Live UIIndex (Helium MV3 extension DOM + tabs, Hyprland windows, AT-SPI2 with Wayland
   origin correction, native-res tiled OCR cache) + dynamic Whisper screen vocabulary
 - Closed-world bilingual phonetic+fuzzy matcher with confidence bands & runner-up margin
-- Text-only closed-world Qwen 3.5 4B ID picker (structurally forbids downgrading an
-  admitted command into 'chatter') + 1440px SoM-annotated vision fallback for icons/layouts
+- Closed-world cloud ID picker (structurally forbids downgrading an admitted command into
+  'chatter') + 1440px SoM-annotated vision fallback for icons/layouts. No local model.
 - Target-bound safety policy evaluated on the resolved UI element (not raw speech), with
   window/document-bound confirmations
 - Utterance-scoped abort flag for true instant barge-in
@@ -24,10 +24,10 @@ import subprocess as sp
 import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
 from a11y import Control, list_atspi_controls_with_diag
+from cloud_planner import CloudPlanner, PlannerCancelled, PlannerUnavailable
 from earcons import play as play_earcon
 from hands_actions import (
     ActionOpts,
@@ -56,7 +56,7 @@ from hands_goals import (
 from matcher import PersonalAliasStore, norm, rank_controls
 from motion import HyprIPC, WaylandHands, X11Hands
 from panteao_bridge import agents_status, list_routines, panteao_status
-from policy import Ledger
+from policy import Ledger, cloud_block_reason, redact_for_cloud
 from reflex import ReflexContext, match_reflex, strip_wake_word
 from session_memory import SessionMemory, canonical_app_name, parse_steering_cue
 from ui_index import BROWSER_CLASSES, UIIndex, UISnapshot
@@ -69,8 +69,6 @@ CURSOR_SOCK = (
     Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
     / "brontes-cursor.sock"
 )
-OLLAMA_MODEL = os.environ.get("BRONTES_PLANNER_MODEL", "qwen3.5:4b")
-FAST_LLM_HOST = os.environ.get("BRONTES_FAST_LLM_HOST", "127.0.0.1:18766")
 
 DESKTOP_STOP_WORDS = {
     "on", "in", "at", "to", "my", "the", "no", "na", "do", "da", "de", "em", "pro", "pra", "for", "with",
@@ -81,6 +79,14 @@ WINDOW_STOP_WORDS = {
 INPUT_FOCUS_HINTS = (
     "search", "busca", "pesquisa", "filter", "filtro", "input", "textbox",
     "entry", "chat", "prompt", "ask", "message", "url", "address",
+)
+
+FOLLOW_UP_WINDOW_S = 12.0
+COMMAND_HINT_RE = re.compile(
+    r"\b(?:open|abr(?:e|a|ir)|clic\w*|cliq\w*|click|cleek|teak|tick\w*|step on|tap|toca|toque|go|vai (?:pro|pra|para)|digit\w+|"
+    r"escrev\w+|type|scroll|rola|foca|focus|fech\w+|close|selecion\w+|select|marca|desmarca|muda (?:pro|pra|para)|"
+    r"switch to|mostra|show me|procura|pesquisa|busca|search|(?:quero|queria|preciso|pode|poderia) (?:ver|abrir|ir|voltar)|"
+    r"volta (?:pro|pra|para)|entra (?:em|no|na)|prs?|pull requests?|browser|navegador|aba|janela|botao|menu|link)\b"
 )
 
 _set_live_step = set_live_step
@@ -242,35 +248,16 @@ class HandsEngine:
         self.memory = SessionMemory()
         self.context_switcher = None  # Optional test hook for simulated workspace/window switches in isolated Xvfb
         self.context_info_fn = None  # Optional test hook returning {"window_addr", "window_class", "workspace_id"} in Xvfb
-        self.ollama_host = os.environ.get("OLLAMA_HOST", "127.0.0.1:11434")
+        self.planner = CloudPlanner()
         self._cached_screen_size: tuple[int, int] | None = None
         self.ui_index = UIIndex(self.hypr, self._screen_size)
         self.cursor = CursorBroadcaster()
         if start_ui_index:
             self.ui_index.start()
             self.cursor.start()
-        threading.Thread(target=self._warm_fast_llm, daemon=True, name="brontes-fast-warmup").start()
-
-    def _warm_fast_llm(self) -> None:
-        """Warm the dedicated Tier-1 GPU router (18766) once on startup so the first real call is ~180ms."""
-        try:
-            body = {
-                "messages": [{"role": "user", "content": "ok"}],
-                "temperature": 0.0,
-                "max_tokens": 1,
-                "chat_template_kwargs": {"enable_thinking": False},
-            }
-            req = urllib.request.Request(
-                f"http://{FAST_LLM_HOST}/v1/chat/completions",
-                data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=2.5) as res:
-                res.read()
-        except Exception:
-            pass
 
     def close(self) -> None:
+        self.planner.close()
         self.ui_index.stop()
         self.cursor.stop()
         with self._lock:
@@ -451,49 +438,13 @@ class HandsEngine:
         sp.Popen([bin_cmd, url], stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
         return {"ok": True, "opened_url": url, "browser": browser}
 
-    def _fast_llm_chat_json(self, messages: list[dict], schema: dict, *, max_tokens: int = 85) -> dict | None:
-        """Tier-1 dedicated GPU router (qwen3.5:0.8b on port 18766, ~180ms, zero contention with 30B)."""
-        body = {
-            "messages": messages,
-            "temperature": 0.0,
-            "max_tokens": max_tokens,
-            "chat_template_kwargs": {"enable_thinking": False},
-            "response_format": {"type": "json_object", "schema": schema},
-        }
-        try:
-            req = urllib.request.Request(
-                f"http://{FAST_LLM_HOST}/v1/chat/completions",
-                data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=4.5) as res:
-                raw = json.load(res)["choices"][0]["message"]["content"]
-            return json.loads(raw)
-        except Exception:
-            return None
-
-    def _ollama_chat_json(self, messages: list[dict], schema: dict, *, num_predict: int = 160) -> dict | None:
-        body = {
-            "model": OLLAMA_MODEL,
-            "think": False,
-            "stream": False,
-            "keep_alive": "10m",
-            "format": schema,
-            "options": {"temperature": 0, "num_ctx": 2048, "num_predict": num_predict},
-            "messages": messages,
-        }
-        try:
-            req = urllib.request.Request(
-                f"http://{self.ollama_host}/api/chat",
-                data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=4.5) as res:
-                raw = json.load(res)["message"]["content"]
-            return json.loads(raw)
-        except Exception:
-            # Instant failover to dedicated Tier-1 GPU router (port 18766) if Ollama 11434 is busy.
-            return self._fast_llm_chat_json(messages, schema, max_tokens=min(120, num_predict))
+    def plan_json(self, messages: list[dict], schema: dict, snap: UISnapshot) -> dict:
+        """Ask the cloud planner about `snap`. Raises PlannerUnavailable instead of guessing."""
+        blocked = cloud_block_reason(snap.window_class, snap.window_title, snap.tab_url)
+        if blocked:
+            raise PlannerUnavailable(blocked)
+        safe = [{**m, "content": redact_for_cloud(m["content"])} for m in messages]
+        return self.planner.ask(safe, schema, abort_fn=self._abort_check)
 
     @staticmethod
     def _format_compact_cands(candidates: list[Control], snap: UISnapshot, *, limit: int = 36) -> str:
@@ -524,7 +475,15 @@ class HandsEngine:
             )
         )
 
-    def _ollama_pick_id(
+    @staticmethod
+    def _may_be_command(text: str, snap: UISnapshot) -> bool:
+        """Decide locally if unaddressed speech is worth a cloud call. Room talk stays on this machine."""
+        low = norm(text)
+        if COMMAND_HINT_RE.search(low):
+            return True
+        return len(low.split()) <= 6 and rank_controls(text, snap.for_surface("page"), min_score=0.72) is not None
+
+    def _pick_id(
         self,
         utterance: str,
         spoken_target: str,
@@ -625,9 +584,19 @@ class HandsEngine:
     ) -> dict:
         return run_goal_loop(self, utterance, display=display, speed=speed, max_steps=max_steps)
 
+    def _warm_planner(self) -> dict:
+        """Boot the cloud planner while the user is still speaking."""
+        try:
+            self.planner.warm()
+        except (OSError, PlannerUnavailable) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True}
+
     def _handle_readonly_cmd(self, cmd: str, req: dict, display: str | None, t0: float) -> dict | None:
         if cmd == "ping":
             return {"ok": True, "pong": True, "pid": os.getpid()}
+        if cmd == "warm":
+            return self._warm_planner()
         if cmd == "status":
             return {
                 "ok": True,
@@ -748,7 +717,7 @@ class HandsEngine:
     ) -> dict | None:
         kind = pick.get("kind")
         if kind == "chatter":
-            return {"ok": True, "ignored": "chatter", "tier": "local_llm"}
+            return {"ok": True, "ignored": "chatter", "tier": "cloud_llm"}
         if kind == "click_and_type" and pick.get("id") and pick.get("value"):
             return self._freeform_click_and_type(pick, command, snap, opts)
         if kind == "type_text" and pick.get("value"):
@@ -782,12 +751,12 @@ class HandsEngine:
                 return res
         if kind == "focus_window" and pick.get("value"):
             res = self._focus_window_only(str(pick["value"]))
-            res["tier"] = "local_llm"
+            res["tier"] = "cloud_llm"
             return res
         if kind == "scroll" and pick.get("value"):
             dy = 10 if "down" in str(pick["value"]).lower() else -10
             res = execute_action(self, "scroll", {"delta_y": dy}, opts)
-            res["tier"] = "local_llm"
+            res["tier"] = "cloud_llm"
             return res
         if kind == "need_vision":
             return resolve_and_activate_control(
@@ -833,19 +802,22 @@ class HandsEngine:
             return {"ok": True, "tier": "partial_skip", "route_ms": route_ms}
         if needs_goal_loop(command, active_is_browser=is_browser):
             return run_goal_loop(self, command, display=display, speed=speed)
-        return self._handle_freeform_do(command, display, speed, t0)
+        engaged = addressed or float(req.get("recent_cmd_age_s", 999.0)) <= FOLLOW_UP_WINDOW_S
+        return self._handle_freeform_do(command, display, speed, t0, engaged=engaged)
 
-    def _handle_freeform_do(self, command: str, display: str | None, speed: float | None, t0: float) -> dict:
+    def _handle_freeform_do(
+        self, command: str, display: str | None, speed: float | None, t0: float, *, engaged: bool
+    ) -> dict:
         is_cmd = self._looks_like_command(command)
         recent_input = self._recent_input_focus()
         snap = self.ui_index.snapshot(display=display, allow_ocr=False)
         if not snap.browser_connected and (is_cmd or recent_input):
             snap = self.ui_index.snapshot(display=display, allow_ocr=True)
+        if not (is_cmd or recent_input or engaged) and not self._may_be_command(command, snap):
+            return {"ok": True, "ignored": "chatter", "tier": "local_chatter"}
         top_cands = select_candidates_for_llm(CandidateQuery(command, command, snap, allow_desktop=False))
         pick = pick_id(self, PickQuery(command, command, snap, top_cands, admitted_command=is_cmd, allow_type=recent_input))
         plan_ms = round((time.monotonic() - t0) * 1000.0, 2)
-        if not pick:
-            return {"ok": False, "tier": "local_llm", "plan_ms": plan_ms, "error": "Planejador indisponível"}
 
         opts = ActionOpts(display=display, speed=speed, utterance=command)
         res = self._dispatch_freeform_pick(pick, command, snap, opts, is_cmd)
@@ -878,7 +850,14 @@ class HandsEngine:
         if direct_res is not None:
             return direct_res
         if cmd == "do":
-            return self._handle_do_cmd(req, display, speed, t0)
+            try:
+                return self._handle_do_cmd(req, display, speed, t0)
+            except PlannerCancelled:
+                return {"ok": False, "aborted": True, "tier": "cloud_llm"}
+            except PlannerUnavailable as exc:
+                play_earcon("error")
+                self.ledger.append("planner.unavailable", reason=str(exc))
+                return {"ok": False, "tier": "cloud_unavailable", "error": str(exc)}
         return {"ok": False, "error": f"Unknown cmd: {cmd}"}
 
 

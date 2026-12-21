@@ -49,6 +49,7 @@ class UISnapshot:
     browser_connected: bool
     sources: tuple[str, ...]
     active_overlay: str = ""
+    has_secret_field: bool = False
 
     def by_id(self, control_id: str) -> Control | None:
         cid = control_id.strip()
@@ -87,6 +88,11 @@ class BrowserBridgeServer:
     def connected(self) -> bool:
         with self._lock:
             return self._conn is not None and (time.monotonic() - self.last_rx_ts) < 90.0
+
+    def has_secret_field(self) -> bool:
+        """Unknown counts as true, so an older extension never lets a password page be captured."""
+        with self._lock:
+            return bool(self.dom_snapshot.get("hasSecretField", True))
 
     def start(self) -> None:
         try:
@@ -624,4 +630,5 @@ class UIIndex:
             browser_connected=ext_live,
             sources=tuple(sources),
             active_overlay=active_overlay,
+            has_secret_field=ext_live and self.bridge.has_secret_field(),
         )

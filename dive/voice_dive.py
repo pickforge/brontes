@@ -596,6 +596,7 @@ class VoiceDive:
         self._utt_seq = 0
         self._last_interrupt_t = 0.0
         self._last_accepted_cmd_t = 0.0
+        self._last_warm_t = float("-inf")
 
         # Live UI snapshot state
         self.audio_level = 0.0
@@ -1006,6 +1007,15 @@ class VoiceDive:
         if write_disk:
             st.last_disk_t = now
 
+    def _warm_planner(self, now: float) -> None:
+        """Boot the cloud planner off the capture thread while the user is still speaking."""
+        if now - self._last_warm_t < 60.0 or not HANDS_SOCK.exists():
+            return
+        self._last_warm_t = now
+        threading.Thread(
+            target=hands_rpc, args=({"cmd": "warm"},), kwargs={"timeout": 5.0}, daemon=True, name="brontes-warm"
+        ).start()
+
     def _handle_speech_frame(self, st: _CaptureState, frame: bytes) -> None:
         if not st.in_speech:
             st.in_speech = True
@@ -1018,6 +1028,7 @@ class VoiceDive:
             st.silence_frames = 0
             st.speech_frames = 0
             st.last_partial_t = time.monotonic()
+            self._warm_planner(st.last_partial_t)
         st.speech_buf.extend(frame)
         st.speech_frames += 1
         st.silence_frames = 0

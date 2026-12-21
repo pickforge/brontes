@@ -9,12 +9,13 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from a11y import Control, capture_patch_hash, capture_region_jpeg_b64
+from a11y import Control, capture_patch_hash, capture_region_jpeg_b64, ocr_scan_region
+from cloud_planner import PlannerUnavailable
 from earcons import play as play_earcon
 from matcher import norm, rank_controls, score_candidate
 from motion import MotionOpts
 from panteao_bridge import agents_status, list_routines, panteao_status, resolve_routine
-from policy import ResolvedControl, evaluate_policy
+from policy import ResolvedControl, cloud_safe_controls, evaluate_policy, has_secret_field
 from session_memory import TurnRecord
 from ui_index import UISnapshot
 
@@ -95,7 +96,7 @@ class CandidateQuery:
     snap: UISnapshot
     allow_desktop: bool = False
     ranked_hint: Any = None
-    limit: int = 38
+    limit: int = 60
 
 
 def clean_typed_value(raw: str) -> str:
@@ -128,7 +129,7 @@ def _control_zone(ctrl: Control, win_rect: tuple[int, int, int, int]) -> str:
 
 
 def format_compact_cands(candidates: list[Control], snap: UISnapshot, *, limit: int = 36) -> str:
-    """Compact 1-line-per-control tabular format (~4x fewer tokens than JSON -> ~3x faster Ollama)."""
+    """Compact 1-line-per-control tabular format (~4x fewer tokens than JSON)."""
     win_rect = snap.window_region or (0, 0, 1920, 1080)
     lines: list[str] = []
     for ctrl in candidates[:limit]:
@@ -246,7 +247,7 @@ def _build_pick_messages(engine: Any, query: PickQuery) -> list[dict]:
         if now - h["ts"] <= 90.0
     ]
     recent_ctx = "; ".join(recent_parts)
-    cands_txt = format_compact_cands(query.candidates, query.snap, limit=34)
+    cands_txt = format_compact_cands(cloud_safe_controls(query.candidates), query.snap, limit=60)
     mem_ctx = engine.memory.format_for_llm()
     snap = query.snap
 
@@ -283,50 +284,7 @@ def _build_pick_messages(engine: Any, query: PickQuery) -> list[dict]:
     ]
 
 
-def _try_fast_router_pick(engine: Any, query: PickQuery) -> dict | None:
-    """Tier-1 dedicated GPU router (~150-240ms on port 18766) for fast chatter/single-click triage."""
-    fast_schema = {
-        "type": "object",
-        "properties": {
-            "kind": {"type": "string", "enum": ["chatter", "pick_id", "open_url", "escalate"]},
-            "id": {"type": "string"},
-            "value": {"type": "string"},
-        },
-        "required": ["kind"],
-        "additionalProperties": False,
-    }
-    fast_cands = format_compact_cands(query.candidates, query.snap, limit=12) if query.candidates else "(none)"
-    fast_msgs = [
-        {
-            "role": "system",
-            "content": (
-                "Fast PT-BR/EN voice router. Reply compact JSON: "
-                "{\"kind\":\"chatter\"} for greetings/conversation/thanks/room talk; "
-                "{\"kind\":\"pick_id\",\"id\":\"...\"} if user commands clicking a listed item; "
-                "{\"kind\":\"open_url\",\"value\":\"https://...\"} if user asks to open a known site; "
-                "{\"kind\":\"escalate\"} for any complex command."
-            ),
-        },
-        {
-            "role": "user",
-            "content": f"U: {query.utterance}\nW: {query.snap.window_class}\nC:\n{fast_cands}",
-        },
-    ]
-    fast = engine._fast_llm_chat_json(fast_msgs, fast_schema, max_tokens=56)
-    if not isinstance(fast, dict):
-        return None
-    fk = fast.get("kind")
-    if fk == "chatter":
-        return {"kind": "chatter", "id": "", "ids": [], "value": "", "reason": "chatter"}
-    if fk == "pick_id" and fast.get("id") and query.snap.by_id(str(fast["id"])) is not None:
-        return {"kind": "pick_id", "id": str(fast["id"]), "ids": [], "value": "", "reason": "fast_pick"}
-    url_val = str(fast.get("value") or "")
-    if fk == "open_url" and url_val.startswith(("https://", "http://")):
-        return {"kind": "open_url", "id": "", "ids": [], "value": url_val, "reason": "fast_url"}
-    return None
-
-
-def pick_id(engine: Any, query: PickQuery) -> dict | None:
+def pick_id(engine: Any, query: PickQuery) -> dict:
     """Closed-world text-only ID picker. Structurally forbids 'chatter' when admitted_command=True."""
     allowed_kinds = _allowed_pick_kinds(query.admitted_command, query.allow_type)
     schema = {
@@ -341,15 +299,17 @@ def pick_id(engine: Any, query: PickQuery) -> dict | None:
         "required": ["kind", "id", "ids", "value", "reason"],
         "additionalProperties": False,
     }
-    msgs = _build_pick_messages(engine, query)
-    if not query.admitted_command:
-        fast_hit = _try_fast_router_pick(engine, query)
-        if fast_hit is not None:
-            return fast_hit
-    return engine._ollama_chat_json(msgs, schema, num_predict=120)
+    return engine.plan_json(_build_pick_messages(engine, query), schema, query.snap)
 
 
-def ollama_vision_click(
+def _ocr_labels(engine: Any, snap: UISnapshot, display: str | None) -> list[Control]:
+    """Text actually visible in the window, read locally before any screenshot leaves the machine."""
+    if any(src.startswith("ocr") for src in snap.sources):
+        return []
+    return ocr_scan_region(display=display, region=snap.window_region, screen_size=None if display else engine._screen_size())
+
+
+def vision_click(
     engine: Any,
     utterance: str,
     spoken_target: str,
@@ -358,15 +318,16 @@ def ollama_vision_click(
     display: str | None = None,
 ) -> tuple[dict | None, tuple[int, int, int, int] | None]:
     """High-res (1440px) SoM-annotated vision fallback ONLY for genuinely visual targets."""
-    if display:
-        return None, None
+    if snap.has_secret_field or has_secret_field(snap.controls) or has_secret_field(_ocr_labels(engine, snap, display)):
+        raise PlannerUnavailable("Tela com campo de senha; captura não enviada")
     visible_for_som = [c for c in snap.controls if c.surface in ("page", "browser_tabs")][:24]
     try:
         img_b64, shot_region = capture_region_jpeg_b64(
             snap.window_region,
             max_width=1440,
-            screen_size=engine._screen_size(),
+            screen_size=None if display else engine._screen_size(),
             annotate_controls=visible_for_som if visible_for_som else None,
+            display=display,
         )
     except Exception:
         return None, None
@@ -399,8 +360,7 @@ def ollama_vision_click(
         "Otherwise return kind='click_xy' with normalized 0..1000 coordinates of the center of the element. "
         "Return kind='unresolved' only if the target is truly absent from the image."
     )
-    res = engine._ollama_chat_json([{"role": "system", "content": sys_prompt}, user_msg], schema, num_predict=140)
-    return res, shot_region
+    return engine.plan_json([{"role": "system", "content": sys_prompt}, user_msg], schema, snap), shot_region
 
 
 def _check_control_policy(engine: Any, ctrl: Control, snap: UISnapshot, opts: ActivateOpts) -> dict | None:
@@ -908,7 +868,7 @@ def _handle_vision_xy(
 
 
 def _handle_vision_pick(engine: Any, target: str, snap: UISnapshot, opts: ActionOpts) -> dict | None:
-    v_res, shot_region = ollama_vision_click(engine, opts.utterance, target, snap, display=opts.display)
+    v_res, shot_region = vision_click(engine, opts.utterance, target, snap, display=opts.display)
     if not v_res:
         return None
     act_opts = ActivateOpts(display=opts.display, speed=opts.speed, utterance=opts.utterance, spoken_target=target)
@@ -1007,7 +967,9 @@ def _apply_llm_pick(engine: Any, pick: dict, target: str, snap: UISnapshot, opts
     return None
 
 
-def _apply_scoped_fallback(engine: Any, args: dict, target: str) -> dict | None:
+def _apply_scoped_fallback(engine: Any, args: dict, target: str, display: str | None) -> dict | None:
+    if display:  # An isolated display must never move the host desktop.
+        return None
     fallback_url = args.get("fallback_url")
     if fallback_url:
         res = engine._open_url_in_browser(str(fallback_url), browser="helium")
@@ -1090,6 +1052,10 @@ def resolve_and_activate_control(engine: Any, args: dict, opts: ActionOpts | Non
     direct, ranked, snap = _try_deterministic_resolve(engine, target, snap, primary_surface, cfg)
     if direct is not None:
         return _stamp_resolve_ms(direct, t0)
+    if ranked is None:
+        known = _apply_scoped_fallback(engine, args, target, cfg.display)
+        if known is not None:
+            return known
 
     ordered_cands = select_candidates_for_llm(
         CandidateQuery(
@@ -1102,12 +1068,11 @@ def resolve_and_activate_control(engine: Any, args: dict, opts: ActionOpts | Non
     )
     if ordered_cands:
         pick = pick_id(engine, PickQuery(cfg.utterance, target, snap, ordered_cands, admitted_command=True))
-        if pick:
-            llm_res = _apply_llm_pick(engine, pick, target, snap, cfg)
-            if llm_res is not None:
-                return _stamp_resolve_ms(llm_res, t0)
+        llm_res = _apply_llm_pick(engine, pick, target, snap, cfg)
+        if llm_res is not None:
+            return _stamp_resolve_ms(llm_res, t0)
 
-    fallback = _apply_scoped_fallback(engine, args, target)
+    fallback = _apply_scoped_fallback(engine, args, target, cfg.display)
     if fallback is not None:
         return fallback
 
@@ -1613,6 +1578,8 @@ def execute_action(engine: Any, action: str, args: dict, opts: ActionOpts | None
         result, early = _dispatch_action(engine, action, args, cfg, t0)
         if early:
             return result
+    except PlannerUnavailable:
+        raise
     except Exception as exc:
         result = {"ok": False, "error": str(exc)}
 

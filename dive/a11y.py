@@ -818,22 +818,19 @@ def capture_region_jpeg_b64(
     max_width: int = 1440,
     screen_size: tuple[int, int] | None = None,
     annotate_controls: list[Control] | None = None,
+    display: str | None = None,
 ) -> tuple[str, tuple[int, int, int, int]]:
-    """Capture region or full screen via grim as JPEG (1440px default, overlay masked, optional numbered SoM tags)."""
+    """Capture region or full screen as JPEG (1440px default, overlay masked, optional numbered SoM tags)."""
     from PIL import Image, ImageDraw
 
-    env = _wayland_env()
-    cmd = ["grim", "-t", "ppm"]
-    if region:
-        rx, ry, rw, rh = region
-        cmd.extend(["-g", f"{rx},{ry} {rw}x{rh}"])
-    cmd.append("-")
-    raw = sp.check_output(cmd, env=env, timeout=4)
-    img = Image.open(io.BytesIO(raw)).convert("RGB")
+    with tempfile.TemporaryDirectory(prefix="brontes-shot-") as tmp:
+        shot = Path(tmp) / ("screen.bmp" if display else "screen.ppm")
+        capture_region_png(shot, display=display, region=region)
+        img = Image.open(io.BytesIO(shot.read_bytes())).convert("RGB")
     orig_w, orig_h = img.size
     origin_x, origin_y = (region[0], region[1]) if region else (0, 0)
 
-    mask_box = _overlay_mask_box(
+    mask_box = None if display else _overlay_mask_box(
         img_w=orig_w,
         img_h=orig_h,
         offset_x=origin_x,
