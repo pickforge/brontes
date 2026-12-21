@@ -276,8 +276,8 @@ function protocolResponse(message: JsonRpcMessage, id: string | number, params: 
 
 function matchesObject(value: unknown, schema: Record<string, unknown>): boolean {
   const properties = schema.properties;
-  return isObject(value) && isObject(properties) && Array.isArray(schema.required)
-    && schema.required.every((key) => Object.hasOwn(value, key))
+  if (!isObject(value) || !isObject(properties) || !Array.isArray(schema.required)) return false;
+  return schema.required.every((key) => Object.hasOwn(value, key))
     && Object.entries(value).every(([key, item]) => Object.hasOwn(properties, key) && matchesSchema(item, properties[key]));
 }
 

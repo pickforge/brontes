@@ -182,8 +182,8 @@
     const partial = exact.length > 0 ? exact : all.filter((el) => {
       const lbl = norm(getLabel(el));
       const ph = norm(el.placeholder || "");
-      if (lbl === "" && ph === "") return false;
-      return (lbl !== "" && (lbl.includes(wanted) || wanted.includes(lbl))) || (ph !== "" && ph.includes(wanted));
+      if (ph.includes(wanted)) return true;
+      return lbl !== "" && (lbl.includes(wanted) || wanted.includes(lbl));
     });
     if (partial.length === 0) return { ok: false, code: "E_TARGET_NOT_FOUND", count: 0 };
     if (partial.length > 1) {

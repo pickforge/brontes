@@ -15,8 +15,8 @@ async function listen(file, accept) {
 // Mirror checkHumanLeaseBusy. A stale writable VNC server still blocks
 // access until the watchdog removes it. Never follow a replaced lease file.
 function busy(lease, sessionId, readProcStat) {
-  if (lease.sessionId !== sessionId || typeof lease.leaseId !== "string" ||
-      !Number.isSafeInteger(lease.ownerPid) || lease.ownerPid <= 0 ||
+  if (lease.sessionId !== sessionId || typeof lease.leaseId !== "string") return true;
+  if (!Number.isSafeInteger(lease.ownerPid) || lease.ownerPid <= 0 ||
       !Number.isFinite(Date.parse(lease.expiresAt))) return true;
   if (lease.reservationOnly === true) return false;
   if (lease.vncPending || lease.vncPid !== undefined) return true;

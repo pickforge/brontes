@@ -22,16 +22,17 @@ const assets = {
   "extension/background.js": "c4dea67fbab3c88ff508f1f925983219a1bd731b315fbb5e770a247d6bdb30c5",
   "extension/console-main.js": "271d3427ef72e14b728c271d304b736a7109e633bca0ae75f55da8c241b751d5",
   "extension/console.js": "eea899658249bb2b5cc4fb1edf1269e3f0e73826999007662ee984b3668fa725",
-  "extension/learn-page.js": "08f811759a99441d38d53c04405547bf18d1e4e043561a3ea98c9f3a4bd2d59b",
-  "extension/learn.js": "7f4795629158024a61033fece1100bb0832a2222400e95e350ea8206dd14c117",
+  "extension/learn-page.js": "7c909a51a2eab02f44a165218d7bec078aedf3bcd29bb3cb998a9fcfe2df95cc",
+  "extension/learn.js": "c57b166f3a9e364cd43979ee8e963f999031a9f36e76e94a5ed7face218379f3",
   "extension/manifest.json": "8bad5af5b73a178efbee6479ca04ea882ffd17b163d380d970b5ec6c65850d33",
-  "extension/tools.js": "12cd6dd1da344210e8bedbe3e7cca7c8abdd4a53f6c385c51ce3d3c8f195fe6f",
+  "extension/tools.js": "ae7cfa5edb156aba4474fc84d086503135ae72b91a7bd650b8fb166ecbeab5ed",
 };
 
 type Isolation = "host" | "sandbox" | "container";
 
 export async function installBridge(source: string, dir: string, target: string, isolation: Isolation) {
   await fs.promises.mkdir(path.join(dir, "extension"), { mode: 0o700 });
+  const runtime = { host: path.join(target, "node"), sandbox: "/home/lab-node", container: "/usr/bin/node" };
   for (const [name, digest] of Object.entries(assets)) {
     const content = await fs.promises.readFile(path.join(source, name));
     if (createHash("sha256").update(content).digest("hex") !== digest) {
@@ -41,8 +42,7 @@ export async function installBridge(source: string, dir: string, target: string,
     if (name === "native.cjs") {
       // The short runtime alias works even when the standalone package path contains spaces.
       if (isolation === "host") await fs.promises.symlink(process.execPath, path.join(dir, "node"));
-      const node = isolation === "container" ? "/usr/bin/node"
-        : isolation === "sandbox" ? "/home/lab-node" : path.join(target, "node");
+      const node = runtime[isolation];
       await fs.promises.writeFile(file, content.toString().replace("#!/usr/bin/node", "#!" + node), { mode: 0o700, flag: "wx" });
     } else {
       await fs.promises.writeFile(file, content, { mode: 0o400, flag: "wx" });

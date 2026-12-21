@@ -550,30 +550,38 @@ async function extensionVersion(tmp: string): Promise<string | undefined> {
   return typeof reply?.version === "string" && /^Chrome\/[\d.]+$/.test(reply.version) ? reply.version : undefined;
 }
 
+function startupSettings({ camoufox, opts }: BrowserCreationContext) {
+  const name = camoufox ? "Camoufox" : "Chrome";
+  const defaultMs = camoufox ? DEFAULT_CAMOUFOX_READY_TIMEOUT_MS : DEFAULT_CHROME_READY_TIMEOUT_MS;
+  return { name, timeout: opts.readyTimeoutMs ?? opts.cdpTimeoutMs ?? defaultMs };
+}
+
+function assertBrowserStartupAlive(identity: ProcessIdentity, display: string, name: string, logPath: string) {
+  if (!processIdentityMatches(identity)) throw new Error(`${name} exited during startup.\n${browserLogTail(logPath)}`);
+  if (!isDisplayAlive(display)) throw new Error(`Display ${display} died while starting ${name}`);
+}
+
 async function waitForBrowserWindow(
   ctx: BrowserCreationContext, identity: ProcessIdentity, display: string, logPath: string,
 ): Promise<string | undefined> {
   const { signal } = ctx.opts;
-  const name = ctx.camoufox ? "Camoufox" : "Chrome";
-  const timeout = ctx.opts.readyTimeoutMs ?? ctx.opts.cdpTimeoutMs ??
-    (ctx.camoufox ? DEFAULT_CAMOUFOX_READY_TIMEOUT_MS : DEFAULT_CHROME_READY_TIMEOUT_MS);
+  const { name, timeout } = startupSettings(ctx);
   const deadline = Date.now() + timeout;
   let windowAt: number | undefined;
   while (true) {
     assertNotAborted(signal);
-    if (!processIdentityMatches(identity)) throw new Error(`${name} exited during startup.\n${browserLogTail(logPath)}`);
-    if (!isDisplayAlive(display)) throw new Error(`Display ${display} died while starting ${name}`);
+    assertBrowserStartupAlive(identity, display, name, logPath);
     const windows = await desktopWindows(display, ctx.spawnEnv).catch(() => []);
-    if (windows.length) {
-      if (ctx.camoufox) return;
-      windowAt ??= Date.now();
-      // A branded browser can reject unpacked extensions. It still supports
-      // desktop input. A page command must explicitly report the missing bridge.
-      const version = await extensionVersion(ctx.layout.chromeTmpDir);
-      if (version) return version;
-      if (Date.now() - windowAt >= 1200 || Date.now() >= deadline) return;
+    if (!windows.length) {
+      if (Date.now() >= deadline) throw new Error(`${name} startup timed out after ${timeout}ms.\n${browserLogTail(logPath)}`);
+      await sleep(80, signal);
+      continue;
     }
-    if (Date.now() >= deadline) throw new Error(`${name} startup timed out after ${timeout}ms.\n${browserLogTail(logPath)}`);
+    if (ctx.camoufox) return;
+    windowAt ??= Date.now();
+    // Branded browsers may reject unpacked extensions but still allow desktop input.
+    const version = await extensionVersion(ctx.layout.chromeTmpDir);
+    if (version || Date.now() >= Math.min(windowAt + 1200, deadline)) return version;
     await sleep(80, signal);
   }
 }

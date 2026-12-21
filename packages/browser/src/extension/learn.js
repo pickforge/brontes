@@ -24,16 +24,21 @@ function finalOutcome() {
 // The queue lives only in this session's worker. No page data goes to extension storage.
 let recording;
 let controlEpoch = 0;
+
+// Recording state can change while the isolated script loads.
+function refreshObserverMode(args) {
+  if (args[0] === "cleanup") return;
+  if (!recording || recording.token !== args[1]) throw new Error("Browser observer closed");
+  args[0] = recording.paused ? "pause" : "start";
+}
+
 async function runLearnFunction(tabId, func, args = [], documentId) {
   const target = documentId ? { tabId, documentIds: [documentId] } : { tabId };
   if (func === observeTab || func === executeStep) {
     const epoch = controlEpoch;
     const [loaded] = await chrome.scripting.executeScript({ target, world: "ISOLATED", files: ["learn-page.js"] });
     if (func === executeStep && epoch !== controlEpoch) throw new Error("Human control interrupted Learn");
-    if (func === observeTab && args[0] !== "cleanup") {
-      if (recording?.token !== args[1]) throw new Error("Browser observer closed");
-      args[0] = recording.paused ? "pause" : "start";
-    }
+    if (func === observeTab) refreshObserverMode(args);
     target.documentIds = [loaded.documentId];
   }
   const [result] = await chrome.scripting.executeScript({ target, world: "ISOLATED", func, args });
