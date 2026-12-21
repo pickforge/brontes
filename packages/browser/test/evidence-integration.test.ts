@@ -68,7 +68,12 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
     let loads = 0;
     let held: http.ServerResponse | undefined;
     let duringLease = false;
+    let slow: http.ServerResponse | undefined;
     const server = http.createServer((request, response) => {
+      if (request.url === "/slow") {
+        slow = response;
+        return;
+      }
       if (request.url === "/other") return response.end("Other tab");
       if (request.url === "/hold") {
         held = response;
@@ -84,6 +89,8 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       response.setHeader("Content-Type", "text/html");
       response.end(`<input aria-label="Task"><input type="password" value="${TYPED_PASSWORD}">
         <button onclick="if(document.querySelector('input').value==='note')this.textContent='Saved'">Save</button>
+        <button draggable="true" id="start">Drag</button>
+        <button ondragover="event.preventDefault()" ondrop="this.textContent='Dropped'">Target</button>
         <script>
           fetch('/hold').then(() => {
             fetch('/during-lease');
@@ -115,7 +122,13 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       expect((await call("new_page", { url: "file:///private" })).result.isError).toBe(true);
       expect((await call("fill_form", { elements: [{ uid: "1_1", value: false }] })).error.code).toBe(-32602);
       expect((await call("navigate_page", { url: url + "/?token=" + QUERY_TOKEN })).result.structuredContent.url).toBe(url + "/");
+      expect((await call("resize_page", { width: 790, height: 480 })).result.structuredContent)
+        .toMatchObject({ width: 790, height: 480 });
       const snapshot = (await call("take_snapshot")).result.structuredContent.snapshot;
+      const from_uid = /uid=(\d+_\d+) button "Drag"/.exec(snapshot)?.[1];
+      const to_uid = /uid=(\d+_\d+) button "Target"/.exec(snapshot)?.[1];
+      expect((await call("drag", { from_uid, to_uid })).result.structuredContent.dispatched).toBe(true);
+      expect((await call("wait_for", { text: ["Dropped"] })).result.structuredContent.found).toBe(true);
       const field = /uid=(\d+_\d+) text /.exec(snapshot)?.[1];
       const password = /uid=(\d+_\d+) password /.exec(snapshot)?.[1];
       const button = /uid=(\d+_\d+) button /.exec(snapshot)?.[1];
@@ -128,6 +141,15 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
         .toContainEqual(expect.objectContaining({ url: url + "/fail", status: 503 }));
       expect((await call("list_console_messages")).result.structuredContent.total).toBeGreaterThan(0);
       await expect.poll(() => Boolean(held)).toBe(true);
+      const reservation = await acquireHumanLease(sessionId, env, { reservationOnly: true });
+      try {
+        expect((await call("list_console_messages")).result.structuredContent.total).toBeGreaterThan(0);
+      } finally {
+        await releaseHumanLease(sessionId, reservation.leaseId, env);
+      }
+      const expired = await acquireHumanLease(sessionId, env, { ttlMs: 50 });
+      await expect.poll(async () => (await call("list_pages")).result?.structuredContent.pages.length).toBe(1);
+      await releaseHumanLease(sessionId, expired.leaseId, env);
       const lease = await acquireHumanLease(sessionId, env);
       try {
         held!.end();
@@ -146,7 +168,18 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       expect((await call("select_page", { pageId: first })).result.structuredContent.pageId).toBe(first);
       expect((await call("close_page", { pageId: other })).result.structuredContent.closed).toBe(other);
       expect(loads).toBe(1);
+      expect((await call("navigate_page", { type: "reload" })).result.structuredContent.url).toBe(url + "/");
+      expect(loads).toBe(2);
+      const navigating = call("navigate_page", { url: url + "/slow" });
+      await expect.poll(() => Boolean(slow)).toBe(true);
+      const handoff = await acquireHumanLease(sessionId, env);
+      try {
+        expect((await navigating).error.code).toBe(TAKEOVER_BUSY_ERROR_CODE);
+      } finally {
+        await releaseHumanLease(sessionId, handoff.leaseId, env);
+      }
     } finally {
+      slow?.end();
       held?.end();
       server.close();
       if (sessionId) await destroyBrowserSession(sessionId, env);

@@ -304,7 +304,7 @@ function claimContainerProfile(spec) {
 const bridgePath = process.env.PICKFORGE_PAGE_BRIDGE;
 delete process.env.PICKFORGE_PAGE_BRIDGE;
 if (container !== undefined) claimContainerProfile(container);
-if (bridgePath) await (await import("./extension-broker.mjs")).serve(bridgePath);
+if (bridgePath) await (await import("./extension-broker.mjs")).serve(bridgePath, readProcStat);
 if (egressBridge !== undefined && !egressBridgeAlive(egressBridge)) {
   throw new Error("Egress bridge is gone; refusing to start the browser");
 }

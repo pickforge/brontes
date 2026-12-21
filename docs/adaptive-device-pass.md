@@ -415,6 +415,7 @@ Use `take_snapshot` to check labels and `take_screenshot` to inspect the isolate
 display. Record the viewport and device pixel ratio only if you can verify them.
 The display size includes browser controls. It does not establish the page width.
 
+Use `resize_page` with `width` and `height` in CSS pixels. Check the returned size.
 Browser tools do not emulate devices, change pixel density or run arbitrary scripts.
 Mark unverified cases as partial. Use the Android recipes above for mobile device
 coverage. Restore the original app settings even after a failure.

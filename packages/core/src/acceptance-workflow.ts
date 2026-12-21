@@ -43,7 +43,7 @@ Android state recipes pin an explicit Pickforge session (--session <id>) whose s
 - Replay an existing Maestro flow across states with maestro --device <serial> test <flow.yaml> inside a reset-on-failure wrapper. Note: Android CLI Journeys are agent-interpreted tests, not deterministic replay.
 
 Browser sessions:
-- Set window size and scale when creating the browser session. Inspect the rendered page and record the observed layout.
+- Use resize_page to change the viewport in CSS pixels and confirm its measured size. Inspect the rendered page and record the observed layout.
 - Use a fresh session for each configuration. Destroy the session after the check.
 - The page extension cannot emulate touch, mobile hardware, or a device pixel ratio. Use an Android session for those checks.
 

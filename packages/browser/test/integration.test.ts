@@ -47,7 +47,7 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pf-browser-int-"));
   home = path.join(tmp, "home");
   projectDir = path.join(tmp, "project");
-  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   fs.mkdirSync(projectDir, { recursive: true });
   registryEnv = { PICKFORGE_HOME: home };
   // Carry the real environment (so PICKFORGE_CHROME_NO_SANDBOX from constrained CI
@@ -169,7 +169,7 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
     const warmTmp = fs.mkdtempSync(path.join(os.tmpdir(), "pf-browser-warm-"));
     const warmHome = path.join(warmTmp, "home");
     const warmProject = path.join(warmTmp, "project");
-    fs.mkdirSync(warmHome, { recursive: true });
+    fs.mkdirSync(warmHome, { recursive: true, mode: 0o700 });
     fs.mkdirSync(warmProject, { recursive: true });
     const warmEnv = { PICKFORGE_HOME: warmHome };
     try {
@@ -262,7 +262,7 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
         "nested-release-evidence-bbbbbbbbbbbb",
         "nested-browser-runtime-cccccccccccc",
       );
-      fs.mkdirSync(longHome, { recursive: true });
+      fs.mkdirSync(longHome, { recursive: true, mode: 0o700 });
       const longEnv = { PICKFORGE_HOME: longHome };
       const session = await createBrowserSession({
         projectDir,

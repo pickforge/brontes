@@ -870,7 +870,7 @@ Use `new_page` to open an HTTP(S) URL. Use `list_pages`, `get_tab_id`, `select_p
 and `close_page` to manage tabs. `navigate_page` supports URLs, history and reload.
 `take_snapshot` returns visible text and element UIDs for the current document.
 Use the latest snapshot for `click`, `hover`, `fill` and `fill_form`. The server also
-offers `click_at`, `scroll`, `type_text`, `press_key` and `wait_for`. Synthetic input
+offers `click_at`, `drag`, `resize_page`, `scroll`, `type_text`, `press_key` and `wait_for`. Synthetic input
 may have no effect on controls that require real input. `take_screenshot` captures
 the isolated display, including browser controls.
 

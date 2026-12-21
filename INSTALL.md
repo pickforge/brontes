@@ -165,8 +165,8 @@ running it:
 
 Brontes prefers Chromium for headed sessions. Page tools and Learn require the bundled
 Manifest V3 extension and its native messaging host. The Linux bundle supplies Node
-for host sessions. Sandbox and container sessions need `/usr/bin/node` inside
-their environment. The Brontes browser image includes it.
+for host and sandbox sessions. The sandbox mounts only the runtime executable
+read-only. The Brontes container image supplies its own `/usr/bin/node`.
 
 [Official Google Chrome 137 and later](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY/m/S0ET5wPjCAAJ)
 ignore the extension launch flag. Without a connected extension, use desktop tools and

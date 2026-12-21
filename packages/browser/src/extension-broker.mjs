@@ -12,7 +12,22 @@ async function listen(file, accept) {
   fs.chmodSync(file, 0o600);
 }
 
-export async function serve(tmp) {
+// Mirror checkHumanLeaseBusy. A stale writable VNC server still blocks
+// access until the watchdog removes it. Never follow a replaced lease file.
+function busy(lease, sessionId, readProcStat) {
+  if (lease.sessionId !== sessionId || typeof lease.leaseId !== "string" ||
+      !Number.isSafeInteger(lease.ownerPid) || lease.ownerPid <= 0 ||
+      !Number.isFinite(Date.parse(lease.expiresAt))) return true;
+  if (lease.reservationOnly === true) return false;
+  if (lease.vncPending || lease.vncPid !== undefined) return true;
+  if (Date.now() > Date.parse(lease.expiresAt)) return false;
+  const stat = readProcStat(lease.ownerPid);
+  if (stat) return stat.state !== "Z" && (lease.ownerStartTicks === undefined || lease.ownerStartTicks === stat.startTicks);
+  try { process.kill(lease.ownerPid, 0); return true; }
+  catch (error) { return error.code !== "ESRCH"; }
+}
+
+export async function serve(tmp, readProcStat) {
   let native;
   let ready = false;
   let next = 0;
@@ -20,7 +35,16 @@ export async function serve(tmp) {
   const session = path.dirname(fs.realpathSync(tmp));
   function blocked() {
     try {
-      return Boolean(fs.lstatSync(path.join(session, "human.lease.json"), { throwIfNoEntry: false }));
+      const file = path.join(session, "human.lease.json");
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat) return false;
+      if (!stat.isFile() || stat.size > 16384) return true;
+      const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      try {
+        const opened = fs.fstatSync(fd);
+        if (opened.ino !== stat.ino || opened.dev !== stat.dev) return true;
+        return busy(JSON.parse(fs.readFileSync(fd, "utf8")), path.basename(session), readProcStat);
+      } finally { fs.closeSync(fd); }
     } catch { return true; }
   }
   function send(value) {

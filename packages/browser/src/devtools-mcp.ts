@@ -187,6 +187,10 @@ const tools = [
   tool("navigate_page", "Navigate the selected tab.", {
     type: { enum: ["url", "back", "forward", "reload"] }, url: string, ignoreCache: boolean,
   }),
+  tool("resize_page", "Resize the browser viewport in CSS pixels and report its measured size.", {
+    width: integer, height: integer,
+  }, ["width", "height"]),
+  tool("drag", "Send HTML drag and drop events between snapshot elements.", { from_uid: uid, to_uid: uid }, ["from_uid", "to_uid"]),
   tool("take_snapshot", "Read visible text and control roles with UIDs for the current document.", { verbose: boolean }),
   tool("take_screenshot", "Capture the isolated browser display as an inline PNG."),
   tool("click", "Click a snapshot element.", { uid, dblClick: boolean }, ["uid"]),

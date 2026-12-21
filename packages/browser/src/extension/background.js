@@ -1,27 +1,15 @@
 /* global chrome, importScripts */
 importScripts("learn.js", "tools.js");
 
-async function navigate({tabId, url}) {
-  const page = new URL(url);
-  if (!["https:", "http:"].includes(page.protocol) || page.username || page.password) {
-    throw new Error("Expected an HTTP(S) page");
-  }
-  await chrome.tabs.update(tabId, { url: page.href });
-  const end = Date.now() + 20000;
-  while (Date.now() < end) {
-    const tab = await chrome.tabs.get(tabId);
-    if (tab.status === "complete" && !tab.pendingUrl) return { id: tab.id };
-    await new Promise((resolve) => setTimeout(resolve, 75));
-  }
-  throw new Error("Page load timed out");
-}
-
 async function dispatch(method, params) {
   if (method === "ping") return { version: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] };
   if (method === "tabs.list") {
     return (await chrome.tabs.query({})).map(({ id, url, title, active }) => ({ id, url, title, active }));
   }
-  if (method === "tabs.navigate") return navigate(params);
+  if (method === "tabs.navigate") {
+    const tab = await chrome.tabs.get(params.tabId);
+    return globalThis.openBrowserPage("navigate_page", params, tab);
+  }
   if (method.startsWith("learn.")) return globalThis.handleLearn(method, params);
   if (method.startsWith("tool.")) return globalThis.handleTool(method, params);
   throw new Error("Unknown page operation");
@@ -42,14 +30,19 @@ function connect() {
       if (method === "human.control") {
         human = params.active;
         globalThis.setHumanControl?.(human);
-        if (human) await globalThis.handleLearn("learn.abort", {});
+        // Abort clears the queue and revokes the observer synchronously.
+        // DOM badge removal may wait behind a dialog that the human must close.
+        if (human) void globalThis.handleLearn("learn.abort", {});
         port.postMessage({id, paused: human});
         return;
       }
       if (human) throw new Error("Human control is active");
       port.postMessage({id, result: await dispatch(method, params)});
     } catch (error) {
-      try { port.postMessage({id, error: String(error.message).slice(0, 256)}); }
+      // Browser errors may quote URLs, form values or page text.
+      const reason = ["Human control is active", "Browser observer closed", "A browser demonstration is already active"]
+        .includes(error?.message) ? error.message : "Browser operation failed";
+      try { port.postMessage({id, error: reason}); }
       catch { /* This session closed. Never retry a page action. */ }
     }
   });

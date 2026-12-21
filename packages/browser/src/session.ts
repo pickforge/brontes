@@ -638,7 +638,7 @@ async function launchBrowserDaemon(
     return launchCamoufoxDaemon(ctx, xvfb);
   }
   const isolated = ctx.container !== undefined || ctx.sandbox !== undefined;
-  const extension = await prepareExtension(ctx.layout, ctx.profileDir, isolated);
+  const extension = await prepareExtension(ctx.layout, ctx.profileDir, ctx.container ? "container" : ctx.sandbox ? "sandbox" : "host");
   const args = buildChromeArgs({
     extensionDir: extension.extensionDir,
     profileDir: chromeProfileDirForLaunch(ctx),

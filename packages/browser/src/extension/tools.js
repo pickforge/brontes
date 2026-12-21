@@ -64,24 +64,59 @@
     return url && { pageId: tab.id, url: url.origin + url.pathname, title: tab.title, selected: tab.active };
   }
 
-  async function loaded(pageId) {
-    const deadline = Date.now() + 20_000;
-    while (Date.now() < deadline) {
-      const tab = await chrome.tabs.get(pageId);
-      if (!tab.pendingUrl && tab.status === "complete" && metadata(tab)) return metadata(tab);
-      await new Promise((resolve) => setTimeout(resolve, 75));
+  // tabs.update/reload can resolve while the previous document still
+  // reports complete. Wait for a top-level commit or same-document change.
+  const commits = new Map();
+  function committed({ tabId, frameId }) {
+    if (frameId === 0) commits.set(tabId, (commits.get(tabId) ?? 0) + 1);
+  }
+  chrome.webNavigation.onCommitted.addListener(committed);
+  chrome.webNavigation.onHistoryStateUpdated.addListener(committed);
+  chrome.webNavigation.onReferenceFragmentUpdated.addListener(committed);
+  chrome.tabs.onRemoved.addListener(id => commits.delete(id));
+
+  async function loaded(pageId, since) {
+    const tab = await chrome.tabs.get(pageId);
+    if ((commits.get(pageId) ?? 0) === since || tab.pendingUrl || tab.status !== "complete") {
+      return { loadingPage: pageId, since };
     }
-    return { error: "Page did not finish loading" };
+    return metadata(tab) || { error: "Select a loaded HTTP(S) page" };
+  }
+
+  // The size requested by resize_page is the page viewport in CSS pixels.
+  async function resize(tab, {width, height}) {
+    if (![width, height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 16384)) {
+      return { error: "Viewport dimensions must be between 1 and 16384" };
+    }
+    function measure() {
+      return {width: innerWidth, height: innerHeight, deviceScaleFactor: devicePixelRatio,
+        colorScheme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"};
+    }
+    const window = await chrome.windows.get(tab.windowId);
+    if (window.state !== "normal") return { error: "Restore the browser window before resizing" };
+    const before = await execute(tab, measure, []);
+    if (before.error) return before;
+    await chrome.windows.update(tab.windowId, {
+      width: window.width + width - before.width,
+      height: window.height + height - before.height,
+    });
+    for (let n = 0; n < 20; n++) {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      const actual = await execute(tab, measure, []);
+      if (actual.width === width && actual.height === height) return actual;
+    }
+    return { error: "Window limits prevented the requested viewport size" };
   }
 
   async function openPage(action, args, tab) {
     const type = args.type ?? "url";
+    const since = commits.get(tab.id) ?? 0;
     if (type === "url") {
       const url = typeof args.url === "string" && publicUrl(args.url);
       if (!url) return { error: "Expected an HTTP(S) URL without credentials" };
       if (action === "new_page") {
         const created = await chrome.tabs.create({ url: url.href, active: !args.background });
-        return loaded(created.id);
+        return { loadingPage: created.id, since: 0 };
       }
       await chrome.tabs.update(tab.id, { url: url.href });
     } else if (!metadata(tab)) return { error: "Select an HTTP(S) page" };
@@ -89,8 +124,10 @@
     else if (type === "forward") await chrome.tabs.goForward(tab.id);
     else if (type === "reload") await chrome.tabs.reload(tab.id, { bypassCache: args.ignoreCache === true });
     else return { error: "Invalid navigation type" };
-    return loaded(tab.id);
+    return { loadingPage: tab.id, since };
   }
+
+  globalThis.openBrowserPage = openPage;
 
   async function changeTab(action, args) {
     if (!Number.isSafeInteger(args.pageId)) return { error: "Expected a page ID" };
@@ -215,6 +252,26 @@
       node.dispatchEvent(new KeyboardEvent("keyup", init));
       return { dispatched: true };
     }
+    if (action === "drag") return drag();
+    function drag() {
+      const from = resolve(args.from_uid);
+      const to = resolve(args.to_uid);
+      if (!from || !to || sensitive(from) || sensitive(to)) return { error: "Missing or protected drag target" };
+      const dataTransfer = new DataTransfer();
+      function send(node, type) {
+        const rect = node.getBoundingClientRect();
+        return node.dispatchEvent(new DragEvent(type, {
+          bubbles: true, cancelable: true, dataTransfer,
+          clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2,
+        }));
+      }
+      if (!send(from, "dragstart")) return { error: "Page cancelled the drag" };
+      send(to, "dragenter");
+      const accepted = !send(to, "dragover");
+      send(to, accepted ? "drop" : "dragleave");
+      send(from, "dragend");
+      return accepted ? { dispatched: true } : { error: "Target rejected the drop" };
+    }
     if (action === "press_key") return press(document.activeElement, args.key);
     if (action === "scroll") return scroll();
     function scroll() {
@@ -261,12 +318,14 @@
 
   globalThis.handleTool = async (method, args) => {
     const action = method.slice(5);
+    if (action === "loading") return loaded(args.pageId, args.since);
     if (action === "list_pages") return { pages: (await chrome.tabs.query({})).map(metadata).filter(Boolean) };
-    if (action === "select_page" || action === "close_page") return changeTab(action, args);
+    if (["select_page", "close_page"].includes(action)) return changeTab(action, args);
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (!tab) return { error: "No active tab" };
     if (action === "navigate_page" || action === "new_page") return openPage(action, args, tab);
     if (!metadata(tab) || tab.pendingUrl) return { error: "Select a loaded HTTP(S) page" };
+    if (action === "resize_page") return resize(tab, args);
     if (["get_tab_id", "take_screenshot"].includes(action)) return { pageId: tab.id };
     if (action.includes("network_") || action.includes("console_")) return diagnostics(action, args, tab.id);
     const func = action === "take_snapshot" || action === "wait_for" ? snapshot : input;

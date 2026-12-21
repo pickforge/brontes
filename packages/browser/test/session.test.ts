@@ -61,7 +61,7 @@ afterEach(() => {
 
 it("refuses a changed native host before registering or launching it", async () => {
   fs.writeFileSync(path.join(tmp, "native.cjs"), "unexpected code");
-  await expect(installBridge(tmp, home, home, false)).rejects.toThrow("asset mismatch: native.cjs");
+  await expect(installBridge(tmp, home, home, "host")).rejects.toThrow("asset mismatch: native.cjs");
   expect(fs.existsSync(path.join(home, "native.cjs"))).toBe(false);
 });
 

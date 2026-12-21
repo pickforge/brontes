@@ -653,8 +653,8 @@ export async function acquireHumanLease(
     if (opts._afterCreate !== undefined) await opts._afterCreate();
     if (opts.reservationOnly !== true) {
       await drainAgentPermits(claim.permits, opts.drainTimeoutMs ?? HUMAN_LEASE_DRAIN_TIMEOUT_MS);
+      if (browser?.transport === "extension") await pausePageBridge(sessionDataDir(sessionId, env));
     }
-    if (browser?.transport === "extension") await pausePageBridge(sessionDataDir(sessionId, env));
     const verified = await withSessionDirectory(sessionId, env, false, async (_dir, _permits, verify, root) => {
       await verify();
       await assertInputOpen(sessionId, env, root.resolve(), "running");

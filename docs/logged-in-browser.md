@@ -41,6 +41,9 @@ pickforge-lab browser devtools-mcp
 
 From `about:blank`, use `new_page` with an HTTP(S) URL. Call `list_pages` and
 pass the desired `pageId` to `select_page`. Confirm the active tab with `get_tab_id`.
+Use Control in the Brontes PiP to answer browser dialogs or choose files. Switch
+back to Watch when done. Page tools cannot run arbitrary scripts, emulate a device,
+run Lighthouse audits or collect DevTools performance traces.
 If the extension is unavailable, use desktop input and screenshots in the same session.
 
 ## 2. Ensure the human has a viewer
