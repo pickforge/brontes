@@ -1,4 +1,4 @@
-import crypto from "node:crypto";
+import { chromeTmpAlias } from "@pickforge/lab-core";
 import path from "node:path";
 import type { EnvLike } from "@pickforge/lab-core";
 import { CURSOR_THEME_ENV } from "@pickforge/lab-desktop-linux";
@@ -23,16 +23,6 @@ export interface BrowserRuntimeLayout {
   tmpDir: string;
   /** Short private alias used as Chrome's TMPDIR for Unix socket limits. */
   chromeTmpDir: string;
-  /** The supervisor's CDP Unix socket, reached through the short alias. */
-  cdpSocketPath: string;
-  /** The 0600 file where the supervisor publishes the CDP socket and path. */
-  cdpEndpointFile: string;
-}
-
-function chromeTmpAlias(sessionDir: string): string {
-  const uid = typeof process.getuid === "function" ? process.getuid() : "unknown";
-  const key = crypto.createHash("sha256").update(sessionDir).digest("hex").slice(0, 16);
-  return path.join("/tmp", `pickforge-browser-${String(uid)}`, key);
 }
 
 export function browserRuntimeLayout(sessionDir: string): BrowserRuntimeLayout {
@@ -48,8 +38,6 @@ export function browserRuntimeLayout(sessionDir: string): BrowserRuntimeLayout {
     xdgRuntimeDir: path.join(sessionDir, "xdg-runtime"),
     tmpDir: path.join(sessionDir, "tmp"),
     chromeTmpDir,
-    cdpSocketPath: path.join(chromeTmpDir, "cdp.sock"),
-    cdpEndpointFile: path.join(sessionDir, "cdp-endpoint"),
   };
 }
 

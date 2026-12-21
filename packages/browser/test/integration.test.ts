@@ -2,7 +2,6 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import WebSocket from "ws";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acquireHumanLease,
@@ -17,17 +16,13 @@ import {
 import { findOnPath } from "@pickforge/lab-desktop-linux";
 import {
   browserRuntimeLayout,
-  cdpWebSocketUrl,
   createBrowserSession,
   destroyBrowserSession,
   detectChromeBinary,
-  enterPlainBrowser,
   getBrowserSessionStatus,
-  restoreCdpBrowser,
-  readBrowserSessionCdpEndpoint,
   type BrowserSessionHandle,
 } from "../src/index.js";
-import { readDevToolsBrowserVersion } from "../src/devtools.js";
+import { extensionRequest, pageRequest } from "../src/extension-client.js";
 
 const hasXvfb = findOnPath("Xvfb") !== null;
 const hasChrome = detectChromeBinary() !== null;
@@ -38,7 +33,7 @@ const TEST_TIMEOUT_MS = 60_000;
 // its DevTools port, but the HTTP endpoint did not answer. Every later launch
 // took about 1 s. The cause is not confirmed. Pay that cost once, with room to
 // spare, so each test's startup budget measures a warm start.
-const WARM_UP_CDP_TIMEOUT_MS = 120_000;
+const WARM_UP_TIMEOUT_MS = 120_000;
 const WARM_UP_HOOK_TIMEOUT_MS = 150_000;
 const SECRET = "pickforge-lab-integration-secret-should-not-leak";
 
@@ -52,7 +47,7 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pf-browser-int-"));
   home = path.join(tmp, "home");
   projectDir = path.join(tmp, "project");
-  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   fs.mkdirSync(projectDir, { recursive: true });
   registryEnv = { PICKFORGE_HOME: home };
   // Carry the real environment (so PICKFORGE_CHROME_NO_SANDBOX from constrained CI
@@ -64,71 +59,6 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-/** Send one browser-level CDP command through the session's own socket. */
-async function browserCdp(session: BrowserSessionHandle, method: string, params = {}): Promise<any> {
-  const endpoint = await readBrowserSessionCdpEndpoint(session.id, registryEnv);
-  if (endpoint === undefined) throw new Error(`Session ${session.id} has no CDP endpoint`);
-  const socket = new WebSocket(cdpWebSocketUrl(endpoint.socketPath, endpoint.browserPath));
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { socket.close(); reject(new Error(`CDP ${method} timed out`)); }, 5_000);
-    const finish = (error?: Error, result?: unknown) => {
-      clearTimeout(timer);
-      socket.close();
-      if (error) reject(error); else resolve(result);
-    };
-    socket.addEventListener("error", () => finish(new Error(`CDP ${method} failed`)), { once: true });
-    socket.addEventListener("open", () => socket.send(JSON.stringify({ id: 1, method, params })), { once: true });
-    socket.addEventListener("message", (event) => {
-      const message = JSON.parse(String(event.data));
-      if (message.id !== 1) return;
-      finish(message.error ? new Error(message.error.message) : undefined, message.result);
-    });
-  });
-}
-
-interface CdpClient {
-  send(method: string, params?: object, sessionId?: string): Promise<any>;
-  close(): Promise<void>;
-}
-
-/** Open one websocket client on the session's socket for several commands. */
-async function openCdpClient(session: BrowserSessionHandle): Promise<CdpClient> {
-  const endpoint = await readBrowserSessionCdpEndpoint(session.id, registryEnv);
-  if (endpoint === undefined) throw new Error(`Session ${session.id} has no CDP endpoint`);
-  const socket = new WebSocket(cdpWebSocketUrl(endpoint.socketPath, endpoint.browserPath));
-  const replies = new Map<number, (message: any) => void>();
-  socket.on("message", (data) => {
-    const message = JSON.parse(String(data));
-    replies.get(message.id)?.(message);
-  });
-  await new Promise((resolve, reject) => {
-    socket.once("open", resolve);
-    socket.once("error", reject);
-  });
-  let nextId = 1;
-  return {
-    send(method, params = {}, sessionId) {
-      const id = nextId++;
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`CDP ${method} timed out`)), 10_000);
-        replies.set(id, (message) => {
-          clearTimeout(timer);
-          if (message.error) reject(new Error(message.error.message));
-          else resolve(message.result);
-        });
-        socket.send(
-          JSON.stringify(sessionId === undefined ? { id, method, params } : { id, method, params, sessionId }),
-        );
-      });
-    },
-    async close() {
-      socket.close();
-      if (socket.readyState !== WebSocket.CLOSED) await new Promise((resolve) => socket.once("close", resolve));
-    },
-  };
-}
-
-/** Socket inodes that any process of the group holds open. */
 function groupSocketInodes(pgid: number): Set<string> {
   const inodes = new Set<string>();
   for (const pid of listProcessGroupMembers(pgid)) {
@@ -166,10 +96,6 @@ function listeningTcpPorts(pgid: number): number[] {
 }
 
 /** The Chrome browser process of a session: the group member without --type. */
-function chromeBrowserArgv(session: BrowserSessionHandle): string[] | undefined {
-  return chromeBrowserProcess(session)?.argv;
-}
-
 function chromeBrowserProcess(session: BrowserSessionHandle): { pid: number; argv: string[] } | undefined {
   for (const pid of listProcessGroupMembers(session.browserPid)) {
     if (pid === session.browserPid) continue;
@@ -186,60 +112,32 @@ function chromeBrowserProcess(session: BrowserSessionHandle): { pid: number; arg
   return undefined;
 }
 
-async function openCommittedPage(client: CdpClient, url: string): Promise<void> {
-  const { targetId } = await client.send("Target.createTarget", { url });
-  const { sessionId } = await client.send("Target.attachToTarget", { targetId, flatten: true });
-  try {
-    // Target.getTargets reports the pending URL before NavigationController commits it;
-    // Browser.close only persists committed navigations into the profile's Session_* file (#507).
-    await vi.waitFor(async () => {
-      const { currentIndex, entries } = await client.send("Page.getNavigationHistory", {}, sessionId);
-      expect(entries[currentIndex]?.url).toBe(url);
-    }, { timeout: 10_000, interval: 50 });
-  } finally {
-    await client.send("Target.detachFromTarget", { sessionId }).catch(() => {});
-  }
-}
-
-async function pageUrls(client: CdpClient): Promise<string[]> {
-  const { targetInfos } = await client.send("Target.getTargets");
-  return (targetInfos as Array<{ type: string; url: string }>)
-    .filter((info) => info.type === "page")
-    .map((info) => info.url);
-}
-
-/**
- * Whether a Chrome holds open a session file that lists every URL. A Chrome
- * without remote debugging tells its tabs only through this file, which each
- * launch starts anew and keeps open.
- */
-function openSessionFileHas(pid: number, urls: string[]): boolean {
-  const fdDir = `/proc/${pid}/fd`;
-  for (const fd of fs.readdirSync(fdDir)) {
-    let target: string;
-    try {
-      target = fs.readlinkSync(path.join(fdDir, fd));
-    } catch {
-      continue;
+async function fixture() {
+  let loads = 0;
+  let connected = 0;
+  let restored = false;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(": ready\n\n");
+      connected++;
+      res.on("close", () => connected--);
+      return;
     }
-    if (!path.basename(target).startsWith("Session_")) continue;
-    const content = fs.readFileSync(target).toString("latin1");
-    if (urls.every((url) => content.includes(url))) return true;
-  }
-  return false;
-}
-
-/** A loopback page server, so the tabs have web URLs to reopen. */
-async function startPageServer(): Promise<{ origin: string; close(): Promise<void> }> {
-  const server = http.createServer((_request, response) => {
-    response.writeHead(200, { "Content-Type": "text/html" });
-    response.end("<title>page</title>");
+    if (req.url !== "/") { res.writeHead(404).end(); return; }
+    loads++;
+    restored = req.headers.cookie?.includes("sample=kept") ?? false;
+    res.setHeader("Set-Cookie", "sample=kept; Max-Age=900; HttpOnly; SameSite=Strict");
+    res.end(`<!doctype html><title>Ready</title><input autofocus oninput="document.title=this.value">
+      <script>window.events=new EventSource('/events')</script>`);
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as { port: number };
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("No HTTP fixture");
   return {
-    origin: `http://127.0.0.1:${port}`,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    url: `http://127.0.0.1:${addr.port}/`,
+    state: () => ({ loads, connected, restored }),
+    close: () => { server.closeAllConnections(); server.close(); },
   };
 }
 
@@ -271,7 +169,7 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
     const warmTmp = fs.mkdtempSync(path.join(os.tmpdir(), "pf-browser-warm-"));
     const warmHome = path.join(warmTmp, "home");
     const warmProject = path.join(warmTmp, "project");
-    fs.mkdirSync(warmHome, { recursive: true });
+    fs.mkdirSync(warmHome, { recursive: true, mode: 0o700 });
     fs.mkdirSync(warmProject, { recursive: true });
     const warmEnv = { PICKFORGE_HOME: warmHome };
     try {
@@ -279,7 +177,7 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
         projectDir: warmProject,
         registryEnv: warmEnv,
         env: { ...process.env },
-        cdpTimeoutMs: WARM_UP_CDP_TIMEOUT_MS,
+        readyTimeoutMs: WARM_UP_TIMEOUT_MS,
       });
       await destroyBrowserSession(session.id, warmEnv);
     } catch (error) {
@@ -293,22 +191,18 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
   }, WARM_UP_HOOK_TIMEOUT_MS);
 
   it("persists a real Chrome login cookie across teardown and recovers after a crash", { timeout: 120_000 }, async () => {
-    const opts = { projectDir, registryEnv, env: spawnEnv, profile: "ops" };
+    const site = await fixture();
+    const opts = { projectDir, registryEnv, env: spawnEnv, profile: "ops", startUrl: site.url };
     const sessions: BrowserSessionHandle[] = [];
     try {
       const first = await createBrowserSession(opts);
       sessions.push(first);
-      await browserCdp(first, "Storage.setCookies", { cookies: [{
-        name: "pickforge_test", value: "persisted", domain: "example.test", path: "/",
-        expires: Math.floor(Date.now() / 1000) + 3600,
-      }] });
+      await vi.waitFor(() => expect(site.state().connected).toBe(1), {timeout: 10000});
       await destroyBrowserSession(first.id, registryEnv);
       expect(fs.existsSync(first.profileDir)).toBe(true);
       const second = await createBrowserSession(opts);
       sessions.push(second);
-      expect((await browserCdp(second, "Storage.getCookies")).cookies).toEqual(expect.arrayContaining([
-        expect.objectContaining({ name: "pickforge_test", value: "persisted" }),
-      ]));
+      await vi.waitFor(() => expect(site.state()).toMatchObject({loads: 2, restored: true}), {timeout: 10000});
       await expect(createBrowserSession(opts)).rejects.toThrow(second.id);
       process.kill(-second.browserPid, "SIGKILL");
       // The profile claim counts the whole process group, which can outlive its leader under load.
@@ -317,87 +211,47 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
       const third = await createBrowserSession(opts);
       sessions.push(third);
       expect(third.profileDir).toBe(first.profileDir);
-      expect((await browserCdp(third, "Storage.getCookies")).cookies).toEqual(expect.arrayContaining([
-        expect.objectContaining({ name: "pickforge_test", value: "persisted" }),
-      ]));
+      await vi.waitFor(() => expect(site.state()).toMatchObject({loads: 3, restored: true}), {timeout: 10000});
     } finally {
+      site.close();
       for (const session of sessions) await destroyBrowserSession(session.id, registryEnv).catch(() => {});
     }
   });
 
-  it(
-    "hands a named profile to a plain Chrome for a takeover and restores it under CDP",
-    { timeout: 120_000 },
-    async () => {
-      const pages = await startPageServer();
-      const session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnv, profile: "ops" });
-      try {
-        const urls = [`${pages.origin}/one`, `${pages.origin}/two`];
-        const before = await openCdpClient(session);
-        try {
-          await before.send("Storage.setCookies", { cookies: [{
-            name: "pickforge_handoff", value: "kept", domain: "example.test", path: "/",
-            expires: Math.floor(Date.now() / 1000) + 3600,
-          }] });
-          for (const url of urls) await openCommittedPage(before, url);
-          await vi.waitFor(async () => expect(await pageUrls(before)).toEqual(expect.arrayContaining(urls)), {
-            timeout: 10_000,
-          });
-        } finally {
-          await before.close();
-        }
+  it("keeps the process, draft and connection while both extension gates block human control", {timeout: TEST_TIMEOUT_MS}, async () => {
+    const site = await fixture();
+    const session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnv, profile: "ops", startUrl: site.url });
+    const list = () => extensionRequest(session.id, registryEnv, "tabs.list");
+    try {
+      const chrome = chromeBrowserProcess(session);
+      expect(chrome).toBeDefined();
+      expect(chrome!.argv.some(arg => /^--(remote-debugging|enable-automation)/.test(arg))).toBe(false);
+      await vi.waitFor(() => expect(site.state().connected).toBe(1), {timeout: 10000});
+      const snapshot = await extensionRequest(session.id, registryEnv, "tool.take_snapshot");
+      const uid = /uid=(\d+_\d+) text/.exec(snapshot.snapshot)?.[1];
+      expect(uid).toBeDefined();
+      await extensionRequest(session.id, registryEnv, "tool.fill", { uid, value: "draft" });
+      await vi.waitFor(async () => expect(await list()).toContainEqual(expect.objectContaining({title: "draft"})), {timeout: 5000});
+      const tabs = await list();
+      for (let i = 0; i < 3; i++) {
         const lease = await acquireHumanLease(session.id, registryEnv);
         try {
-          expect(await enterPlainBrowser(session.id, registryEnv)).toBe(true);
-          expect((await readBrowserSessionCdpEndpoint(session.id, registryEnv))?.mode).toBe("plain");
-          const { pid: plainPid, argv: plain } = await vi.waitFor(() => {
-            const found = chromeBrowserProcess(session);
-            if (found === undefined) throw new Error("no plain Chrome yet");
-            return found;
-          }, { timeout: 10_000 });
-          expect(plain.some((arg) => arg.startsWith("--remote-debugging-"))).toBe(false);
-          expect(plain).toContain("--password-store=basic");
-          expect(plain).toContain("--restore-last-session");
-          // Page URLs stay out of /proc/<pid>/cmdline, which other local users can read.
-          expect(plain.filter((arg) => arg.includes(pages.origin))).toEqual([]);
-          // Browser.close saved the tabs, and the plain Chrome reopened them.
-          await vi.waitFor(() => expect(openSessionFileHas(plainPid, urls)).toBe(true), {
-            timeout: 20_000,
-            interval: 250,
-          });
-          expect((await getBrowserSessionStatus(session.id, registryEnv)).alive).toBe(true);
-
-          expect(await restoreCdpBrowser(session.id, registryEnv)).toBe(true);
-        } finally {
-          await releaseHumanLease(session.id, lease.leaseId, registryEnv);
-        }
-        expect((await readBrowserSessionCdpEndpoint(session.id, registryEnv))?.mode).toBe("cdp");
-        expect(chromeBrowserArgv(session)).toContain("--remote-debugging-pipe");
-        const after = await vi.waitFor(() => openCdpClient(session), { timeout: 10_000, interval: 100 });
-        try {
-          expect((await after.send("Browser.getVersion")).product).toMatch(/Chrome/);
-          expect((await after.send("Storage.getCookies")).cookies).toEqual(expect.arrayContaining([
-            expect.objectContaining({ name: "pickforge_handoff", value: "kept" }),
-          ]));
-          await vi.waitFor(async () => expect(await pageUrls(after)).toEqual(expect.arrayContaining(urls)), {
-            timeout: 10_000,
-          });
-        } finally {
-          await after.close();
-        }
-        expect((await getBrowserSessionStatus(session.id, registryEnv)).alive).toBe(true);
-        // A session that ended is no longer restored.
-        await destroyBrowserSession(session.id, registryEnv);
-        expect(await restoreCdpBrowser(session.id, registryEnv)).toBe(false);
-      } finally {
-        await destroyBrowserSession(session.id, registryEnv).catch(() => {});
-        await pages.close();
+          await expect(list()).rejects.toThrow();
+          await expect(pageRequest(browserRuntimeLayout(session.logDir).chromeTmpDir, "tabs.list")).rejects.toThrow(/Human control/);
+          expect(chromeBrowserProcess(session)?.pid).toBe(chrome!.pid);
+        } finally { await releaseHumanLease(session.id, lease.leaseId, registryEnv); }
+        expect(await list()).toEqual(tabs);
+        expect(chromeBrowserProcess(session)?.pid).toBe(chrome!.pid);
+        expect(site.state()).toMatchObject({loads: 1, connected: 1});
       }
-    },
-  );
+    } finally {
+      site.close();
+      await destroyBrowserSession(session.id, registryEnv);
+    }
+  });
 
   it(
-    "launches an isolated session from a deeply nested home, serves CDP only on its private socket, and scrubs secrets",
+    "launches an isolated session from a deeply nested home, keeps the page bridge private, and scrubs secrets",
     // Real Xvfb + real Chrome startup is timing-sensitive on a saturated host;
     // retry absorbs transient display/startup nondeterminism.
     { timeout: TEST_TIMEOUT_MS, retry: 2 },
@@ -408,7 +262,7 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
         "nested-release-evidence-bbbbbbbbbbbb",
         "nested-browser-runtime-cccccccccccc",
       );
-      fs.mkdirSync(longHome, { recursive: true });
+      fs.mkdirSync(longHome, { recursive: true, mode: 0o700 });
       const longEnv = { PICKFORGE_HOME: longHome };
       const session = await createBrowserSession({
         projectDir,
@@ -425,18 +279,14 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
         expect(status.browserAlive).toBe(true);
         expect(status.alive).toBe(true);
 
-        // CDP answers only on the supervisor's 0600 socket in the 0700
-        // session temp directory, and Chrome itself listens on no TCP port
-        // that answers DevTools.
-        expect(fs.statSync(layout.cdpSocketPath).mode & 0o777).toBe(0o600);
-        expect(fs.statSync(layout.cdpEndpointFile).mode & 0o777).toBe(0o600);
+        expect(fs.statSync(path.join(layout.chromeTmpDir, "page.sock")).mode & 0o777).toBe(0o600);
         expect(fs.statSync(layout.tmpDir).mode & 0o777).toBe(0o700);
-        expect(await readDevToolsBrowserVersion(layout.cdpSocketPath)).toMatch(/^[\w.]+\/[\d.]+$/);
+        expect(fs.existsSync(path.join(session.logDir, "cdp-endpoint"))).toBe(false);
         const ports = listeningTcpPorts(session.browserPid);
         for (const port of ports) expect(await answersJsonVersion(port), `port ${port}`).toBe(false);
         const argv = fs.readFileSync(`/proc/${session.browserPid}/cmdline`, "utf8").split("\0");
         expect(argv.some((arg) => arg.startsWith("--remote-debugging-port"))).toBe(false);
-        expect(argv).toContain("--remote-debugging-pipe");
+        expect(argv).not.toContain("--remote-debugging-pipe");
 
         // The capability websocket URL must never be persisted.
         const raw = fs.readFileSync(
@@ -488,34 +338,7 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
   );
 
   it(
-    "gives each CDP client its own browser session, which Chrome ends when the client leaves",
-    { timeout: TEST_TIMEOUT_MS },
-    async () => {
-      const session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnv });
-      try {
-        const first = await openCdpClient(session);
-        const { browserContextId } = await first.send("Target.createBrowserContext", { disposeOnDetach: true });
-        expect((await first.send("Target.getBrowserContexts")).browserContextIds).toContain(browserContextId);
-        await first.send("Tracing.start");
-        await first.close();
-
-        // The supervisor waits for the reset before it accepts the next client.
-        const second = await vi.waitFor(() => openCdpClient(session), { timeout: 10_000, interval: 100 });
-        try {
-          expect((await second.send("Target.getBrowserContexts")).browserContextIds).not.toContain(browserContextId);
-          await expect(second.send("Tracing.start")).resolves.toEqual({});
-          await second.send("Tracing.end");
-        } finally {
-          await second.close();
-        }
-      } finally {
-        await destroyBrowserSession(session.id, registryEnv).catch(() => {});
-      }
-    },
-  );
-
-  it(
-    "ends Chrome when its supervisor is killed, so no browser outlives the pipe",
+    "ends Chrome when its supervisor is killed, without relying on a debugging pipe",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
       const session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnv });
@@ -523,7 +346,7 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
       try {
         const chrome = listProcessGroupMembers(session.browserPid).filter((pid) => pid !== session.browserPid);
         expect(chrome.length).toBeGreaterThan(0);
-        // Only the supervisor; Chrome sees its CDP pipe close.
+        // The supervisor alone dies. The independent guard must clean up.
         process.kill(session.browserPid, "SIGKILL");
         await vi.waitFor(() => expect(listProcessGroupMembers(session.browserPid)).toEqual([]), {
           timeout: 15_000,

@@ -6,7 +6,6 @@ import {
   tap as androidTap,
   typeText as androidTypeText,
 } from "@pickforge/lab-android";
-import { enterPlainBrowser, restoreCdpBrowser } from "@pickforge/lab-browser";
 import {
   acquireHumanLease,
   getSession,
@@ -24,7 +23,7 @@ import {
   type HumanTakeoverHandle,
   type X11DaemonRequest,
 } from "@pickforge/lab-desktop-linux";
-import { defaultSpawnWatchdog, holdHumanLease, type SpawnWatchdogFn } from "../commands/takeover-hold.js";
+import { holdHumanLease, type SpawnWatchdogFn } from "../commands/takeover-hold.js";
 import {
   CLIENT_HEARTBEAT_TIMEOUT_MS,
   LEASE_SAFETY_MARGIN_MS,
@@ -57,8 +56,6 @@ export interface RemoteControlSnapshot {
 export interface RemoteControlDeps {
   startTakeover?: typeof startHumanTakeover;
   endTakeover?: typeof endHumanTakeover;
-  enterPlain?: typeof enterPlainBrowser;
-  restoreCdp?: typeof restoreCdpBrowser;
   ensureDaemon?: typeof ensureSessionX11Daemon;
   callDaemon?: typeof callSessionX11Daemon;
   releaseStuck?: typeof releaseStuckInput;
@@ -94,7 +91,7 @@ interface ActiveSlot {
  * - Exclusive per-session controller with monotonic generation and sequence checks.
  * - Client heartbeat strictly gates lease renewal (`holdHumanLease.shouldRenew`).
  * - Remote input stops strictly before `checkHumanLeaseBusy` expiry (`LEASE_SAFETY_MARGIN_MS`).
- * - Always releases stuck keys/buttons and restores CDP on release/revoke/disconnect.
+ * - Always releases stuck keys/buttons on release/revoke/disconnect.
  */
 export class RemoteControlManager {
   private readonly slots = new Map<string, ActiveSlot>();
@@ -199,8 +196,6 @@ export class RemoteControlManager {
       }
 
       const startTakeover = this.deps.startTakeover ?? startHumanTakeover;
-      const enterPlain = this.deps.enterPlain ?? enterPlainBrowser;
-      const restoreCdp = this.deps.restoreCdp ?? restoreCdpBrowser;
       const ensureDaemon = this.deps.ensureDaemon ?? ensureSessionX11Daemon;
 
       const daemonDir = await ensureDaemon(params.sessionId, params.env);
@@ -214,14 +209,6 @@ export class RemoteControlManager {
           transport: "viewer",
           registryEnv: params.env,
           env: params.env,
-          afterLease: (lease) => enterPlain(lease.sessionId, params.env),
-          beforeStaleRelease: async (sid) => {
-            await restoreCdp(sid, params.env);
-          },
-          rollbackAfterLease: (lease) => restoreCdp(lease.sessionId, params.env),
-          onRollbackFailed: (lease) => {
-            (this.deps.spawnWatchdog ?? defaultSpawnWatchdog)(lease);
-          },
         });
       } catch {
         return {
@@ -469,27 +456,24 @@ export class RemoteControlManager {
       this.notifySlotRevoked(slot, reason);
       return;
     }
-    const restoreCdp = this.deps.restoreCdp ?? restoreCdpBrowser;
     const endTakeover = this.deps.endTakeover ?? endHumanTakeover;
     const inputReleased = await this.releaseSlotInput(slot);
     const endReason = reason === "returned" ? "return" : reason === "heartbeat-timeout" ? "timeout" : "cancelled";
-    let restored = false;
+    let released = false;
     if (inputReleased) {
       try {
         await endTakeover(slot.handle, {
           reason: endReason,
           registryEnv: slot.env,
           env: slot.env,
-          beforeRelease: () => restoreCdp(slot.sessionId, slot.env),
-          keepLeaseOnHookFailure: true,
         });
-        restored = true;
+        released = true;
       } catch {
-        // Keep the lease and watchdog alive so the watchdog retries DevTools restoration (#369).
+        // Leave the watchdog running to retry cleanup after lease expiry.
       }
     }
     slot.held.stopRenewing();
-    if (restored) slot.held.stop();
+    if (released) slot.held.stop();
     this.notifySlotRevoked(slot, reason);
   }
 

@@ -6,7 +6,6 @@ import {
 } from "./takeover-hold.js";
 export type { SpawnWatchdogFn, TakeoverWatchdogHandle } from "./takeover-hold.js";
 import { randomBytes } from "node:crypto";
-import { enterPlainBrowser, restoreCdpBrowser } from "@pickforge/lab-browser";
 import { getSession, HumanLeaseHeldError, resolveDesktopCapableSession, type DesktopSessionInfo } from "@pickforge/lab-core";
 import {
   startNativeViewerHost,
@@ -92,7 +91,6 @@ interface ControlledViewerRunOptions {
   hadVnc: boolean;
   registryEnv: NodeJS.ProcessEnv;
   spawnWatchdog: SpawnWatchdogFn;
-  beforeRelease: EndHumanTakeoverOptions["beforeRelease"];
   existingWatchdog?: TakeoverWatchdogHandle;
 }
 
@@ -104,7 +102,7 @@ async function runControlledViewer(opts: ControlledViewerRunOptions): Promise<{
   vncState?: TakeoverVncState;
   viewerError?: string;
 }> {
-  const { handle, port, hadVnc, registryEnv, spawnWatchdog, beforeRelease, existingWatchdog } = opts;
+  const { handle, port, hadVnc, registryEnv, spawnWatchdog, existingWatchdog } = opts;
   let cancelled = false;
   let leaseLost = false;
   let teardownFailed = false;
@@ -117,8 +115,6 @@ async function runControlledViewer(opts: ControlledViewerRunOptions): Promise<{
       const opts: EndHumanTakeoverOptions = {
         registryEnv,
         reason,
-        beforeRelease,
-        keepLeaseOnHookFailure: true,
       };
       if (restoreReadOnlyVnc === false) opts.restoreReadOnlyVnc = false;
       ending = endHumanTakeover(handle, opts);
@@ -135,23 +131,15 @@ async function runControlledViewer(opts: ControlledViewerRunOptions): Promise<{
     const { viewer, viewerError } = await openControlVncViewer(port);
     const reason: TakeoverEndReason = leaseLost ? "timeout" : cancelled ? "cancelled" : "return";
     const failed = controlViewerFailureDetail(viewer, reason, viewerError) !== undefined;
-    try {
-      const result = await endOnce(reason, failed ? hadVnc : true);
-      return {
-        viewer,
-        reason,
-        screenshotPath: result.screenshotPath,
-        vncStopped: result.vncStopped,
-        vncState: result.vncState,
-        viewerError,
-      };
-    } catch (error) {
-      teardownFailed = true;
-      if (error instanceof BrowserRestoreError) {
-        return { viewer, reason, viewerError };
-      }
-      throw error;
-    }
+    const result = await endOnce(reason, failed ? hadVnc : true);
+    return {
+      viewer,
+      reason,
+      screenshotPath: result.screenshotPath,
+      vncStopped: result.vncStopped,
+      vncState: result.vncState,
+      viewerError,
+    };
   } catch (error) {
     teardownFailed = true;
     throw error;
@@ -162,33 +150,6 @@ async function runControlledViewer(opts: ControlledViewerRunOptions): Promise<{
     else held.stop();
     for (const signal of TAKEOVER_SIGNALS) process.off(signal, onSignal);
   }
-}
-
-class BrowserRestoreError extends Error {
-  constructor(message: string, cause: unknown) {
-    super(message, { cause });
-    this.name = "BrowserRestoreError";
-  }
-}
-
-/** Reopens a browser session under DevTools, and keeps a failure for the report. */
-function browserRestore(registryEnv: NodeJS.ProcessEnv): {
-  hook(handle: HumanTakeoverHandle): Promise<void>;
-  errors(): string[];
-} {
-  let failure: string | undefined;
-  return {
-    async hook(handle) {
-      try {
-        await restoreCdpBrowser(handle.sessionId, registryEnv);
-      } catch (error) {
-        failure = `Browser for session ${handle.sessionId} could not reopen under DevTools: ` +
-          (error instanceof Error ? error.message : String(error));
-        throw new BrowserRestoreError(failure, error);
-      }
-    },
-    errors: () => (failure === undefined ? [] : [failure]),
-  };
 }
 
 function controlVncOutcomeNote(
@@ -218,9 +179,8 @@ function failedControlViewerResult(opts: {
   detail: string;
   viewerError: string | undefined;
   data: Record<string, unknown>;
-  restoreErrors: string[];
 }): CommandResult {
-  const { sessionId, hadVnc, vncStopped, vncState, opened, detail, viewerError, data, restoreErrors } = opts;
+  const { sessionId, hadVnc, vncStopped, vncState, opened, detail, viewerError, data } = opts;
   const vncNote = controlVncOutcomeNote(hadVnc, vncStopped, vncState);
   const headline = viewerError !== undefined
     ? `VNC viewer failed to launch for session ${sessionId}: ${viewerError}. Control was ended. ${vncNote}`
@@ -230,7 +190,7 @@ function failedControlViewerResult(opts: {
       : `VNC viewer for session ${sessionId} failed (${detail}); control was ended. ${vncNote}`;
   return {
     data,
-    errors: [headline, ...restoreErrors],
+    errors: [headline],
   };
 }
 
@@ -292,11 +252,6 @@ async function startWatchedControlTakeover(
       onLeaseAcquired: (lease) => {
         startupWatchdog = spawnWatchdog(lease);
       },
-      afterLease: (lease) => enterPlainBrowser(lease.sessionId, registryEnv),
-      beforeStaleRelease: async (id) => {
-        await restoreCdpBrowser(id, registryEnv);
-      },
-      rollbackAfterLease: (lease) => restoreCdpBrowser(lease.sessionId, registryEnv),
       onRollbackFailed: (lease) => {
         rollbackArmed = true;
         if (lease.unstoppedVnc !== undefined || startupWatchdog === undefined) {
@@ -326,7 +281,6 @@ async function watchWithControl(
     spawnWatchdog,
   );
   const hadVnc = handle.hadReadOnlyVnc ?? preHadVnc;
-  const restore = browserRestore(registryEnv);
 
   let controlled: Awaited<ReturnType<typeof runControlledViewer>>;
   try {
@@ -336,7 +290,6 @@ async function watchWithControl(
       hadVnc,
       registryEnv,
       spawnWatchdog,
-      beforeRelease: restore.hook,
       existingWatchdog: startupWatchdog,
     });
   } catch (error) {
@@ -358,7 +311,6 @@ async function watchWithControl(
       detail: failureDetail,
       viewerError,
       data,
-      restoreErrors: restore.errors(),
     });
   }
   const vncSuffix = vncState === "read-only"
@@ -374,8 +326,7 @@ async function watchWithControl(
   if (screenshotPath !== undefined) {
     lines.push(`resume screenshot recorded: ${screenshotPath}`);
   }
-  const errors = restore.errors();
-  return errors.length === 0 ? { data, lines } : { data, lines, errors };
+  return { data, lines };
 }
 
 function remoteViewerResult(
@@ -437,11 +388,7 @@ async function watchWithBrowser(
   record: { id: string; projectDir: string; desktop?: DesktopSessionInfo },
   waitForExit: boolean,
 ): Promise<CommandResult> {
-  const vnc = await ensureSessionVnc(record.id, {
-    beforeRelease: async (sessionId) => {
-      await restoreCdpBrowser(sessionId, process.env);
-    },
-  });
+  const vnc = await ensureSessionVnc(record.id);
   const bridge = await ensureViewerBridge(record.id);
   const endpoints = {
     bridgePort: bridge.port,
@@ -523,9 +470,6 @@ async function tryNativeViewer(sessionId: string, binary: string, control = fals
       binary,
       version: nativeViewerVersion,
       control,
-      beforeStaleRelease: async (id) => {
-        await restoreCdpBrowser(id, process.env);
-      },
     });
   } catch (error) {
     if (control || error instanceof HumanLeaseHeldError) throw error;

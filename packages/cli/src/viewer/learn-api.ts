@@ -125,7 +125,7 @@ export class ViewerLearnController {
     private readonly env: EnvLike | undefined,
   ) {}
 
-  /** Release CDP cleanly without destroying prior reviewed draft versions (A16/O11). */
+  /** Stop the page observer without destroying prior reviewed draft versions (A16/O11). */
   async close(): Promise<void> {
     const active = [...this.observers.values()];
     this.observers.clear();
@@ -161,7 +161,7 @@ export class ViewerLearnController {
     }
     if (sessionRecord?.type === "browser") {
       await this.close();
-      // Never swallow CDP startup errors for real browser sessions (A19/O10); pass redemoId (A18/O9).
+      // Never swallow extension startup errors for real browser sessions (A19/O10); pass redemoId (A18/O9).
       const observer = await BrowserLearnObserver.start({
         sessionId: this.sessionId,
         targetId: payload.targetId,
@@ -310,7 +310,7 @@ export class ViewerLearnController {
     if (request.method === "GET") {
       const sessionRecord = await getSession(this.sessionId, this.env);
       const latest = await latestSessionDemo(this.sessionId, this.env);
-      // Listing targets attaches to the session's single CDP slot, so only an explicit Aprender action asks for it.
+      // Only an explicit Aprender action may list tabs.
       const targets = request.headers["x-brontes-learn-targets"] === "1"
         ? await this.listSelectableTargets(sessionRecord?.type)
         : {};

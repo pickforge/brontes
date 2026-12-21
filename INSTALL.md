@@ -119,7 +119,7 @@ pickforge-lab agents install pi             # ~/.config/mcp/mcp.json
 ```
 
 This registers only `pickforge-lab`. Pass `--browser` to also register
-`pickforge-lab-browser` (the DevTools relay); it fails to start until a browser session is
+`pickforge-lab-browser` (the browser MCP server); it fails to start until a browser session is
 running, so enable it only when the user wants browser automation. Without `--browser`, an
 existing `pickforge-lab-browser` entry stays untouched and is reported as retained.
 Upgrading a legacy `picklab-browser` entry preserves the browser entry without `--browser`.
@@ -136,7 +136,7 @@ Cursor and other agents are unverified. Manual stdio registration uses `command:
 ```
 
 Verify with `pickforge-lab agents list` that the agent shows `registered`. Registration
-alone does not prove a working tool call. The browser relay requires a live browser
+alone does not prove a working tool call. The browser MCP server requires a live browser
 session; the published soak recorded startup failures without one, and no headed-browser
 journey is verified.
 
@@ -163,8 +163,14 @@ running it:
 | Arch | `sudo pacman -S --needed xorg-server-xvfb xdotool imagemagick x11vnc` |
 | Fedora | `sudo dnf install xorg-x11-server-Xvfb xdotool ImageMagick x11vnc` |
 
-For headed browser sessions, also install Chrome or Chromium. This surface is unverified
-for stable support in published release packets.
+Brontes prefers Chromium for headed sessions. Page tools and Learn require the bundled
+Manifest V3 extension and its native messaging host. The Linux bundle supplies Node
+for host and sandbox sessions. The sandbox mounts only the runtime executable
+read-only. The Brontes container image supplies its own `/usr/bin/node`.
+
+[Official Google Chrome 137 and later](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY/m/S0ET5wPjCAAJ)
+ignore the extension launch flag. Without a connected extension, use desktop tools and
+the viewer. Published release packets do not verify stable headed browser support.
 
 Android profiles require an Android SDK with `cmdline-tools`, `platform-tools` (ADB),
 `emulator`, a system image, and a dedicated AVD. `pickforge-lab doctor` prints SDK setup

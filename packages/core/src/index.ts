@@ -420,6 +420,7 @@ export {
   StaleHumanLeaseError,
   acquireAgentPermit,
   acquireHumanLease,
+  chromeTmpAlias,
   checkHumanLeaseBusy,
   clearStaleHumanLease,
   getTakeoverStatus,

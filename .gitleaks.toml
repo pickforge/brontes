@@ -40,4 +40,6 @@ regexes = [
   '''^abc123def456$''',
   # Chrome MV3 public RSA SubjectPublicKeyInfo used to pin the Brontes Dive extension ID (dive/browser_ext/manifest.json)
   '''^MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmLD6/45dNNDR7vQjlUIKsoWQNESzdTm9301ZuB0e4SL2JsaIi4E0at3IEtFowdVQp2T5Lqz3rzNtHFY6quHZQKK2yC3BytA85Y\+X63m0bnV61lco71JU/yZF4RsAmdr7o4DUaIBJ\+SrIkIbdwQMJhASsJqvoVZ2S5381ZOdeCZnLlDnZd/KG/SjXcmLqjCS10aSAQaVqSDKlDLluc0BmtgKCAZqOcrBo03zhob86Fvk30B7u1HV8pycwhELTnC55aw7DR3FVLW7S5iI1qGZ2N/K4l0iR0HfqAiTigGSOZy3o8AAu4znpwf25nxp\+fXlVCsOGIITLhULKYVIieddpDwIDAQAB$''',
+  # Public key for the Brontes Lab extension ID (packages/browser/src/extension/manifest.json)
+  '''^MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAml5ORXxZWAUvgPpdlXFRBZ3e9N0A8gRrEyXJYJS\+bhkYuhRmmB/XFa/kAVKFSmKDUiTxPw\+QV4binmHkWVCrTK/a1k8KNLE3Mu\+k3Bendcv3ixDbPVI1VBqRCwJw0avq/npumGLn8qZfN9TY29rmSGeTkuKFH1EfQ1E5K\+IV4HOtBWH2oaeOWNjoRhpMYGlPIVPwy1NTwB3kK4L4R2ZL/qYp3q0IkifUUhOglgjhlnYSQ\+eM6UUIb15PdxN\+\+Df5aW4WNJLhvoesNbk5cs6u1bfnGiJDhXaAxG2lwkvwX//A2JUWY7QXT\+tepXCkUXd\+jAB7RyCbBZp\+IhHb6EqAjQIDAQAB$''',
 ]

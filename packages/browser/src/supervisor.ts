@@ -8,12 +8,6 @@ export interface SupervisedBrowserCommand {
   args: string[];
 }
 
-/** Where the supervisor publishes the session's CDP endpoint. */
-export interface SupervisorCdpPaths {
-  endpointFile: string;
-  socketPath: string;
-}
-
 /**
  * Locate the supervisor script. Both builds copy `supervisor-main.js` next to
  * the bundled module, and a source checkout runs the same file from `src`.
@@ -30,7 +24,6 @@ export function buildSupervisedBrowserCommand(
   nodePath: string,
   binaryPath: string,
   browserArgs: string[],
-  cdp: SupervisorCdpPaths,
   scriptPath: string = resolveSupervisorScript(),
 ): SupervisedBrowserCommand {
   if (nodePath === "") {
@@ -39,11 +32,8 @@ export function buildSupervisedBrowserCommand(
   if (binaryPath === "") {
     throw new Error("Browser supervisor requires a browser binary path");
   }
-  if (cdp.endpointFile === "" || cdp.socketPath === "") {
-    throw new Error("Browser supervisor requires CDP endpoint and socket paths");
-  }
   return {
     command: nodePath,
-    args: [...runtimeExecArgs(), scriptPath, cdp.endpointFile, cdp.socketPath, binaryPath, ...browserArgs],
+    args: [...runtimeExecArgs(), scriptPath, binaryPath, ...browserArgs],
   };
 }

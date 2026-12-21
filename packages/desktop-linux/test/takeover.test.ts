@@ -761,108 +761,13 @@ describe("viewer takeover transport", () => {
   });
 });
 
-describe("takeover hooks (#380)", () => {
-  it.each(["return"] as const)("runs viewer hooks around input on %s", async (reason) => {
-    const id = await createDesktop();
-    const order: string[] = [];
-    const handle = await startHumanTakeover(id, {
-      transport: "viewer", registryEnv: env, env,
-      afterLease: async (lease) => {
-        expect(await readHumanLease(id, env)).toMatchObject({ leaseId: lease.leaseId });
-        order.push("afterLease");
-      },
-    });
-    order.push("input");
-    await endHumanTakeover(handle, {
-      registryEnv: env, env, reason,
-      beforeRelease: async (held) => {
-        expect(releaseStuckInput).toHaveBeenCalledWith(":42", env);
-        expect(await readHumanLease(id, env)).toMatchObject({ leaseId: held.leaseId });
-        order.push("beforeRelease");
-      },
-    });
-    expect(order).toEqual(["afterLease", "input", "beforeRelease"]);
-    expect(await readHumanLease(id, env)).toBeUndefined();
-  });
-
-  it.each(["return"] as const)("runs x11vnc hooks outside writable input on %s", async (reason) => {
-    const id = await createDesktop({ vncPort: await freeLoopbackPort() });
-    let argvAtAfterLease: string[][] | undefined;
-    const handle = await startHumanTakeover(id, {
-      registryEnv: env, env,
-      afterLease: async () => { argvAtAfterLease = await readArgvLog(); },
-    });
-    expect(argvAtAfterLease).toEqual([]);
-    let viewOnlyAtRelease: boolean | undefined;
-    await endHumanTakeover(handle, {
-      registryEnv: env, env, reason,
-      beforeRelease: async () => {
-        viewOnlyAtRelease = (await getSession(id, env))?.desktop?.vncViewOnly;
-        expect(await readHumanLease(id, env)).toMatchObject({ leaseId: handle.leaseId });
-      },
-    });
-    expect(viewOnlyAtRelease).toBe(true);
-    expect(await readHumanLease(id, env)).toBeUndefined();
-  });
-
-  it.each(["x11vnc"] as const)("releases the lease when afterLease throws (%s)", async (transport) => {
-    const id = await createDesktop({ vncPort: await freeLoopbackPort() });
-    await expect(startHumanTakeover(id, {
-      transport, registryEnv: env, env,
-      afterLease: async () => { throw new Error("plain launch failed"); },
-    })).rejects.toThrow("plain launch failed");
-    expect(await readHumanLease(id, env)).toBeUndefined();
-    expect(await readArgvLog()).toEqual([]);
-  });
-
-  it.each(["viewer"] as const)("keeps the lease alive through an afterLease longer than its TTL (%s)", async (transport) => {
-    const id = await createDesktop({ vncPort: await freeLoopbackPort() });
-    let initialExpiresAt = "";
-    const handle = await startHumanTakeover(id, {
-      transport, registryEnv: env, env, heartbeatMs: 25,
-      afterLease: async () => {
-        // Wait for the in-hook heartbeat to advance the on-disk lease expiry,
-        // rather than racing a short TTL against scheduler and VNC startup delay (#500).
-        initialExpiresAt = (await readHumanLease(id, env))!.expiresAt;
-        await expect.poll(async () =>
-          Date.parse((await readHumanLease(id, env))?.expiresAt ?? ""),
-        ).toBeGreaterThan(Date.parse(initialExpiresAt));
-      },
-    });
-    const lease = await readHumanLease(id, env);
-    expect(lease).toMatchObject({ leaseId: handle.leaseId });
-    expect(Date.parse(lease!.expiresAt)).toBeGreaterThan(Date.parse(initialExpiresAt));
-    await endHumanTakeover(handle, { registryEnv: env, env, reason: "return" });
-  });
-
-  it("stops renewing and releases the lease when afterLease throws synchronously", async () => {
-    const id = await createDesktop();
-    await expect(startHumanTakeover(id, {
-      transport: "viewer", registryEnv: env, env, ttlMs: 400, heartbeatMs: 100,
-      afterLease: () => { throw new Error("sync failure"); },
-    })).rejects.toThrow("sync failure");
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(await readHumanLease(id, env)).toBeUndefined();
-  });
-
-  it("releases the lease and rethrows when beforeRelease throws", async () => {
-    const id = await createDesktop();
-    const handle = await startHumanTakeover(id, { transport: "viewer", registryEnv: env, env });
-    await expect(endHumanTakeover(handle, {
-      registryEnv: env, env, reason: "return",
-      beforeRelease: async () => { throw new Error("restore failed"); },
-    })).rejects.toThrow("restore failed");
-    expect(await readHumanLease(id, env)).toBeUndefined();
-  });
-
-  it("skips beforeRelease for a handle whose lease another takeover holds", async () => {
+describe("takeover recovery", () => {
+  it("preserves the new lease when ending a handle whose lease another takeover holds", async () => {
     const id = await createDesktop({ vncPort: await freeLoopbackPort() });
     const first = await startHumanTakeover(id, { registryEnv: env, env });
     await releaseHumanLease(id, first.leaseId, env);
     const current = await startHumanTakeover(id, { transport: "viewer", registryEnv: env, env });
-    const beforeRelease = vi.fn(async () => {});
-    await endHumanTakeover(first, { registryEnv: env, env, reason: "timeout", beforeRelease });
-    expect(beforeRelease).not.toHaveBeenCalled();
+    await endHumanTakeover(first, { registryEnv: env, env, reason: "timeout" });
     expect(await readHumanLease(id, env)).toMatchObject({ leaseId: current.leaseId });
     await endHumanTakeover(current, { registryEnv: env, env, reason: "return" });
   });
@@ -1048,33 +953,6 @@ describe("takeover hooks (#380)", () => {
     expect(await readArgvLog()).toHaveLength(1);
   });
 
-  it("runs beforeRelease in stale watchdog recovery after VNC stops and before clearing the lease (#369)", async () => {
-    const id = await createDesktop({ vncPort: await freeLoopbackPort() });
-    const handle = await startHumanTakeover(id, { registryEnv: env, env });
-    await expireLease(id);
-
-    let leasePresentDuringHook = false;
-    let vncAliveDuringHook = true;
-    const beforeRelease = vi.fn(async (sessionId: string) => {
-      expect(sessionId).toBe(id);
-      leasePresentDuringHook = (await readHumanLease(id, env)) !== undefined;
-      vncAliveDuringHook = isPidAlive(handle.vncPid);
-    });
-
-    await runTakeoverWatchdogLoop({
-      sessionId: id,
-      leaseId: handle.leaseId,
-      registryEnv: env,
-      pollIntervalMs: 10,
-      beforeRelease,
-    });
-
-    expect(beforeRelease).toHaveBeenCalledTimes(1);
-    expect(leasePresentDuringHook).toBe(true);
-    expect(vncAliveDuringHook).toBe(false);
-    expect(await readHumanLease(id, env)).toBeUndefined();
-  });
-
   it("stops a replacement VNC PID recorded only in human.lease.json during stopOwnedSessionVnc (#369)", async () => {
     const id = await createDesktop({ vncPort: await freeLoopbackPort() });
     const handle = await startHumanTakeover(id, { registryEnv: env, env });
@@ -1093,90 +971,31 @@ describe("takeover hooks (#380)", () => {
     await releaseHumanLease(id, handle.leaseId, env);
   });
 
-  it("retries watchdog recovery when beforeRelease fails once and succeeds on retry (#369)", async () => {
+  it("retries stale VNC cleanup after an unconfirmed shutdown", async () => {
     const id = await createDesktop({ vncPort: await freeLoopbackPort() });
     const handle = await startHumanTakeover(id, { registryEnv: env, env });
     await expireLease(id);
-
-    let attempts = 0;
-    let leasePresentOnRetry = false;
-    const beforeRelease = vi.fn(async () => {
-      attempts += 1;
-      if (attempts === 1) throw new Error("transient supervisor error");
-      leasePresentOnRetry = (await readHumanLease(id, env)) !== undefined;
-    });
-
-    await runTakeoverWatchdogLoop({
-      sessionId: id,
-      leaseId: handle.leaseId,
-      registryEnv: env,
-      pollIntervalMs: 10,
-      beforeRelease,
-    });
-
-    expect(attempts).toBe(2);
-    expect(leasePresentOnRetry).toBe(true);
+    vi.mocked(stopProcessGroupVerified).mockResolvedValueOnce({ outcome: "survived", signaled: true });
+    const retry = vi.fn(() => false);
+    await runTakeoverWatchdogLoop({ sessionId: id, leaseId: handle.leaseId, registryEnv: env, pollIntervalMs: 10, _shouldStop: retry });
+    expect(retry).toHaveBeenCalledTimes(1);
     expect(isPidAlive(handle.vncPid)).toBe(false);
     expect(await readHumanLease(id, env)).toBeUndefined();
   });
 
-  it("runs beforeRelease when ensureSessionVnc reclaims a stale writable takeover (#369)", async () => {
+  it("restarts read-only VNC after reclaiming a stale writable takeover (#369)", async () => {
     const id = await createDesktop({ vncPort: await freeLoopbackPort() });
     const handle = await startHumanTakeover(id, { registryEnv: env, env });
     await expireLease(id);
 
-    let leasePresentDuringHook = false;
-    let writableVncAliveDuringHook = true;
-    const beforeRelease = vi.fn(async (sessionId: string) => {
-      expect(sessionId).toBe(id);
-      leasePresentDuringHook = (await readHumanLease(id, env)) !== undefined;
-      writableVncAliveDuringHook = isPidAlive(handle.vncPid);
-    });
-
-    const ensured = await ensureSessionVnc(id, { registryEnv: env, env, beforeRelease });
-    expect(beforeRelease).toHaveBeenCalledTimes(1);
-    expect(leasePresentDuringHook).toBe(true);
-    expect(writableVncAliveDuringHook).toBe(false);
+    const ensured = await ensureSessionVnc(id, { registryEnv: env, env });
+    expect(isPidAlive(handle.vncPid)).toBe(false);
     expect(await readHumanLease(id, env)).toBeUndefined();
     expect(ensured.pid).not.toBe(handle.vncPid);
     await stopOwnedSessionVnc(id, (await getSession(id, env))!.desktop, env);
   });
 
-  it("keeps the lease when normal return fails to restore DevTools, then watchdog restores on retry before clearing (#369)", async () => {
-    const id = await createDesktop({ vncPort: await freeLoopbackPort() });
-    const handle = await startHumanTakeover(id, { registryEnv: env, env });
-
-    await expect(
-      endHumanTakeover(handle, {
-        registryEnv: env,
-        env,
-        reason: "return",
-        keepLeaseOnHookFailure: true,
-        beforeRelease: async () => {
-          throw new Error("cdp supervisor busy");
-        },
-      }),
-    ).rejects.toThrow("cdp supervisor busy");
-
-    // Lease must remain on disk so the watchdog can retry restoration once TTL expires.
-    expect((await readHumanLease(id, env))?.leaseId).toBe(handle.leaseId);
-
-    await expireLease(id);
-    let restoredWhileLeaseHeld = false;
-    await runTakeoverWatchdogLoop({
-      sessionId: id,
-      leaseId: handle.leaseId,
-      registryEnv: env,
-      pollIntervalMs: 10,
-      beforeRelease: async () => {
-        restoredWhileLeaseHeld = (await readHumanLease(id, env))?.leaseId === handle.leaseId;
-      },
-    });
-    expect(restoredWhileLeaseHeld).toBe(true);
-    expect(await readHumanLease(id, env)).toBeUndefined();
-  });
-
-  it("restores DevTools on VNC startup rollback and arms watchdog recovery if restoration fails (#369)", async () => {
+  it("releases the lease on clean VNC startup rollback (#369)", async () => {
     const port = await freeLoopbackPort();
     const occupied = await startVnc({
       display: ":42",
@@ -1186,93 +1005,27 @@ describe("takeover hooks (#380)", () => {
       viewOnly: false,
     });
     try {
-      // 1. Rollback succeeds: restores DevTools and releases the lease cleanly.
       const id1 = await createDesktop({ vncPort: port });
-      const rollbackOk = vi.fn(async () => {});
       const armedOk = vi.fn();
       await expect(
         startHumanTakeover(id1, {
           registryEnv: env,
           env,
-          afterLease: async () => {},
-          rollbackAfterLease: rollbackOk,
           onRollbackFailed: armedOk,
         }),
       ).rejects.toThrow();
-      expect(rollbackOk).toHaveBeenCalledTimes(1);
       expect(armedOk).not.toHaveBeenCalled();
       expect(await readHumanLease(id1, env)).toBeUndefined();
-
-      // 2. Rollback fails: keeps the lease on disk (with vncPending cleared) and arms watchdog.
-      const id2 = await createDesktop({ vncPort: port });
-      const armedFail = vi.fn();
-      await expect(
-        startHumanTakeover(id2, {
-          registryEnv: env,
-          env,
-          afterLease: async () => {},
-          rollbackAfterLease: async () => {
-            throw new Error("cdp restore failed during rollback");
-          },
-          onRollbackFailed: armedFail,
-        }),
-      ).rejects.toThrow();
-      expect(armedFail).toHaveBeenCalledTimes(1);
-      const retained = await readHumanLease(id2, env);
-      expect(retained).toBeDefined();
-      expect(retained?.vncPending).toBeUndefined();
-      await releaseHumanLease(id2, retained!.leaseId, env);
     } finally {
       await stopPid(occupied.pid);
     }
   });
 
-  it("routes afterLease handoff errors through rollback and keeps recovery armed if restore fails (#369)", async () => {
-    const id1 = await createDesktop({ vncPort: await freeLoopbackPort() });
-    const rollbackOk = vi.fn(async () => {});
-    const armedOk = vi.fn();
-    await expect(
-      startHumanTakeover(id1, {
-        registryEnv: env,
-        env,
-        afterLease: async () => {
-          throw new Error("plain handoff timed out after switch");
-        },
-        rollbackAfterLease: rollbackOk,
-        onRollbackFailed: armedOk,
-      }),
-    ).rejects.toThrow("plain handoff timed out after switch");
-    expect(rollbackOk).toHaveBeenCalledTimes(1);
-    expect(armedOk).not.toHaveBeenCalled();
-    expect(await readHumanLease(id1, env)).toBeUndefined();
-
-    const id2 = await createDesktop({ vncPort: await freeLoopbackPort() });
-    const armedFail = vi.fn();
-    await expect(
-      startHumanTakeover(id2, {
-        registryEnv: env,
-        env,
-        afterLease: async () => {
-          throw new Error("plain handoff failed after switch");
-        },
-        rollbackAfterLease: async () => {
-          throw new Error("cdp restore unavailable");
-        },
-        onRollbackFailed: armedFail,
-      }),
-    ).rejects.toThrow("plain handoff failed after switch");
-    expect(armedFail).toHaveBeenCalledTimes(1);
-    const retained = await readHumanLease(id2, env);
-    expect(retained).toBeDefined();
-    await releaseHumanLease(id2, retained!.leaseId, env);
-  });
-
-  it("keeps the lease, records the partial VNC PID, skips DevTools restore, and arms watchdog when VncStartError shutdown is unconfirmed (#369)", async () => {
+  it("keeps the lease, records the partial VNC PID, and arms watchdog when VncStartError shutdown is unconfirmed (#369)", async () => {
     // Replace fake x11vnc with one that exits immediately without binding so startVnc fails fast.
     const script = path.join(binDir, "x11vnc");
     await fs.promises.writeFile(script, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const id = await createDesktop({ vncPort: await freeLoopbackPort() });
-    const rollbackHook = vi.fn(async () => {});
     const armed = vi.fn();
     // Simulate unconfirmed shutdown both inside startVnc (`stopOwnedDaemonGroup`)
     // and during startup rollback (`stopProcessGroupVerified`).
@@ -1283,13 +1036,10 @@ describe("takeover hooks (#380)", () => {
       startHumanTakeover(id, {
         registryEnv: env,
         env,
-        afterLease: async () => {},
-        rollbackAfterLease: rollbackHook,
         onRollbackFailed: armed,
       }),
     ).rejects.toThrow();
 
-    expect(rollbackHook).not.toHaveBeenCalled();
     expect(armed).toHaveBeenCalledTimes(1);
     const retained = await readHumanLease(id, env);
     expect(retained?.vncPid).toBeTypeOf("number");
@@ -1310,7 +1060,6 @@ describe("takeover hooks (#380)", () => {
       startHumanTakeover(id, {
         registryEnv: env,
         env,
-        afterLease: async () => {},
         onRollbackFailed: armed,
       }),
     ).rejects.toThrow();
@@ -1327,25 +1076,20 @@ describe("takeover hooks (#380)", () => {
     expect(retained?.vncPid).toBeUndefined();
 
     await expireLease(id);
-    const skippedBeforeRelease = vi.fn(async () => {});
     // Without the verified unstoppedVnc identity, unrelated stale recovery must refuse to clear the lease.
     await expect(
-      recoverStaleHumanLease(id, env, { beforeRelease: skippedBeforeRelease }),
+      recoverStaleHumanLease(id, env),
     ).rejects.toThrow(/not confirmed on disk/);
-    expect(skippedBeforeRelease).not.toHaveBeenCalled();
     expect((await readHumanLease(id, env))?.leaseId).toBe(armedRef.leaseId);
 
-    // The armed watchdog carrying unstoppedVnc verifies shutdown, restores DevTools, and clears the lease.
-    const watchdogRestore = vi.fn(async () => {});
+    // The armed watchdog carrying unstoppedVnc verifies shutdown and clears the lease.
     await runTakeoverWatchdogLoop({
       sessionId: id,
       leaseId: armedRef.leaseId,
       registryEnv: env,
       pollIntervalMs: 10,
       unstoppedVnc: armedRef.unstoppedVnc,
-      beforeRelease: watchdogRestore,
     });
-    expect(watchdogRestore).toHaveBeenCalledTimes(1);
     expect(await readHumanLease(id, env)).toBeUndefined();
   });
 
@@ -1371,17 +1115,12 @@ describe("takeover hooks (#380)", () => {
     expect((await getSession(id, env))?.desktop?.vncPid).toBeUndefined();
 
     await expireLease(id);
-    let vncAliveDuringRestore = true;
     await runTakeoverWatchdogLoop({
       sessionId: id,
       leaseId: retained!.leaseId,
       registryEnv: env,
       pollIntervalMs: 10,
-      beforeRelease: async () => {
-        vncAliveDuringRestore = isPidAlive(vncPid);
-      },
     });
-    expect(vncAliveDuringRestore).toBe(false);
     expect(isPidAlive(vncPid)).toBe(false);
     expect(await readHumanLease(id, env)).toBeUndefined();
   });
@@ -1481,17 +1220,14 @@ process.on("SIGTERM", () => {
       // Agent input must remain blocked while the dead owner's writable VNC is unresolved.
       await expect(withAgentPermit(id, env, async () => "ran")).rejects.toThrow(HumanControlActiveError);
 
-      // Watchdog recovery stops the entire gate+x11vnc process group, restores DevTools, and clears the lease.
-      const beforeRelease = vi.fn(async () => {});
+      // Watchdog recovery stops the entire gate+x11vnc process group and clears the lease.
       await runTakeoverWatchdogLoop({
         sessionId: id,
         leaseId: lease!.leaseId,
         registryEnv: env,
         pollIntervalMs: 10,
-        beforeRelease,
       });
 
-      expect(beforeRelease).toHaveBeenCalledTimes(1);
       expect(isPidAlive(lease!.vncPid!)).toBe(false);
       expect(isPidAlive(x11vncPid)).toBe(false);
       expect(await readHumanLease(id, env)).toBeUndefined();
@@ -1500,7 +1236,7 @@ process.on("SIGTERM", () => {
     }
   });
 
-  it("recovers cleanly via watchdog when SIGKILL hits after afterLease and before gate PID registration (#369)", async () => {
+  it("recovers cleanly via watchdog when SIGKILL hits after acquisition and before gate PID registration (#369)", async () => {
     const port = await freeLoopbackPort();
     const stoppingMarker = path.join(root, "ro-vnc-stopping");
     const writableMarker = path.join(root, "writable-vnc-spawned");
@@ -1573,7 +1309,6 @@ process.on("SIGTERM", () => {
            registryEnv: process.env,
            env: process.env,
            ttlMs: 10000,
-           afterLease: async () => {},
          });`,
       ],
       {
@@ -1625,16 +1360,13 @@ process.on("SIGTERM", () => {
       expect(lease?.vncPid).toBeUndefined();
       expect(lease?.vncPending).toBeUndefined();
 
-      // Watchdog recovery restores DevTools, clears the lease, and admits agent input.
-      const beforeRelease = vi.fn(async () => {});
+      // Watchdog recovery clears the lease and admits agent input.
       await runTakeoverWatchdogLoop({
         sessionId: id,
         leaseId: lease!.leaseId,
         registryEnv: env,
         pollIntervalMs: 10,
-        beforeRelease,
       });
-      expect(beforeRelease).toHaveBeenCalledTimes(1);
       expect(await readHumanLease(id, env)).toBeUndefined();
 
       let agentRan = false;

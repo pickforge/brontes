@@ -8,9 +8,9 @@ import { findOnPath } from "@pickforge/lab-desktop-linux";
 
 /**
  * Container isolation for browser sessions (#621). The host keeps the
- * session's Xvfb, x11vnc, native viewer, human lease and DevTools supervisor.
- * Only Chrome runs in a container. The container sees one X socket, the
- * session profile and an ICC-disabled bridge network.
+ * session's Xvfb, x11vnc, native viewer, human lease and browser supervisor.
+ * The container sees one X socket, the session profile, the read-only
+ * extension and native host, and an ICC-disabled bridge network.
  *
  * `seccomp.json` is moby/profiles seccomp v0.3.0 `default.json` with one
  * added rule that allows `clone`, `unshare` and `chroot`. Chrome needs them
@@ -52,13 +52,13 @@ const IMAGE_BUILD_TIMEOUT_MS = 15 * 60_000;
 
 /** What the supervisor needs to start one browser container. */
 export interface BrowserContainerSpec {
-  /** Each launch is named `<namePrefix>-<n>`, so a killed client's container can be removed. */
+  /** Prefix for the session container name. */
   namePrefix: string;
   /** `key=value` label on every container of the session; the supervisor finds them by it. */
   label: string;
   /** Host profile directory, mounted at {@link CONTAINER_PROFILE_DIR}. */
   profileDir: string;
-  /** `docker run` options after `run --rm [-i] --name <name>`, ending with the image. */
+  /** `docker run` options after `run --rm --name <name>`, ending with the image. */
   runArgs: string[];
 }
 
@@ -242,8 +242,10 @@ export function xDisplaySocket(display: string): string {
 
 function bindMount(source: string, target: string): string {
   // `--mount` is CSV split on commas and `=`; refuse paths it would misread.
-  if (!path.isAbsolute(source) || /[,="\n]/.test(source)) {
-    throw new Error(`Container isolation cannot mount this path: ${JSON.stringify(source)}`);
+  for (const value of [source, target]) {
+    if (!path.isAbsolute(value) || /[,="\n]/.test(value)) {
+      throw new Error(`Container isolation cannot mount this path: ${JSON.stringify(value)}`);
+    }
   }
   return `type=bind,source=${source},target=${target}`;
 }
@@ -255,6 +257,8 @@ export interface BrowserContainerSpecOptions {
   contextDir: string;
   image: string;
   network: string;
+  /** Session extension and native messaging host, mounted read-only. */
+  extraBinds?: readonly { source: string; target: string }[];
   uid?: number;
   gid?: number;
 }
@@ -267,7 +271,7 @@ export function buildBrowserContainerSpec(opts: BrowserContainerSpecOptions): Br
   const gid = opts.gid ?? os.userInfo().gid;
   const runArgs = [
     "--init",
-    // The DevTools pipe is the container's stdout; keep page data out of Docker's logs.
+    // Keep browser diagnostics out of Docker's logs.
     "--log-driver=none",
     "--label",
     `${CONTAINER_SESSION_LABEL}=${opts.sessionId}`,
@@ -293,6 +297,7 @@ export function buildBrowserContainerSpec(opts: BrowserContainerSpecOptions): Br
     bindMount(xDisplaySocket(opts.display), "/tmp/.X11-unix/X0"),
     "--mount",
     bindMount(opts.profileDir, CONTAINER_PROFILE_DIR),
+    ...(opts.extraBinds ?? []).flatMap(({ source, target }) => ["--mount", `${bindMount(source, target)},readonly`]),
     opts.image,
   ];
   return {

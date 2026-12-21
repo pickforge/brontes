@@ -48,10 +48,10 @@ function copySupervisorScript(): void {
     path.join(packageDir, "..", "browser", "src", "egress-bridge-main.js"),
     path.join(packageDir, "dist", "egress-bridge-main.js"),
   );
-  fs.copyFileSync(
-    path.join(packageDir, "..", "browser", "src", "pickforge-pipe-shim"),
-    path.join(packageDir, "dist", "pickforge-pipe-shim"),
-  );
+  for (const file of ["extension", "native.cjs", "extension-broker.mjs"]) {
+    fs.cpSync(path.join(packageDir, "..", "browser", "src", file),
+      path.join(packageDir, "dist", file), { recursive: true });
+  }
 }
 
 /**

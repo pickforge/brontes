@@ -141,6 +141,8 @@ describe.skipIf(!hasXvfb)("built CLI browser lifecycle", () => {
         ),
       ) as Record<string, string>;
       expect(chromeEnv.SECRET_TOKEN).toBeUndefined();
+      const argv = JSON.parse(fs.readFileSync(path.join(session.profileDir, "fake-chrome-argv.json"), "utf8"));
+      expect(argv).not.toEqual(expect.arrayContaining([expect.stringMatching(/^--?(remote-debugging|enable-automation)/)]));
 
       const statusResult = await runCli([
         "session",
@@ -205,7 +207,8 @@ describe.skipIf(!hasXvfb)("built CLI browser lifecycle", () => {
       );
       // This test covers noVNC even when CI installs the real native viewer.
       writeExecutable(path.join(binDir, "pickforge-viewer"), "#!/bin/sh\nexit 1\n");
-      // The viewer prefers "chromium"; this fake shadows any real one.
+      // Keep the lab browser separate from the viewer's short-lived launcher.
+      env.PICKFORGE_CHROME_BIN = path.join(binDir, "google-chrome-stable");
       writeExecutable(
         path.join(binDir, "chromium"),
         `#!${process.execPath}\nprocess.stdout.write("ignored viewer output\\n");\n`,

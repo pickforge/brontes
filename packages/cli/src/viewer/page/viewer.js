@@ -707,7 +707,7 @@ function buildCurrentEditPayload(demoId, extra) {
   };
 }
 
-// One target listing at a time: it holds the session's single CDP slot.
+// Keep only one tab request in flight.
 let targetsLoading = null;
 function loadTargets() {
   targetsLoading ??= loadLearnState(true).finally(() => { targetsLoading = null; });

@@ -29,20 +29,6 @@ interface ForwardedCall {
 }
 
 /**
- * Agent permits for DevTools relay calls (pickforge/pickforge#454). Each
- * forwarded `tools/call` holds a permit until the child answers it, so
- * session teardown waits for relay calls before it stops Chrome.
- *
- * DevTools calls can outlast the 5 s drains of takeover and the reaper, so
- * the gate watches the session while a call is unanswered. When teardown
- * closes input, `inputClosed` resolves and the relay stops its child. When a
- * human lease appears, the gate releases its permits at once so takeover can
- * drain. That call can still finish during human control, as before.
- *
- * A call the client cancels gets no response, but the child may still run it,
- * so it keeps its permit until the relay ends, input closes or a lease appears.
- */
-/**
  * Takeover quiescence phase observed by the DevTools permit gate (#631).
  * Tracks transitions during call admission and active permit drain; call
  * `syncState()` for an on-demand lease check when the gate is idle.
@@ -61,11 +47,11 @@ export interface DevtoolsPermitGate {
   syncState(): Promise<TakeoverQuiescenceState>;
   /** Run last, after every other intercept: a pass forwards the call. */
   intercept: JsonRpcIntercept;
-  /** Release the permit of the call that a child response answers. */
+  /** Release the permit of the call that a response answers. */
   release(message: JsonRpcMessage): Promise<void>;
   /** Resolves when session input closes while a forwarded call is unanswered. */
   readonly inputClosed: Promise<void>;
-  /** Session-ended errors for every unanswered call. Call after the child's output settled. */
+  /** Session-ended errors for every unanswered call. Call after pending operations settle. */
   takeUnanswered(): JsonRpcMessage[];
   /** Release every held permit and stop watching. Idempotent; resolves once every release finished. */
   close(): Promise<void>;
@@ -259,7 +245,7 @@ class PermitGate implements DevtoolsPermitGate {
 
   private async watch(): Promise<void> {
     // Watch while any call is unanswered, even after takeover released its
-    // permit, so teardown still stops the child of a call that outlived it.
+    // permit, so teardown can still signal closed input.
     while (!this.closed && !this.inputWasClosed && this.calls.size > 0) {
       await delay(this.watchMs, undefined, { ref: false });
       await this.checkSession().catch(() => {});

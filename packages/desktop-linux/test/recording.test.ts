@@ -107,7 +107,7 @@ it("rejects a malformed session id before it reaches a path", async () => {
 });
 
 it.each([
-  ["browser", { type: "browser" as const }, /DevTools screencast path \(#233\)/],
+  ["browser", { type: "browser" as const }, /Use browser screenshots/],
   ["writable VNC", { desktop: { display: ":2992", vncControl: true } }, /writable VNC \(--vnc-control\)/],
 ])("start refuses a %s session", async (_name, overrides, message) => {
   const record = await core.createSession({ type: "desktop", status: "running", projectDir: root,

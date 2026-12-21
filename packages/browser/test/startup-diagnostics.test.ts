@@ -2,17 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { formatChromeStartupDiagnostics } from "../src/startup-diagnostics.js";
+import { browserLogTail } from "../src/startup-diagnostics.js";
 
 const MAX_LOG_TAIL_BYTES = 8 * 1024;
 
 let tmp: string;
-let endpointFile: string;
 let logPath: string;
 
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pf-chrome-diagnostics-"));
-  endpointFile = path.join(tmp, "cdp-endpoint");
   logPath = path.join(tmp, "daemon-logs", "actual-chrome.log");
   fs.mkdirSync(path.dirname(logPath));
 });
@@ -21,19 +19,7 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-function diagnostics(
-  reason: "exited" | "timeout" = "timeout",
-  published = false,
-): string {
-  return formatChromeStartupDiagnostics({
-    endpointFile,
-    logPath,
-    reason,
-    published,
-  });
-}
-
-describe("formatChromeStartupDiagnostics", () => {
+describe("browserLogTail", () => {
   it("includes only a bounded, redacted log tail", () => {
     fs.writeFileSync(
       logPath,
@@ -41,7 +27,7 @@ describe("formatChromeStartupDiagnostics", () => {
         "startup failed GITHUB_TOKEN=secret-value\n",
     );
 
-    const output = diagnostics();
+    const output = browserLogTail(logPath);
 
     expect(output).not.toContain("discarded-prefix");
     expect(output).not.toContain("secret-value");
@@ -63,7 +49,7 @@ describe("formatChromeStartupDiagnostics", () => {
       `discarded-prefix${secretLine.slice(0, cut)}${remainder}${safeLine}${padding}`,
     );
 
-    const output = diagnostics();
+    const output = browserLogTail(logPath);
 
     expect(output).not.toContain(leakedFragment);
     expect(output).toContain("safe diagnostic after secret");

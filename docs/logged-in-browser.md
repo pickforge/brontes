@@ -5,8 +5,10 @@ profile, handing control to a person for login or 2FA, and resuming after contro
 
 ## 1. Create (or reuse) a browser session with a named profile
 
-Named profiles keep cookies, local storage, and site sessions across runs under
+Host and sandbox profiles keep cookies, local storage, and site sessions across runs under
 `~/.pickforge/lab/profiles/<name>` (mode `0700`, names match `[a-z0-9][a-z0-9-]{0,31}`).
+
+Container profiles use `container-profiles/<name>` in the lab home and keep logins separate.
 
 CLI:
 
@@ -29,11 +31,20 @@ Inspect profiles and see which session holds one:
 - CLI: `pickforge-lab profile list [--json]`
 - MCP: `profile_list` (read-only; delete via CLI `pickforge-lab profile delete <name>`)
 
-Attach DevTools to the project's single live browser session through the relay:
+Start the browser MCP server with one live Chromium session in the project.
+The command keeps its compatibility name. Page tools use the Brontes extension
+without remote debugging.
 
 ```sh
 pickforge-lab browser devtools-mcp
 ```
+
+From `about:blank`, use `new_page` with an HTTP(S) URL. Call `list_pages` and
+pass the desired `pageId` to `select_page`. Confirm the active tab with `get_tab_id`.
+Use Control in the Brontes PiP to answer browser dialogs or choose files. Switch
+back to Watch when done. Page tools cannot run arbitrary scripts, emulate a device,
+run Lighthouse audits or collect DevTools performance traces.
+If the extension is unavailable, use desktop input and screenshots in the same session.
 
 ## 2. Ensure the human has a viewer
 
@@ -82,15 +93,15 @@ step:
 
 ### What happens on a browser session during takeover
 
-1. Pickforge closes the DevTools-attached Chrome cleanly so open tabs save, then reopens
-   the profile in plain Chrome (without `--remote-debugging-*`) so identity providers like
-   Google allow sign-in.
-2. While the human holds control, the viewer forwards input. Clicking **Paste** types host
-   clipboard text (passwords or one-time codes) directly into the session without copying
-   it into logs, evidence, or the session clipboard.
-3. When the human clicks **Return control** (or closes the viewer), Pickforge releases
-   held keys and buttons, reopens the profile under DevTools with its saved tabs, captures
-   a fresh desktop screenshot, and returns from `request_takeover`.
+Watch and Control share one browser from launch. Switching modes does not reload the
+page or restart the browser. Recreate legacy sessions that used remote debugging
+before taking control.
+
+While the human holds control, agent page tools pause. The viewer forwards input.
+**Paste** types host clipboard text into the session without copying it into logs,
+evidence or the session clipboard. Hide sensitive information before returning control.
+When the human returns control or closes the viewer, Brontes releases held keys and
+buttons and captures a fresh screenshot if control has ended.
 
 ### Continue after control returns
 
@@ -102,18 +113,14 @@ A completed browser takeover returns:
   "sessionId": "<id>",
   "outcome": "returned",
   "heldMs": 18420,
-  "browserRelaunched": true,
   "screenshot": { "path": "...", "width": 1280, "height": 720, "..." : "..." }
 }
 ```
 
 1. Inspect the returned `screenshot` (also attached as inline image content) to check the
    current screen state.
-2. Because `browserRelaunched` is `true`, Chrome restarted when DevTools reattached. **List
-   pages again** via Chrome DevTools before using any prior page or target handle. Do the
-   same after any browser handoff that may have granted control, including `viewer_closed`
-   (when the user closed the viewer to end control) or a `takeover_wait` that started after
-   the lease ended and therefore omits `browserRelaunched`.
+2. The person may have changed tabs or navigated. Call `list_pages`, select the
+   intended tab and use `take_snapshot` for fresh element UIDs before acting.
 
 ## 4. Cases every agent must handle
 
@@ -130,59 +137,34 @@ person:
 - If the human still holds control when `request_takeover` or `takeover_wait` returns
   `timeout` or `cancelled`, `screenshot` is `null`.
 - Call `takeover_wait` (or `takeover_status`) to wait until control ends before resuming,
-  then list DevTools pages again (even if `takeover_wait` omits `browserRelaunched`).
+  then check the active page again.
 
 ### `viewer_closed`
 
-The viewer exited before control completed or before the human took control. Closing the
-viewer during control still releases the lease and reopens Chrome under DevTools. Check
-`screenshot` (present when no lease remains active) and `takeover_status`, list DevTools
-pages again before reusing handles, and if sign-in is still needed, ask the user to run
-`pickforge-lab watch --session <id>`.
+Check `takeover_status` and any returned `screenshot`. If the person closed the viewer
+during control, Brontes releases the lease. Check the active page before resuming.
+If sign-in is still needed, ask the user to run `pickforge-lab watch --session <id>`.
 
 ### Human takes control without an agent request
 
-A viewer can click **Take control** (or run `pickforge-lab watch --session <id> --control`)
+A person can select **Control** (or run `pickforge-lab watch --session <id> --control`)
 at any time:
 
-- Your next desktop input, launch, exec, screenshot, wait, or DevTools relay call fails
+- Your next desktop input, launch, exec, screenshot, wait, or browser tool call fails
   closed with a busy error.
 - Call `takeover_status` to confirm control is active, or `takeover_wait` to wait for
   return.
-- When control ends, `takeover_wait` returns `outcome: "returned"`, `heldMs`,
-  `browserRelaunched: true` (if it observed an active browser lease), and a fresh
-  `screenshot`. Always list DevTools pages again before resuming because Chrome may have
-  relaunched right before `takeover_wait` ran.
+- After control returns, inspect the fresh `screenshot` and confirm the active tab.
 
 ### Profile already in use
 
-Only one live session can hold a named profile at a time. Creating a second browser session
+Each profile store allows one live session per named profile. Creating a second browser session
 with the same `profile` fails and names the holding session:
 
 - Call `profile_list` (or `pickforge-lab profile list`) to inspect the holder.
 - Reuse that live session or destroy it (`session_destroy` /
   `pickforge-lab session destroy --session <id>`) first. Named profiles survive teardown
   and crash recovery.
-
-### Site logs out when DevTools reattaches
-
-If a site invalidates the session as soon as Chrome reopens with remote debugging, switch
-to a desktop session running plain Chrome:
-
-1. Destroy the browser session so no other Chrome holds the profile.
-2. Create a `desktop` session with `--viewer` and launch plain Chrome on the same profile
-   directory, keeping the password-store flags so later browser sessions can read its
-   cookies:
-
-   ```sh
-   pickforge-lab desktop launch --session <id> --wait-window Chrome -- google-chrome-stable \
-     --user-data-dir="${PICKFORGE_HOME:-$HOME/.pickforge/lab}/profiles/<name>" \
-     --no-first-run --no-default-browser-check \
-     --password-store=basic --use-mock-keychain <url>
-   ```
-
-3. Call `request_takeover`, then drive the site with `desktop_click`, `desktop_type`,
-   `desktop_key`, and `desktop_screenshot`.
 
 ## 5. Rules and safety boundaries
 
@@ -191,7 +173,7 @@ to a desktop session running plain Chrome:
   notifications and is recorded in evidence. Have the human type secrets directly or use
   the native viewer's **Paste** button.
 - **Screenshots and waits fail closed during control.** While a human lease is live,
-  `desktop_screenshot`, `desktop_wait`, desktop input/launch/exec, and the DevTools relay
+  `desktop_screenshot`, `desktop_wait`, desktop input/launch/exec, and browser tools
   all fail with a busy error. Only metadata and coordination tools (`takeover_status`,
   `takeover_wait`, `request_takeover`, `desktop_windows`) succeed.
 - **Keep high-value personal accounts out of agent profiles.** Profiles use Chrome's basic

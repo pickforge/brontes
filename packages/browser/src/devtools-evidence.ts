@@ -70,6 +70,7 @@ const SUPPORTED_TOOL_NAMES: Readonly<Record<string, true>> = {
   press_key: true,
   reload_extension: true,
   resize_page: true,
+  scroll: true,
   screencast_start: true,
   screencast_stop: true,
   navigate: true,
@@ -967,7 +968,7 @@ function redactStructuredString(value: string, depth = 0): string {
   return redactSecrets(afterTruncatedEscaped);
 }
 
-function redactStructuredValue(
+export function redactStructuredValue(
   value: unknown,
   seen: Set<object> = new Set(),
   depth = 0,

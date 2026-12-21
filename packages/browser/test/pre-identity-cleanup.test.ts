@@ -163,7 +163,7 @@ async function setUpStalledFakeChrome(): Promise<EnvLike> {
   const home = path.join(root, "home");
   const binDir = path.join(root, "bin");
   fs.mkdirSync(home, { recursive: true });
-  // "stall" never exits and never publishes a DevTools port on its own, so it
+  // "stall" never exits and never maps a window on its own, so it
   // stays alive for the full identity-wait window like a real Chrome would,
   // and only our teardown code can end it.
   writeFakeChrome(binDir, "stall");

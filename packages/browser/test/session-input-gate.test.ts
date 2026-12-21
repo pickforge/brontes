@@ -20,8 +20,6 @@ vi.mock("@pickforge/lab-desktop-linux", async (original) => {
   return { ...actual, startXvfb: vi.fn(async () => ({ display: ":2993", pid: XVFB_PID, startTimeTicks: 321, logPath: "/fake/xvfb.log", width: 1280, height: 800 })) };
 });
 vi.mock("../src/detect.js", () => ({ requireChromeBinary: () => "/fake/chrome" }));
-vi.mock("../src/devtools.js", () => ({ waitForCdpEndpoint: vi.fn(), readDevToolsBrowserVersion: vi.fn() }));
-import { waitForCdpEndpoint } from "../src/devtools.js";
 import { createBrowserSession, destroyBrowserSession, teardownBrowserSession } from "../src/session.js";
 
 let home: string;
@@ -35,6 +33,16 @@ afterEach(() => {
   vi.restoreAllMocks();
   fs.rmSync(home, { recursive: true, force: true });
 });
+function failBrowserStartup(failure: () => Promise<never>) {
+  const update = core.updateSession;
+  const spy = vi.spyOn(core, "updateSession").mockImplementation(async (id, patch, registry) => {
+    const record = await update(id, patch, registry);
+    if (patch.browser === undefined) return record;
+    spy.mockRestore();
+    return failure();
+  });
+}
+
 function watchClosure() {
   let closed!: () => void;
   const promise = new Promise<void>((resolve) => { closed = resolve; });
@@ -83,11 +91,11 @@ it("a drain timeout preserves Chrome and the display for a reaper retry", async 
 
 it.each([false, true])("startup rollback preserves resources until input drains, timeout=%s", async (timeout) => {
   let permit!: core.AgentPermit;
-  vi.mocked(waitForCdpEndpoint).mockImplementationOnce(async () => {
+  failBrowserStartup(async () => {
     const [record] = await core.listSessions(env);
     await core.updateSession(record!.id, { status: "running" }, env);
     permit = await core.acquireAgentPermit(record!.id, env);
-    throw new Error("CDP startup failed");
+    throw new Error("Chrome startup failed");
   });
   if (timeout) {
     const stop = core.stopSessionAgentInput;
@@ -95,7 +103,7 @@ it.each([false, true])("startup rollback preserves resources until input drains,
   }
   const closed = watchClosure();
   const creating = createBrowserSession({ projectDir: home, registryEnv: env });
-  const failed = expect(creating).rejects.toThrow("CDP startup failed");
+  const failed = expect(creating).rejects.toThrow("Chrome startup failed");
   await closed;
   expect(core.stopProcessGroupVerified).not.toHaveBeenCalled();
   if (timeout) {
@@ -111,7 +119,7 @@ it.each([false, true])("startup rollback preserves resources until input drains,
 });
 
 it("browser rollback releases its own startup permit before draining", async () => {
-  vi.mocked(waitForCdpEndpoint).mockImplementationOnce(async () => {
+  failBrowserStartup(async () => {
     const [record] = await core.listSessions(env);
     expect(fs.readdirSync(path.join(core.sessionDataDir(record!.id, env), "permits"))).toHaveLength(1);
     throw new Error("own startup failed");

@@ -14,15 +14,11 @@
     }
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --clean && node -e \"require('node:fs').copyFileSync('src/supervisor-main.js','dist/supervisor-main.js');require('node:fs').copyFileSync('src/egress-bridge-main.js','dist/egress-bridge-main.js');require('node:fs').copyFileSync('src/pickforge-pipe-shim','dist/pickforge-pipe-shim');require('node:fs').cpSync('src/browser-container','dist/browser-container',{recursive:true})\""
+    "build": "tsup src/index.ts --format esm --dts --clean && node -e \"require('node:fs').copyFileSync('src/supervisor-main.js','dist/supervisor-main.js');require('node:fs').copyFileSync('src/egress-bridge-main.js','dist/egress-bridge-main.js');for(const file of ['extension','native.cjs','extension-broker.mjs']) require('node:fs').cpSync('src/'+file,'dist/'+file,{recursive:true});require('node:fs').cpSync('src/browser-container','dist/browser-container',{recursive:true})\""
   },
   "dependencies": {
     "@pickforge/lab-core": "*",
-    "@pickforge/lab-desktop-linux": "*",
-    "chrome-devtools-mcp": "1.5.0",
-    "ws": "8.23.0"
+    "@pickforge/lab-desktop-linux": "*"
   },
-  "devDependencies": {
-    "@types/ws": "8.18.2"
-  }
+  "devDependencies": {}
 }

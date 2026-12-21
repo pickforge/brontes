@@ -1,8 +1,6 @@
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { WebSocketServer } from "ws";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   acquireHumanLease,
@@ -13,7 +11,6 @@ import {
 import {
   buildCamoufoxSandboxCommand,
   chunkCamoufoxConfigEnv,
-  createChromiumCdpDriver,
   detectCamoufoxBinary,
   requireCamoufoxBinary,
   writeCamoufoxEgressPrefs,
@@ -191,44 +188,6 @@ describe("browser engines and takeover quiescence", () => {
     expect(() => writeCamoufoxEgressPrefs(profileDir, 1080)).toThrow(/has its own user.js/);
     writeCamoufoxEgressPrefs(profileDir, undefined);
     expect(fs.readFileSync(userJs, "utf8")).toBe('user_pref("custom", true);\n');
-  });
-
-  it("drives a protocol-neutral Chromium CDP session over Unix socket", async () => {
-    const socketPath = path.join(tmp, "cdp.sock");
-    const server = http.createServer();
-    const wss = new WebSocketServer({ server });
-    let navigatedUrl = "";
-    wss.on("connection", (ws) => {
-      ws.on("message", (raw) => {
-        const msg = JSON.parse(String(raw)) as { id: number; method: string; params?: Record<string, unknown> };
-        if (msg.method === "Target.getTargets") {
-          ws.send("not-valid-json");
-          ws.send(JSON.stringify({ id: msg.id, result: { targetInfos: [{ type: "page", targetId: "p1" }] } }));
-        } else if (msg.method === "Target.attachToTarget") {
-          ws.send(JSON.stringify({ id: msg.id, result: { sessionId: "s1" } }));
-        } else if (msg.method === "Page.navigate") {
-          navigatedUrl = String(msg.params?.url ?? "");
-          ws.send(JSON.stringify({ id: msg.id, result: { frameId: "f1" } }));
-        } else if (msg.method === "Runtime.evaluate") {
-          const expr = String(msg.params?.expression ?? "");
-          ws.send(JSON.stringify({ id: msg.id, result: { result: { value: expr === "document.title" ? "Example" : 42 } } }));
-        }
-      });
-    });
-    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
-    try {
-      const driver = await createChromiumCdpDriver(socketPath, "/devtools/browser/test");
-      expect(driver.engine).toBe("chromium");
-      expect(driver.protocol).toBe("cdp");
-      await driver.navigate("https://example.com");
-      expect(navigatedUrl).toBe("https://example.com");
-      expect(await driver.title()).toBe("Example");
-      expect(await driver.evaluate<number>("40 + 2")).toBe(42);
-      await driver.close();
-    } finally {
-      wss.close();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
   });
 
   it("tracks AGENT -> DRAINING -> HUMAN -> RELEASING -> AGENT takeover quiescence", async () => {

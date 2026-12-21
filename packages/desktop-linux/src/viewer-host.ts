@@ -299,12 +299,10 @@ async function requireViewerDisplay(sessionId: string, env: EnvLike): Promise<vo
 async function requireFreeLeaseLocked(
   sessionId: string,
   env: EnvLike,
-  beforeStaleRelease?: (sessionId: string) => Promise<void>,
 ): Promise<void> {
   const record = await getSession(sessionId, env);
   if (record !== undefined) {
-    const recoverOpts = beforeStaleRelease === undefined ? undefined : { beforeRelease: beforeStaleRelease };
-    await recoverStaleTakeoverLocked(sessionId, record, env, recoverOpts);
+    await recoverStaleTakeoverLocked(sessionId, record, env);
   }
   const lease = await checkHumanLeaseBusy(sessionId, env);
   if (lease !== undefined) throw new HumanLeaseHeldError(lease);
@@ -337,10 +335,8 @@ async function recoverReplacementLease(
   record: Awaited<ReturnType<typeof getSession>>,
   raw: string | undefined,
   env: EnvLike,
-  beforeStaleRelease?: (sessionId: string) => Promise<void>,
 ): Promise<boolean> {
-  const recoverOpts = beforeStaleRelease === undefined ? undefined : { beforeRelease: beforeStaleRelease };
-  if (record !== undefined) return (await recoverStaleTakeoverLocked(sessionId, record, env, recoverOpts)).recovered;
+  if (record !== undefined) return (await recoverStaleTakeoverLocked(sessionId, record, env)).recovered;
   if (raw !== undefined) return clearStaleHumanLease(sessionId, raw, env);
   return false;
 }
@@ -401,7 +397,6 @@ async function acquireVncControlReplacementGuard(
   replacing: NativeViewerHostIdentity,
   record: Awaited<ReturnType<typeof getSession>>,
   env: EnvLike,
-  beforeStaleRelease?: (sessionId: string) => Promise<void>,
 ): Promise<ReplacementGuard | undefined> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const permit: AgentPermit = await acquireAgentPermit(sessionId, env);
@@ -434,7 +429,7 @@ async function acquireVncControlReplacementGuard(
         return undefined;
       }
       await releaseAgentPermit(permit).catch(() => {});
-      const recovered = await recoverReplacementLease(sessionId, record, snapshot.raw, env, beforeStaleRelease);
+      const recovered = await recoverReplacementLease(sessionId, record, snapshot.raw, env);
       if (!recovered) {
         throw new Error(`Could not recover stale human lease while replacing viewer host for session ${sessionId}`);
       }
@@ -451,7 +446,6 @@ async function acquireLeaseReplacementGuard(
   replacing: NativeViewerHostIdentity,
   refreshed: Awaited<ReturnType<typeof getSession>>,
   env: EnvLike,
-  beforeStaleRelease?: (sessionId: string) => Promise<void>,
 ): Promise<ReplacementGuard | undefined> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const result = await tryAcquireReplacementReservation(sessionId, replacing, env);
@@ -462,7 +456,7 @@ async function acquireLeaseReplacementGuard(
         : { release: () => releaseHumanLease(sessionId, lease.leaseId, env).then(() => undefined, () => undefined) };
     }
     if (result.staleRaw !== undefined) {
-      const recovered = await recoverReplacementLease(sessionId, refreshed, result.staleRaw, env, beforeStaleRelease);
+      const recovered = await recoverReplacementLease(sessionId, refreshed, result.staleRaw, env);
       if (!recovered) {
         throw new Error(`Could not recover stale human lease while replacing viewer host for session ${sessionId}`);
       }
@@ -475,7 +469,6 @@ async function acquireReplacementReservationLocked(
   sessionId: string,
   replacing: NativeViewerHostIdentity,
   env: EnvLike,
-  beforeStaleRelease?: (sessionId: string) => Promise<void>,
 ): Promise<ReplacementGuard | undefined> {
   const existing = await readHumanLease(sessionId, env);
   if (existing !== undefined && !isHumanLeaseStale(existing)) {
@@ -488,12 +481,12 @@ async function acquireReplacementReservationLocked(
     return undefined;
   }
   const record = await getSession(sessionId, env);
-  await recoverReplacementLease(sessionId, record, undefined, env, beforeStaleRelease);
+  await recoverReplacementLease(sessionId, record, undefined, env);
   const refreshed = await getSession(sessionId, env);
   if (hasLiveWritableVnc(refreshed?.desktop)) {
-    return acquireVncControlReplacementGuard(sessionId, replacing, refreshed, env, beforeStaleRelease);
+    return acquireVncControlReplacementGuard(sessionId, replacing, refreshed, env);
   }
-  return acquireLeaseReplacementGuard(sessionId, replacing, refreshed, env, beforeStaleRelease);
+  return acquireLeaseReplacementGuard(sessionId, replacing, refreshed, env);
 }
 
 /**
@@ -507,10 +500,9 @@ async function withReplacementReservationLocked<T>(
   replacing: NativeViewerHostIdentity | undefined,
   env: EnvLike,
   action: () => Promise<T>,
-  beforeStaleRelease?: (sessionId: string) => Promise<void>,
 ): Promise<T> {
   if (replacing === undefined) return action();
-  const guard = await acquireReplacementReservationLocked(sessionId, replacing, env, beforeStaleRelease);
+  const guard = await acquireReplacementReservationLocked(sessionId, replacing, env);
   if (guard === undefined) return action();
   try {
     return await action();
@@ -539,11 +531,10 @@ async function prepareHostReplacementLocked(
   version: string,
   control: boolean,
   env: EnvLike,
-  beforeStaleRelease?: (sessionId: string) => Promise<void>,
 ): Promise<{ reusable?: NativeViewerHostIdentity; replacing?: NativeViewerHostIdentity }> {
   const previous = await findNativeViewerHost(sessionId, env);
   if (control) {
-    await requireFreeLeaseLocked(sessionId, env, beforeStaleRelease);
+    await requireFreeLeaseLocked(sessionId, env);
     // Hold the replacement guard through stopping any existing host so it cannot
     // take control between the free-lease check and shutdown, then release it
     // before spawning the new `--control` host (#371).
@@ -559,20 +550,17 @@ interface ViewerLaunch {
 }
 
 /** Start one detached host per session, using the caller's graphical environment. */
-export async function startNativeViewerHost(options: ViewerLaunch & {
-  beforeStaleRelease?: (sessionId: string) => Promise<void>;
-}): Promise<NativeViewerHostIdentity> {
+export async function startNativeViewerHost(options: ViewerLaunch): Promise<NativeViewerHostIdentity> {
   const env = options.env ?? process.env;
   sessionViewerDir(options.sessionId, env);
   return withSessionVncLock(options.sessionId, env, async () => {
     await requireViewerDisplay(options.sessionId, env);
     const { reusable, replacing } = await prepareHostReplacementLocked(
-      options.sessionId, options.version, options.control === true, env, options.beforeStaleRelease,
+      options.sessionId, options.version, options.control === true, env,
     );
     if (reusable !== undefined) return reusable;
     await withReplacementReservationLocked(options.sessionId, replacing, env, () =>
       clearStaleViewerFilesLocked(options.sessionId, env),
-      options.beforeStaleRelease,
     );
     return launchViewerLocked(options, env);
   });

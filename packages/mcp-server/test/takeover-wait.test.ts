@@ -84,7 +84,7 @@ describe("takeover_wait", () => {
     expect(fs.existsSync(captureLog)).toBe(false);
   });
 
-  it("marks a browser relaunch only for a browser session whose control returned", async () => {
+  it("returns control without reporting a browser relaunch", async () => {
     const desktop = await acquireHumanLease(id, env);
     const pendingDesktop = lab.client.callTool({ name: "takeover_wait", arguments: { session: id } });
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -98,6 +98,8 @@ describe("takeover_wait", () => {
     const pending = lab.client.callTool({ name: "takeover_wait", arguments: { session: id } });
     await new Promise((resolve) => setTimeout(resolve, 50));
     await releaseHumanLease(id, lease.leaseId, env);
-    expect(parseToolJson(await pending)).toMatchObject({ ok: true, outcome: "returned", browserRelaunched: true });
+    const returned = parseToolJson(await pending);
+    expect(returned).toMatchObject({ ok: true, outcome: "returned" });
+    expect(returned.browserRelaunched).toBeUndefined();
   });
 });

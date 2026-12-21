@@ -115,8 +115,6 @@ export interface DesktopSessionStatus {
 export interface EnsureSessionVncOptions {
   registryEnv?: EnvLike;
   env?: EnvLike;
-  /** Runs after verified stale transport shutdown and before clearing a stale lease (#369). */
-  beforeRelease?: (sessionId: string) => Promise<void>;
 }
 
 export interface EnsuredSessionVnc {
@@ -687,8 +685,6 @@ export interface UnstoppedVncIdentity {
 }
 
 export interface RecoverStaleTakeoverOptions {
-  /** Runs after verified transport shutdown and before clearing the stale lease (#369). */
-  beforeRelease?: (sessionId: string) => Promise<void>;
   /** Verified writable VNC identity carried by the armed watchdog when lease persistence failed (#369). */
   unstoppedVnc?: UnstoppedVncIdentity;
 }
@@ -917,13 +913,6 @@ export async function recoverStaleTakeoverLocked(
     const cleaned = await cleanupStaleLeaseTransport(id, record, snapshot.lease, registryEnv, opts.unstoppedVnc);
     if (!cleaned) return { recovered: false };
 
-    if (opts.beforeRelease !== undefined) {
-      // Restore external session state (such as Chrome DevTools) after verified
-      // VNC/viewer shutdown and before releasing the lease. Propagate errors so
-      // the lease stays available for watchdog retry (#369).
-      await opts.beforeRelease(id);
-    }
-
     await recordTakeoverEvidence(record.projectDir, id, "takeover_recovered", {
       env: registryEnv,
       status: "error",
@@ -940,7 +929,6 @@ export async function ensureSessionVnc(
   opts: EnsureSessionVncOptions = {},
 ): Promise<EnsuredSessionVnc> {
   const registryEnv = opts.registryEnv ?? process.env;
-  const recoverOpts = opts.beforeRelease === undefined ? undefined : { beforeRelease: opts.beforeRelease };
   if ((await getSession(id, registryEnv)) === undefined) {
     throw new Error(`Session not found: ${id}`);
   }
@@ -978,7 +966,7 @@ export async function ensureSessionVnc(
         // whose heartbeat lapsed is recoverable: revert it to read-only and
         // fall through to the normal ensure flow below. A *live* human lease
         // is never touched — `recovered: false` keeps the original refusal.
-        const { recovered } = await recoverStaleTakeoverLocked(id, record, registryEnv, recoverOpts);
+        const { recovered } = await recoverStaleTakeoverLocked(id, record, registryEnv);
         if (!recovered) {
           throw new Error(
             `Session ${id} has an active writable VNC server; watch requires server-enforced read-only VNC`,

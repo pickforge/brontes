@@ -10,7 +10,7 @@ actions. Brontes is part of **Pickforge Studio** and was previously called Pickf
 
 The Rust CLI runs on Linux x86_64 and macOS arm64. It detects Flutter and native Android
 projects and offers a base pack for other projects. The Flutter pack configures Dart MCP.
-The Linux lab provides Xvfb desktops, Android emulators, and access to Chromium DevTools
+The Linux lab provides Xvfb desktops, Android emulators, and headed browser sessions
 through the CLI (`brontes-lab` / `pickforge-lab`) and MCP server (`brontes-mcp` / `pickforge-mcp`).
 For a temporary Mac, see [experimental iOS builds over Tailscale SSH](docs/macos-ssh.md).
 See the [support matrix](#support-matrix) for tested configurations and limits.
@@ -223,7 +223,7 @@ surviving it.
 
 ### Desktop video
 
-`pickforge-lab desktop record start` (MCP `desktop_record_start`) records the session's own Xvfb display with ffmpeg x11grab. Recording starts only on this explicit request, and only after Pickforge verifies that the display belongs to the session. It needs `ffmpeg` with libx264 on PATH. `--max-seconds` (`maxSeconds`) caps the duration, default 60 and at most 600. `--max-mib` (`maxMiB`) caps the file size, default 50 MiB and at most 90 MiB. The file can pass the size cap by about one second of video, because ffmpeg checks the size between fragments. Start fails while a human holds control, while an earlier recording is not stopped, and on a session created with `--vnc-control`, where a person can type without a takeover. Browser sessions record through the DevTools screencast path (#233) instead.
+`pickforge-lab desktop record start` (MCP `desktop_record_start`) records the session's own Xvfb display with ffmpeg x11grab. Recording starts only on this explicit request, and only after Pickforge verifies that the display belongs to the session. It needs `ffmpeg` with libx264 on PATH. `--max-seconds` (`maxSeconds`) caps the duration, default 60 and at most 600. `--max-mib` (`maxMiB`) caps the file size, default 50 MiB and at most 90 MiB. The file can pass the size cap by about one second of video, because ffmpeg checks the size between fragments. Start fails while a human holds control, while an earlier recording is not stopped, and on a session created with `--vnc-control`, where a person can type without a takeover. This recorder supports desktop sessions only.
 
 `pickforge-lab desktop record stop` (MCP `desktop_record_stop`) stops ffmpeg and stores the MP4 under `videos/` in the session's evidence run, or in a one-shot `desktop-video` run with its own report when evidence is off or the session has ended. The result and the evidence report link the video and say what ended it: a request, the duration cap, the size cap, a takeover, the end of the session, or an early ffmpeg exit. Stop works after the session ended. A second stop reports that there is no recording. If the video cannot be stored, it is kept and a later stop retries. A video that does not fit the evidence run's 100 MiB budget goes to a one-shot run, with a warning.
 
@@ -449,7 +449,7 @@ repository. A device pass does not register harness skills automatically or appr
 ### Evidence recording
 
 Computer-use tools share an evidence run while its creating process lives; short-lived
-CLI, MCP, and browser DevTools processes can create multiple runs per session. Destroying
+CLI, MCP, and browser MCP processes can create multiple runs per session. Destroying
 or reaping a session finalizes its current run and writes `report.html` (local) and
 `report-share.html` (self-contained).
 
@@ -594,15 +594,15 @@ pickforge-lab takeover status --session <id>   # check whether a session is unde
 pickforge-lab takeover wait --session <id>     # block until the person returns control (MCP: takeover_wait)
 ```
 
-Clicking **Take control** in the native viewer pauses Pickforge-managed agent activity;
-**Return control** or closing the window releases the lease. All keys (including Escape)
+Selecting **Control** in the native viewer pauses Pickforge-managed agent activity.
+Selecting **Watch** or closing the window releases the lease. All keys (including Escape)
 forward to the session during control. `pickforge-lab watch --control` opens the native
 viewer with control (failing and leaving the open viewer running if a human already holds
 control), falling back to `remote-viewer` or TigerVNC-compatible `vncviewer` over
 temporary writable VNC if no native viewer is available.
 
 While a human holds control, desktop input, launch, exec, screenshots, waits, and the
-DevTools relay fail closed with a busy error. `takeover_status` reports the lease. MCP
+browser MCP server fail closed with a busy error. `takeover_status` reports the lease. MCP
 `request_takeover` prompts the human with a message (up to 500 characters, no control,
 formatting, or line-separator characters, never containing secrets), expands the viewer,
 shows the message, and sends a non-focusing desktop notification. Only global
@@ -617,19 +617,10 @@ timeout and cancellation leave live control active and return `screenshot: null`
 [docs/logged-in-browser.md](docs/logged-in-browser.md) for the end-to-end browser login
 handoff flow.
 
-On browser sessions, each takeover reopens the profile in Chrome without DevTools so sites
-like Google accept sign-in, then reopens under DevTools with saved tabs on return
-(`browserRelaunched: true`; list DevTools pages again). If a site signs out again under
-DevTools, destroy the browser session (only one Chrome can open a profile), create a
-`desktop` session with `--viewer`, launch plain Chrome on the profile keeping the
-password-store flags so later browser sessions can read cookies, call `request_takeover`,
-and drive the site with `desktop click`, `type`, `key`, and `screenshot`:
-
-```sh
-pickforge-lab desktop launch --session <id> --wait-window Chrome -- google-chrome-stable \
-  --user-data-dir=$HOME/.pickforge/lab/profiles/<name> --no-first-run --no-default-browser-check \
-  --password-store=basic --use-mock-keychain <url>
-```
+Switching between Watch and Control keeps the same browser and tabs open. Brontes
+does not reload the page. After control returns, use `list_pages` and `take_snapshot`
+to check what changed. Recreate older sessions launched with remote debugging before
+taking control.
 
 Native viewer input reuses the lease and permit drain without starting writable VNC or
 altering an existing read-only VNC server. Returning control releases held keys and
@@ -654,7 +645,7 @@ belonging to another project.
 
 `pickforge-lab browser devtools-mcp` is stricter: it always resolves exactly one live
 browser session for the current project and accepts no session id, browser URL, or
-WebSocket endpoint. With two live browser sessions in one project, the relay refuses to
+WebSocket endpoint. With two live browser sessions in one project, the server refuses to
 start and names both; destroy all but one.
 
 <p align="center">
@@ -663,13 +654,17 @@ start and names both; destroy all but one.
 
 ## Browser lab
 
-`pickforge-lab session create --type browser --no-viewer` starts headed Chrome on a private
-Xvfb display with an ephemeral profile and a scrubbed environment. Isolated sessions **can
-reach the network**, including the public internet and LAN services accessible to the host.
-Isolation is not a network namespace, firewall, proxy, or offline mode; page navigation,
-fetch, WebSockets, and other web traffic remain available. CDP uses a pipe and private Unix
-socket (no TCP port), and VNC stays loopback-only and read-only by default. Neither
-restricts outbound traffic.
+`pickforge-lab session create --type browser --no-viewer` starts a headed browser on a
+private Xvfb display with an ephemeral profile and a scrubbed environment. Brontes
+launches Chromium without `--enable-automation` or remote debugging. It uses the bundled
+Manifest V3 extension and native messaging for page tools and Learn.
+
+Brontes prefers Chromium. [Official Google Chrome 137 and later](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY/m/S0ET5wPjCAAJ)
+ignore `--load-extension`. If the extension cannot connect, desktop input, screenshots
+and viewer control remain available. See [browser requirements](INSTALL.md#4-install-system-packages-desktop-profiles).
+
+By default, browser sessions can reach the internet and LAN services available to the
+host. The private display and loopback-only, read-only VNC do not limit outbound traffic.
 
 Use `pickforge-lab session create --type browser --profile ops` to keep logins between
 sessions (MCP `session_create` accepts `profile: "ops"` with `type: "browser"`). Add
@@ -684,9 +679,8 @@ With `--isolation container`, Chromium stores named profiles in
 Add `--isolation container` to `profile list` or `profile delete` to select the Docker store.
 
 Only one live session per store can hold a profile at a time (a refusal names the holding session).
-Teardown and crash recovery keep named profiles; sessions without `--profile` keep
-ephemeral profiles. Stale Chrome singleton files are cleared only after the old owner is
-confirmed dead.
+Named profiles survive teardown and crash recovery. Teardown removes ephemeral profiles.
+Brontes clears stale Chrome singleton files only after confirming the old owner exited.
 
 `pickforge-lab profile list` shows name, size in bytes, last use, and holding session.
 `pickforge-lab profile delete ops` asks for confirmation and refuses held profiles;
@@ -763,9 +757,8 @@ To run an egress check against an installed candidate build (Node.js 22+ and bro
 deps required), run `node scripts/lab/chrome-egress-check.mjs` (`LAB_BIN` selects the lab
 binary, `CHROME_BIN` selects an absolute Chrome path, and `--parse-net-log FILE` runs only
 the reporter without launching anything). It uses a fresh lab home and project, never opens
-a host viewer, leaves `about:blank` idle for 120 seconds, closes Chrome via its CDP socket
-to flush NetLog, destroys only its own sessions, and prints non-loopback
-request/DNS/socket destinations without proxying or blocking traffic. Raw NetLogs stay
+a host viewer, leaves `about:blank` idle for 120 seconds, destroys only its own sessions,
+and prints non-loopback request/DNS/socket destinations without proxying or blocking traffic. Raw NetLogs stay
 owner-only under `~/.pickforge/lab/chrome-egress-checks/` and are not redacted; never
 publish them or run with private browsing data. The report drops URL paths, credentials,
 and queries and counts unparseable destination fields. A quiet sample is not proof of no
@@ -813,7 +806,7 @@ unverified and unsupported.
 | Next.js 16+ runtime MCP pack | Linux x86_64 / macOS arm64 → Next.js 16+ project | `pickforge doctor` and `pickforge init` with `--pack nextjs` (auto-detected cautiously when `package.json` declares `next` >= 16 in `dependencies` or `devDependencies`), plus `pickforge evidence record` reading the pack from the project receipt. The Linux bundle includes `next-devtools-mcp` 0.4.2. Other installations require Node.js 20.19+ and `next-devtools-mcp` on PATH. Run `brontes init --pack nextjs` to refresh an older MCP entry. The project still needs its own dev server. The browser lab is Linux-only. |
 | Base (framework-neutral) pack | Linux x86_64 / macOS arm64 → any non-Flutter APK or generic project | `pickforge init --pack base` (or auto-selected when framework detection returns no match, including single-app React Native and Angular roots) writes only the project receipt with no framework SDK requirement, allowing `pickforge evidence record` alongside `pickforge-lab`. On Linux hosts, Angular workspaces can pair `ng mcp` with a Pickforge browser session; see [docs/angular-cli-mcp.md](docs/angular-cli-mcp.md). |
 | Desktop lab | Linux x86_64 → isolated X11/Xvfb desktop | Verified native app journeys against the published 0.6.0 package: zenity form editing with ASCII and Unicode text, a file dialog, LibreOffice Writer scrolling and drag selection, a focus change to a second window, failed actions, pause, takeover and resume, and cancellation with cleanup, each with a recorded evidence outcome and an independent image review. Earlier packets verified Flutter fixture screenshots, clicks and teardown; Flutter hot reload was driven separately, not by the lab. Requires Xvfb, xdotool and screenshot tooling; x11vnc is needed for VNC observation. Not native Wayland (tracked in #155), not the user's existing desktop, and not certification of arbitrary desktop apps. |
-| Headed browser lab | Linux → isolated headed Chrome/Chromium | Available lab surface, but no successful browser journey is proved by these packets. Unverified for stable support. Requires desktop dependencies, Chrome/Chromium and a live browser session before the DevTools relay starts. |
+| Headed browser lab | Linux → isolated headed Chrome/Chromium | Available lab surface, but no successful browser journey is proved by these packets. Unverified for stable support. Page tools require a live Chromium session with the Brontes extension. |
 | Android APK/emulator lab | Linux x86_64 → API 37 x86_64 emulator | Verified Flutter release APK install, launch, taps, screenshots, UI tree, logcat and background/hot resume. Requires Android SDK command-line tools, platform-tools/ADB, emulator, system image, a dedicated AVD and working KVM for the tested setup. Use 3072 MiB guest RAM to reproduce the passing beta.1 setup: 2 GB failed twice, with one confirmed low-memory kill. The beta.1 3 GB result is one run, not a portable minimum or automatic default. No Android hot-reload proof. |
 | Agent harnesses | Linux x86_64 → generated Dart MCP and Pickforge MCP | Claude Code, Codex and Pi verified with actual model-driven tool calls. Pi requires `pi-mcp-adapter` and passed on retry. This does not certify browser use or every tool in every harness. |
 | Other frameworks and targets | React Native, native iOS, Flutter iOS/web, physical Android devices, ARM Android guests | Unsupported by this evidence; no deep integration or runtime acceptance claim. APK automation is not React Native integration. |
@@ -856,7 +849,7 @@ Other agents are unverified. Manual stdio registration:
 }
 ```
 
-Optional browser relay entry:
+Optional browser MCP entry:
 
 ```json
 {
@@ -869,13 +862,28 @@ Optional browser relay entry:
 }
 ```
 
-`pickforge-lab-browser` is static: each invocation discovers the project's single live
-browser session and reads its private CDP socket endpoint in memory, so recreating a
-session needs no config edits. One relay can attach per session (a second fails with
-"already attached"). It runs the bundled, exact `chrome-devtools-mcp@1.5.0` directly
-(never `npx`, never your personal browser). The published soak found that this server
-fails to initialize without a live browser session; browser journey acceptance remains
-unverified.
+`browser devtools-mcp` keeps its command name for existing `pickforge-lab-browser`
+entries. It serves Brontes tools through the extension without connecting to CDP.
+Restart the server after recreating a session. The registration stays the same.
+
+Use `new_page` to open an HTTP(S) URL. Use `list_pages`, `get_tab_id`, `select_page`
+and `close_page` to manage tabs. `navigate_page` supports URLs, history and reload.
+`take_snapshot` returns visible text and element UIDs for the current document.
+Use the latest snapshot for `click`, `hover`, `fill` and `fill_form`. The server also
+offers `click_at`, `drag`, `resize_page`, `scroll`, `type_text`, `press_key` and `wait_for`. Synthetic input
+may have no effect on controls that require real input. `take_screenshot` captures
+the isolated display, including browser controls.
+
+For browser demonstrations, open `brontes-lab watch --session <id> --web` and select
+Learn. Use `brontes-lab learn tabs --session <id>` to find the tab ID for
+`learn apply <skillPath> --session <id> --target <id>`. Replay requires an approved
+skill. Human control stops demonstration capture.
+
+For the selected tab, `list_network_requests` and `get_network_request` return recent
+request metadata without query strings, headers or bodies. `list_console_messages`
+and `get_console_message` report uncaught errors and unhandled promise rejections
+without messages or console arguments. Human control clears these buffers and pauses
+collection. Page tools do not offer arbitrary script evaluation or device emulation.
 
 For Angular workspaces, see [using Angular CLI MCP with the browser lab](docs/angular-cli-mcp.md).
 
@@ -902,7 +910,7 @@ pickforge-lab agents add --name my-agent --mcp-command "pickforge-lab mcp serve"
 | Update | `update [--check]` |
 
 Session types: `desktop` (Xvfb, optional VNC), `android` (dedicated AVD emulator),
-`desktop+android`, and `browser` (isolated headed Chrome with Unix-socket CDP). Most
+`desktop+android`, and `browser` (isolated headed browser). Most
 commands accept `--json` and `--project-dir`.
 
 **Android sessions:** boot from saved AVD state when present (`bootMode`: `warm`, `cold`,
@@ -1105,7 +1113,7 @@ The Linux bundle includes the Rust integration CLI, the TypeScript lab and a pri
 | `packages/core` | Config, sessions, artifacts, manifests, process supervision |
 | `packages/desktop-linux` | Xvfb, VNC, window, input, and screenshot automation |
 | `packages/android` | AVD, emulator, ADB, UIAutomator, and logcat orchestration |
-| `packages/browser` | Isolated Chrome sessions and session-aware DevTools MCP relay |
+| `packages/browser` | Isolated browser sessions, extension and browser MCP server |
 | `packages/mcp-server` | MCP tools, resources, and prompts |
 | `packages/agent-installers` | Codex, Claude Code, Cursor, Pi, and custom agent registration |
 | `packages/cli` | `pickforge-lab` and `pickforge-mcp` binaries |
@@ -1123,12 +1131,8 @@ The Linux bundle includes the Rust integration CLI, the TypeScript lab and a pri
   hosts (macOS and Windows are out of scope). A cancelled or denied prompt fails
   distinctly with no automatic retry and writes nothing to logs, config, or run artifacts.
 - **Argv arrays only:** user input is never interpolated into shell strings.
-- **Verified DevTools relay:** validates `chrome-devtools-mcp@1.5.0` name, version, bin,
-  and confined real path before spawning Node directly, connects only to the session's
-  private CDP socket, and fails all calls once the session ends.
-- **Bounded relay framing:** stdout emits validated JSON-RPC only (16 MiB pending record
-  cap); upstream stderr caps at 64 KiB per line, redacted, dropping over-limit lines with
-  a safe notice, with update checks and usage statistics off.
+- **Session-bound browser tools:** the server checks the browser process and session
+  before each call and refuses calls when the session ends or the browser changes.
 - **Loopback read-only VNC and leased takeover:** `x11vnc` binds to `127.0.0.1`
   (`-localhost`; tunnel over SSH for remote access). Normal `--vnc` and fallback
   `pickforge-lab watch` observation is server-enforced read-only (`-viewonly`); viewer
@@ -1140,7 +1144,7 @@ The Linux bundle includes the Rust integration CLI, the TypeScript lab and a pri
   under a restrictive CSP. `--vnc-control` is an uncoordinated persistent escape hatch for
   human secret entry. `pickforge-lab watch --control` uses an atomic, TTL-bounded lease
   checked before every desktop call (including `desktop_launch` and `desktop_exec`, which
-  could otherwise grab focus) and DevTools relay call. On a crash, the controlling process
+  could otherwise grab focus) and browser tool call. On a crash, the controlling process
   force-ends on the first failed lease renewal (never waiting for the viewer to close)
   with a hard deadline timer at `expiresAt`, and a detached watchdog (immune to parent
   `SIGKILL`) independently polls and stops stale writable VNC so it never outlives its

@@ -99,8 +99,7 @@ describe("prompts", () => {
     expect(text).toContain("200% font scale, dark mode, and an RTL locale");
     expect(text).toContain("maestro --device <serial> test");
     expect(text).toContain("Android CLI Journeys are agent-interpreted tests, not deterministic replay");
-    expect(text).toContain("resize_page");
-    expect(text).toContain("never present a Lighthouse report as proof of the journey's interactive device state");
+    expect(text).toContain("The page extension cannot emulate touch");
     expect(text).toContain("LANG alone does not guarantee RTL");
     expect(text).toContain("restore only changed settings even after a failure");
     await expect(lab.client.getPrompt({ name: "device_pass" })).rejects.toThrow();

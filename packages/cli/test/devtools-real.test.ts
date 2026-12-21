@@ -130,7 +130,7 @@ describe("real DevTools relay prerequisites", () => {
   });
 });
 
-describe.skipIf(!ready)("real Chrome through the exact upstream relay", () => {
+describe.skipIf(!ready)("Chromium through the packaged page extension", () => {
   it(
     "navigates and exposes accessibility, console, and network metadata",
     // Covers bounded Xvfb + Chrome startup without retry-masking a failure.
@@ -152,7 +152,7 @@ describe.skipIf(!ready)("real Chrome through the exact upstream relay", () => {
         response.writeHead(200, { "content-type": "text/html" });
         response.end(
           '<!doctype html><title>Pickforge Relay</title><button>Relay Ready</button>' +
-            '<script>console.log("pickforge-lab-relay-console");fetch("/data")</script>',
+            '<script>fetch("/data");throw new Error("private-console-argument")</script>',
         );
       });
       server.listen(0, "127.0.0.1");
@@ -208,9 +208,8 @@ describe.skipIf(!ready)("real Chrome through the exact upstream relay", () => {
           name: "list_console_messages",
           arguments: {},
         });
-        expect(JSON.stringify(consoleMessages)).toContain(
-          "pickforge-lab-relay-console",
-        );
+        expect(JSON.stringify(consoleMessages)).toContain("Uncaught script error");
+        expect(JSON.stringify(consoleMessages)).not.toContain("private-console-argument");
 
         const networkRequests = await client.callTool({
           name: "list_network_requests",

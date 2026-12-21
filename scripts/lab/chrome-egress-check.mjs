@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Run only in an authorized Astra low execution lane. Never opens a host viewer.
 import { execFile } from "node:child_process";
-import http from "node:http";
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -75,25 +74,6 @@ async function chromeBinary() {
   throw new Error("Chrome not found; set CHROME_BIN to its absolute executable path");
 }
 
-async function closeBrowser(endpointFile) {
-  // The supervisor publishes its private CDP socket in the session directory.
-  const { socketPath } = JSON.parse(await readFile(endpointFile, "utf8"));
-  if (typeof socketPath !== "string" || !path.isAbsolute(socketPath)) {
-    throw new Error("Refusing a non-session CDP endpoint");
-  }
-  await new Promise((resolve, reject) => {
-    const request = http.request({ socketPath, method: "POST", path: "/close", timeout: 10000 });
-    request.once("timeout", () => request.destroy(new Error("Timed out closing Chrome to flush NetLog")));
-    request.once("error", reject);
-    request.once("response", (response) => {
-      response.resume();
-      if (response.statusCode === 202) resolve();
-      else reject(new Error(`CDP close failed with HTTP ${response.statusCode}`));
-    });
-    request.end();
-  });
-}
-
 async function waitForNetLog(file) {
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
@@ -148,8 +128,7 @@ async function capture() {
     console.log(`Headed browser on private Xvfb ${session.display}; observing about:blank for 120 seconds`);
     // Component update checks start about 90 seconds after launch.
     await delay(120000, undefined, { signal: controller.signal });
-    await closeBrowser(path.join(path.dirname(session.profileDir), "cdp-endpoint"));
-    // Browser.close disconnects before the process has finished flushing the file.
+    await run(["session", "destroy", session.id]);
     await waitForNetLog(netLog);
   } finally {
     try {

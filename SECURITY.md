@@ -60,7 +60,7 @@ The recorder stores allowlisted metadata only:
 - Cookie, authorization, session, JWT, CSRF, OTP, query-token, and CDP capability values
   are redacted or omitted before persistence.
 
-**Screenshots cannot be redacted.** Explicit desktop, Android, or DevTools screenshots save
+**Screenshots cannot be redacted.** Explicit desktop, Android, or browser screenshots save
 raw pixels and can expose passwords, tokens, personal data, or other secrets. Pickforge
 never takes implicit screenshots for typing or fill actions; do not capture sensitive
 screens. Desktop video (`desktop record start`, MCP `desktop_record_start`) also captures raw
@@ -264,7 +264,7 @@ environment or execs a setuid binary. The marker fallback has a narrow race wind
 token verification and `kill(2)`; cgroup v2 does not. `PICKFORGE_CONTAINMENT=marker` forces
 the fallback for testing and reports `marker`.
 
-## Browser sessions run as you (SEC-03, known limitation)
+## Host browser sessions run as you (SEC-03, known limitation)
 
 Browser sessions run headed Chrome/Chromium inside a private Xvfb display. Launch is
 hardened for trusted development and QA, not as a sandbox for untrusted websites.
@@ -285,56 +285,33 @@ What Pickforge enforces:
 
 - **Private profiles:** ephemeral profiles live inside the session directory and are
   deleted on destroy; named profiles (`--profile`) persist under
-  `~/.pickforge/lab/profiles/<name>` (or `PICKFORGE_HOME`). Personal browser profiles are
+  `~/.pickforge/lab/profiles/<name>` (or `PICKFORGE_HOME`). Containers use the separate
+  `container-profiles` store in the lab home. Personal browser profiles are
   never borrowed. Chrome temporary files stay in the session directory, reached through a
   short private `/tmp` symlink so Chrome's Unix-socket path limit works with deeply nested
   Pickforge homes; the symlink's identity is verified before removal on destroy.
 - **Scrubbed environment (`cleanEnv`):** only the isolated display, isolated `HOME`/`XDG_*`
   paths, `PATH`, and locale reach Chrome. Shell secrets are excluded.
-- **Pipe and Unix-socket CDP:** Chrome uses `--remote-debugging-pipe` with no TCP port. The
-  browser supervisor exposes `cdp.sock` (mode `0600`) inside the session's `0700` temp
-  directory and writes the socket path plus random WebSocket path to `cdp-endpoint` (mode
-  `0600`).
-- **Single-client isolation:** the socket serves `GET /json/version` from a cached
-  `Browser.getVersion` reply, one WebSocket client at a time (refusing a second client),
-  and `POST /close` (closing Chrome so named profiles flush cookies). Each client gets its
-  own browser session while Chrome's pipe session stays with the supervisor; commands for
-  unattached sessions (including an earlier client's) are rejected before reaching Chrome.
-  Disconnecting detaches the client's session (ending child sessions, auto-attach, target
-  discovery, tracing, download behavior, and `disposeOnDetach` contexts), and late attach
-  replies after disconnect are detached too. Open tabs, non-disposed contexts, and profile
-  data persist across clients. A client can have at most 1024 in-flight commands; exceeding
-  the limit closes the client, and leaving drops its pending commands.
-- **Hidden capability:** the WebSocket path is a browser-control capability and never
-  appears in session records or diagnostics.
-- **Session-bound DevTools relay:** `pickforge-lab browser devtools-mcp` finds the
-  project's single live browser session, reads `cdp-endpoint` in memory (accepting no
-  arbitrary URL and storing no endpoint), holds the sole client slot (a second relay fails
-  with "already attached"; ending drops the WebSocket immediately), and passes a per-relay
-  `ws+unix:` `--wsEndpoint` on the child's command line. Legacy TCP CDP sessions still
-  appear in status and destroy, but the relay refuses them and asks you to recreate them.
-  The endpoint names that session's socket (removed on teardown), so it cannot reach a
-  later browser. Before every tool call, the relay verifies the session is running, input
-  is open, and Chrome is the same live process; once that check fails, all later calls
-  return a session-ended error (an unreadable session check refuses only that call).
-- **Permits and takeover:** each forwarded call holds an agent permit until answered and
-  polls session state every ~100 ms so teardown stops the child, releases permits, and
-  finishes within ~1 s regardless of call length. A killed relay leaves permits that the
-  next drain sweeps once the owner is dead. Human takeover releases relay permits
-  immediately so its 5-second drain succeeds; an already-running call can finish, while
-  later calls return busy. If teardown starts while that call runs, the relay stops its
-  child without teardown waiting; if the call retries after Chrome exits, the socket is
-  gone and it fails.
-- **Pinned upstream binary:** the relay checks `chrome-devtools-mcp` package name, exact
-  `1.5.0` version, bin entry, and confined real path, then spawns Node directly
-  (`shell: false`) with runtime `npx`, update checks, and usage statistics disabled.
-- **Bounded protocol framing:** stdout carries validated LF-delimited JSON-RPC only (16 MiB
-  pending record cap). Upstream stderr lines cap at 64 KiB, are redacted, and forward to
-  stderr; over-limit lines are dropped with a safe notice. Malformed or incomplete protocol
-  input fails closed and terminates the child.
-- **Confirmed teardown:** if the supervisor dies, Chrome loses its pipe and exits; destroy
-  kills and verifies the entire Chrome process group (by PID and `/proc` start time) before
-  deleting ephemeral profiles.
+- **Browser extension:** Chromium starts without automation or remote debugging flags.
+  The bundled Manifest V3 extension can inspect and interact with HTTP(S) pages.
+  The CLI pins the extension files and host by SHA-256 and copies only verified bytes.
+  A signed standalone release covers these pins. The extension has no separate store signature.
+  Its native messaging host accepts the Brontes extension origin. The supervisor
+  uses private Unix sockets for native messaging and page requests. Sandbox and
+  container sessions mount only the native side of this bridge.
+- **Session-bound tools:** `pickforge-lab browser devtools-mcp` resolves one live
+  browser session in the current project. Before each call the server checks the
+  session, input gate and browser process identity. It rejects calls after session
+  end or browser replacement. It accepts no external debugging endpoint.
+- **Takeover:** human control blocks agent page calls, stops Learn capture and clears
+  the extension's recent network and error records. Collection pauses during control.
+  The same browser stays open. Recreate legacy debugging sessions before takeover.
+- **Diagnostics:** request records include the origin and path without query strings,
+  headers or bodies. Console records identify uncaught errors and unhandled promise
+  rejections without arguments or raw messages. Pages can imitate these signals.
+  URLs, titles, page text and screenshots can still contain private data.
+- **Confirmed teardown:** Brontes verifies browser process cleanup before removing
+  ephemeral profiles.
 - **Proxy egress (`--egress proxy:`):** the browser runs in a sandbox netns with only
   loopback and no DNS. Its one port, `127.0.0.1:1080`, splices to a per-session SOCKS5
   bridge on host loopback that dials the upstream proxy. The bridge allows CONNECT only,
@@ -345,16 +322,15 @@ What Pickforge enforces:
 
 What it does not enforce:
 
-- **Same-user access:** Chrome, its supervisor, and `cdp.sock` run as your user. Any
-  same-user process can read the endpoint file, connect while no client holds the socket,
-  and drive the browser; file modes block other users, not same-user processes.
+- **Same-user access:** other processes running as your user can access the session
+  sockets and drive the browser.
 - **No uid sandbox:** same limitation as SEC-02. Use a throwaway user or VM for untrusted
   content.
 - **Same-user use of a proxy bridge:** while a proxy session runs, any same-user process can
   connect to its bridge port and use the upstream proxy with your credentials. Such a
   process can already read the credentials file.
-- **Full DevTools surface:** `pickforge-lab-browser` exposes the upstream Chrome DevTools
-  MCP tools without method filtering. Grant it only to trusted agents.
+- **Page access:** grant `pickforge-lab-browser` only to trusted agents. They can
+  read page content and interact with signed-in sites.
 
 Per-session uid isolation is tracked separately.
 

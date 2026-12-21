@@ -167,7 +167,7 @@ export async function startDesktopRecording(opts: StartDesktopRecordingOptions):
     throw new Error(`Desktop session ${sessionId} is not running`);
   }
   if (record.type === "browser") {
-    throw new Error("Browser sessions are not recorded as desktop video; browser recording belongs to the DevTools screencast path (#233)");
+    throw new Error("Browser sessions do not support desktop video recording. Use browser screenshots.");
   }
   if (record.desktop?.vncControl === true) {
     throw new Error(`Session ${sessionId} has writable VNC (--vnc-control), so a person can type without a takeover; recording is refused`);

@@ -32,3 +32,9 @@ paths:
   _Session review · 2026-12-18_ _Enforced:_ test
 - Give a daemon wait enough socket time to return its final sample. Reject late changes against the observation deadline. Check the abort signal before falling back to another capture after takeover.
   _Session review · 2026-12-18_ _Enforced:_ review
+- Keep the browser process and document alive when the viewer switches between Watch and Control. Test an unsaved draft and count page loads.
+  _Session review · 2026-12-21_ _Enforced:_ test
+- Let human control interrupt navigation. Acknowledge the pause before waiting for page scripts. A modal dialog can block those scripts until the person dismisses it.
+  _Session review · 2026-12-21_ _Enforced:_ review
+- Match the core lease checks in each browser transport. A passive reservation must preserve evidence. A stale writable VNC session still blocks input.
+  _Session review · 2026-12-21_ _Enforced:_ test
