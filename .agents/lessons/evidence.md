@@ -8,6 +8,7 @@ paths:
   - "packages/cli/src/commands/desktop.ts"
   - "packages/mcp-server/src/tools/desktop.ts"
   - "crates/pickforge-cli/assets/skills/**"
+  - "dive/**"
 ---
 
 # Evidence
@@ -24,3 +25,5 @@ paths:
   _Session review · 2026-10-28_ _Enforced:_ review
 - Request `capture: "both"` when waiting against the before image. A timeout can mean a late redraw. Check the screen before repeating an action.
   _Session review · 2026-10-28_ _Enforced:_ review
+- Before screen data goes to a cloud model, check every route it takes: labels, background tabs, history, session memory, steering text, clipboard and the exact captured pixels. A gate on the active window alone lets older or neighbouring data through.
+  [PR #686](https://github.com/pickforge/brontes/pull/686) _Session review · 2026-12-21_ _Enforced:_ review
