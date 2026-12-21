@@ -34,7 +34,15 @@ from motion import (
     plan_glide_path,
     plan_scroll_pacing,
 )
-from policy import Ledger, ResolvedControl, cloud_block_reason, cloud_safe_controls, evaluate_policy, redact_for_cloud
+from policy import (
+    SECRET_FIELD_RE,
+    Ledger,
+    ResolvedControl,
+    cloud_block_reason,
+    cloud_safe_controls,
+    evaluate_policy,
+    redact_for_cloud,
+)
 from reflex import ReflexContext, match_reflex, strip_wake_word
 from session_memory import ActiveTask, SessionMemory
 from ui_index import BrowserBridgeServer, UISnapshot
@@ -483,10 +491,15 @@ def test_cloud_privacy_rules() -> dict:
     assert memory.get_last_retryable_goal() == "abre os PRs"
     pin = [ocr("PIN", 100), ocr("1234", 130), ocr("Pin thread", 700)]
     assert [c.label for c in cloud_safe_controls(pin, pin)] == ["Pin thread"]
+    for spoken, secret in (("digita o pin 1234", True), ("clica no pin e digita 1234", True), ("pin thread #123", False)):
+        assert bool(SECRET_FIELD_RE.search(spoken)) is secret, spoken
     point = {"properties": {"kind": {"type": "string"}, "x": {"type": "integer", "minimum": 0, "maximum": 1000}}}
     assert cloud_planner.parse_plan('{"kind":"click_xy"}', point)["x"] is None
 
     engine = HandsEngine(start_ui_index=False)
+    native = UISnapshot(1, 0.0, "w", "app", "Conta", 1, None, None, "", (ocr("Password", 100), ocr("#123456", 130)), False, ())
+    engine._observe_snapshot(native)
+    assert "123456" not in engine.memory.format_for_llm()
     engine.planner.ask = lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("screenshot left the machine"))
     snap = UISnapshot(1, 0.0, "", "app", "Login", 1, None, None, "", (), False, ("ocr_live",))
     saved = hands_actions.capture_region_jpeg_b64

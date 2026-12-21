@@ -56,7 +56,14 @@ from hands_goals import (
 from matcher import PersonalAliasStore, norm, rank_controls
 from motion import HyprIPC, WaylandHands, X11Hands
 from panteao_bridge import agents_status, list_routines, panteao_status
-from policy import SECRET_FIELD_RE, Ledger, cloud_block_reason, cloud_safe_text, redact_for_cloud
+from policy import (
+    SECRET_FIELD_RE,
+    Ledger,
+    cloud_block_reason,
+    cloud_safe_controls,
+    cloud_safe_text,
+    redact_for_cloud,
+)
 from reflex import ReflexContext, match_reflex, strip_wake_word
 from session_memory import SessionMemory, canonical_app_name, parse_steering_cue
 from ui_index import BROWSER_CLASSES, UIIndex, UISnapshot
@@ -539,7 +546,7 @@ class HandsEngine:
                 window_class=w_cls,
                 window_title=snap.window_title,
                 workspace_id=ws_id,
-                controls=list(snap.controls),
+                controls=cloud_safe_controls(list(snap.controls), snap.controls),
             )
         except Exception:
             pass

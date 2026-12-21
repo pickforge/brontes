@@ -136,7 +136,7 @@ BROWSER_WINDOW_RE = re.compile(r"helium|chrom|firefox|zen|brave", re.IGNORECASE)
 SECRET_FIELD_RE = re.compile(
     r"\b(?:password|passwd|passphrase|passcode|senha|otp|2fa|totp|mfa|cvv|cvc|pin\s?code|(?:c[oó]digo|digite|enter|seu|your)\s+(?:o\s+)?pin|"
     r"verification\s+code|c[oó]digo\s+de\s+(?:verifica[cç][aã]o|seguran[cç]a)|"
-    r"(?-i:PIN)|pin(?=.*\d{3})|card\s+number|n[uú]mero\s+do\s+cart[aã]o|api\s?key|secret\s?key|access\s+token)\b",
+    r"(?-i:PIN)|pin[\s:]+(?:(?:e|and)\s+\w+\s+|is\s+)?\d{3,}|card\s+number|n[uú]mero\s+do\s+cart[aã]o|api\s?key|secret\s?key|access\s+token)\b",
     re.IGNORECASE,
 )
 SECRET_VALUE_RE = re.compile(
