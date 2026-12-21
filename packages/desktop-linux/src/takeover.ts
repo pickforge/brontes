@@ -95,27 +95,9 @@ export interface StartHumanTakeoverOptions {
   heartbeatMs?: number;
   drainTimeoutMs?: number;
   /**
-   * Called immediately after the takeover lease is acquired, before `afterLease`
-   * or writable VNC startup, so callers can arm an independent crash-recovery
-   * watchdog across the entire startup window (#369).
+   * Arm crash recovery immediately after acquisition, before writable VNC starts.
    */
   onLeaseAcquired?: (lease: HeldLeaseRef & { heartbeatMs: number }) => void;
-  /**
-   * Runs after the lease is acquired and before the person gets input. A
-   * throw releases the lease and is rethrown.
-   */
-  afterLease?(lease: HeldLeaseRef): Promise<unknown>;
-  /**
-   * Runs after verified shutdown of a stale lease being reclaimed before
-   * starting this takeover, and before clearing that stale lease (#369).
-   */
-  beforeStaleRelease?: (sessionId: string) => Promise<void>;
-  /**
-   * Runs during startup rollback if VNC setup fails after `afterLease` ran.
-   * When it succeeds, the lease is released; when it throws, the lease stays
-   * on disk and `onRollbackFailed` is called so watchdog recovery can retry (#369).
-   */
-  rollbackAfterLease?: (lease: HeldLeaseRef) => Promise<unknown>;
   /** Called when rollback cannot cleanly release the lease so the caller can arm watchdog recovery (#369). */
   onRollbackFailed?: (lease: RollbackFailureRef) => void;
 }
@@ -168,47 +150,21 @@ export async function recoverStaleHumanLease(
   });
 }
 
-async function runAfterLease(
-  hook: (lease: HeldLeaseRef) => Promise<unknown>,
-  held: HeldLeaseRef & { heartbeatMs: number },
-  opts: StartHumanTakeoverOptions,
-  registryEnv: EnvLike,
-): Promise<void> {
-  // The heartbeat starts only after the takeover starts, so renew while the hook runs.
-  const renewal = setInterval(() => {
-    void renewHumanLease(held.sessionId, held.leaseId, registryEnv).catch(() => {});
-  }, held.heartbeatMs);
-  // Calling inside then() turns a synchronous throw into a rejection.
-  const failure = await Promise.resolve()
-    .then(() => hook({ sessionId: held.sessionId, leaseId: held.leaseId }))
-    .then(() => undefined, (error: unknown) => ({ error }))
-    .finally(() => clearInterval(renewal));
-  if (failure === undefined) return;
-  await rollbackStartedTakeoverLease(held.sessionId, held, opts, registryEnv);
-  throw failure.error;
-}
-
 async function renewHeldLease(
   handle: HeldLeaseRef & { heartbeatMs: number },
-  opts: StartHumanTakeoverOptions,
   registryEnv: EnvLike,
 ): Promise<HumanLease> {
   const renewed = await renewHumanLease(handle.sessionId, handle.leaseId, registryEnv).catch(() => undefined);
   if (renewed !== undefined) return renewed;
-  await rollbackStartedTakeoverLease(handle.sessionId, handle, opts, registryEnv);
+  await releaseHumanLease(handle.sessionId, handle.leaseId, registryEnv).catch(() => {});
   throw new Error(`Human lease ${handle.leaseId} for session ${handle.sessionId} went stale before input could start`);
 }
 
 async function startViewerInput(
   handle: ViewerTakeoverHandle,
-  opts: StartHumanTakeoverOptions,
   registryEnv: EnvLike,
 ): Promise<ViewerTakeoverHandle> {
-  if (opts.afterLease !== undefined) {
-    await runAfterLease(opts.afterLease, handle, opts, registryEnv);
-    // The hook may outlast part of the TTL before the heartbeat starts.
-    handle.expiresAt = (await renewHeldLease(handle, opts, registryEnv)).expiresAt;
-  }
+  handle.expiresAt = (await renewHeldLease(handle, registryEnv)).expiresAt;
   await recordTakeoverEvidence(handle.projectDir, handle.sessionId, "takeover_start", { env: registryEnv });
   return handle;
 }
@@ -250,34 +206,14 @@ async function acquireTakeoverLease(
     viewerPid: opts.viewerPid,
     viewerStartTicks: opts.viewerStartTicks,
   };
-  const recoverOpts = opts.beforeStaleRelease === undefined
-    ? undefined
-    : { beforeRelease: opts.beforeStaleRelease };
   try {
     return await acquireHumanLease(id, registryEnv, leaseOptions);
   } catch (error) {
     if (!(error instanceof StaleHumanLeaseError)) throw error;
-    if (opts.transport === "viewer") await recoverStaleHumanLease(id, registryEnv, recoverOpts);
-    else await recoverStaleTakeoverLocked(id, record, registryEnv, recoverOpts);
+    if (opts.transport === "viewer") await recoverStaleHumanLease(id, registryEnv);
+    else await recoverStaleTakeoverLocked(id, record, registryEnv);
     return acquireHumanLease(id, registryEnv, leaseOptions);
   }
-}
-
-async function rollbackStartedTakeoverLease(
-  id: string,
-  lease: Pick<HumanLease, "leaseId" | "heartbeatMs">,
-  opts: StartHumanTakeoverOptions,
-  registryEnv: EnvLike,
-): Promise<void> {
-  if (opts.rollbackAfterLease !== undefined) {
-    try {
-      await opts.rollbackAfterLease({ sessionId: id, leaseId: lease.leaseId });
-    } catch {
-      opts.onRollbackFailed?.({ sessionId: id, leaseId: lease.leaseId, heartbeatMs: lease.heartbeatMs });
-      return;
-    }
-  }
-  await releaseHumanLease(id, lease.leaseId, registryEnv).catch(() => {});
 }
 
 async function persistUnstoppedWritableVnc(
@@ -339,7 +275,7 @@ async function rollbackPartialVncStart(
       return;
     }
   }
-  await rollbackStartedTakeoverLease(id, lease, opts, registryEnv);
+  await releaseHumanLease(id, lease.leaseId, registryEnv).catch(() => {});
 }
 
 async function persistStartedWritableVnc(
@@ -390,7 +326,7 @@ async function persistStartedWritableVnc(
       // Leave lease on disk and arm watchdog recovery when VNC stop is unconfirmed.
     }
     if (vncStopped) {
-      await rollbackStartedTakeoverLease(id, lease, opts, registryEnv);
+      await releaseHumanLease(id, lease.leaseId, registryEnv).catch(() => {});
     } else {
       await persistUnstoppedWritableVnc(
         id,
@@ -421,17 +357,13 @@ export async function startHumanTakeover(
     await interruptDesktopRecording(id, registryEnv, "takeover").catch(() => false);
 
     if (opts.transport === "viewer") {
-      return startViewerInput(viewerHandle(id, desktop.display, record.projectDir, lease), opts, registryEnv);
-    }
-
-    if (opts.afterLease !== undefined) {
-      await runAfterLease(opts.afterLease, { sessionId: id, leaseId: lease.leaseId, heartbeatMs: lease.heartbeatMs }, opts, registryEnv);
+      return startViewerInput(viewerHandle(id, desktop.display, record.projectDir, lease), registryEnv);
     }
 
     // Writable VNC always launches behind the pipe-gated helper (`beforeExec`),
     // so x11vnc cannot start until `vncPid` is durably written to `human.lease.json`.
     // Leaving `vncPending` unset here ensures a SIGKILL before PID registration
-    // lets the watchdog recover DevTools and clear the lease cleanly (#369).
+    // lets the watchdog clear the lease cleanly (#369).
     const hadReadOnlyVnc = hasLiveReadOnlyVnc(desktop);
     let leaseRecordedVnc = false;
     let vnc: VncHandle;
@@ -521,19 +453,6 @@ export interface EndHumanTakeoverOptions {
    * failed viewer launch and no read-only server existed before.
    */
   restoreReadOnlyVnc?: boolean;
-  /**
-   * Runs on every end reason after input stops and before the lease is
-   * released, while the lease is still this handle's. A throw still
-   * releases the lease and is rethrown afterwards unless
-   * `keepLeaseOnHookFailure` is true.
-   */
-  beforeRelease?(handle: HumanTakeoverHandle): Promise<unknown>;
-  /**
-   * When true and `beforeRelease` throws, keep the lease on disk instead of
-   * releasing it so the crash-recovery watchdog retries restoration once the
-   * lease expires (#369).
-   */
-  keepLeaseOnHookFailure?: boolean;
 }
 
 export type TakeoverVncState = "stopped" | "read-only";
@@ -551,33 +470,6 @@ async function releaseViewerInput(handle: HumanTakeoverHandle, desktop: DesktopS
   if (desktop?.xvfbPid !== undefined && desktop.xvfbStartTimeTicks !== undefined &&
       !processIdentityMatches({ pid: desktop.xvfbPid, startTicks: desktop.xvfbStartTimeTicks })) return;
   await releaseStuckInput(handle.display, env);
-}
-
-/** Run the hook only while this handle still owns the lease, and capture its failure. */
-async function runBeforeRelease(handle: HumanTakeoverHandle, opts: EndHumanTakeoverOptions,
-  registryEnv: EnvLike): Promise<{ error: unknown } | undefined> {
-  if (opts.beforeRelease === undefined) return undefined;
-  try {
-    if ((await readHumanLease(handle.sessionId, registryEnv))?.leaseId !== handle.leaseId) return undefined;
-    await opts.beforeRelease(handle);
-    return undefined;
-  } catch (error) {
-    return { error };
-  }
-}
-
-/** Release the lease (unless retained for watchdog retry), then surface a beforeRelease failure. */
-async function releaseLeaseAfterHook(
-  handle: HumanTakeoverHandle,
-  registryEnv: EnvLike,
-  hookFailure: { error: unknown } | undefined,
-  keepLeaseOnHookFailure: boolean | undefined,
-): Promise<void> {
-  if (hookFailure !== undefined && keepLeaseOnHookFailure === true) {
-    throw hookFailure.error;
-  }
-  await releaseHumanLease(handle.sessionId, handle.leaseId, registryEnv).catch(() => {});
-  if (hookFailure !== undefined) throw hookFailure.error;
 }
 
 async function stopWritableVncOnly(
@@ -726,8 +618,6 @@ export async function endHumanTakeover(
       vncOutcome = await restoreOrStopTakeoverVnc(handle, desktop, opts, registryEnv);
     }
 
-    const hookFailure = await runBeforeRelease(handle, opts, registryEnv);
-
     // The lifecycle-transition evidence entry is recorded regardless of
     // whether the fresh-state screenshot can be captured (e.g. no screenshot
     // tool on PATH) — a missing screenshot must never silently drop the
@@ -773,7 +663,7 @@ export async function endHumanTakeover(
       }
     }
 
-    await releaseLeaseAfterHook(handle, registryEnv, hookFailure, opts.keepLeaseOnHookFailure);
+    await releaseHumanLease(handle.sessionId, handle.leaseId, registryEnv);
 
     return {
       screenshotPath,

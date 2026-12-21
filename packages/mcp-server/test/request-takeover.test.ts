@@ -179,14 +179,16 @@ describe("request_takeover", () => {
     expect(launcher.launch).not.toHaveBeenCalled();
   });
 
-  it("marks a browser relaunch when control returns on a browser session", async () => {
+  it("returns control without reporting a browser relaunch", async () => {
     makeBrowserSession(dirs.home, id);
     const lease = await acquireHumanLease(id, env);
     const { client } = await connect({ available: vi.fn(), launch: vi.fn() });
     const pending = client.callTool({ name: "request_takeover", arguments: { message: "Sign in" } });
     await new Promise((resolve) => setTimeout(resolve, 50));
     await releaseHumanLease(id, lease.leaseId, env);
-    expect(parseToolJson(await pending)).toMatchObject({ ok: true, outcome: "returned", browserRelaunched: true });
+    const returned = parseToolJson(await pending);
+    expect(returned).toMatchObject({ ok: true, outcome: "returned" });
+    expect(returned.browserRelaunched).toBeUndefined();
   });
 
   it("returns a fresh screenshot after taken and returned, with message-free evidence", async () => {

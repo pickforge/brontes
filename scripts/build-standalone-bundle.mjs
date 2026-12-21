@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 export const TARGET = "linux-x86_64";
 export const ASSET = `brontes-bundle-${TARGET}.tar.gz`;
-// The Chrome DevTools relay needs Node's WebSocket upgrade over a Unix socket.
+// The CLI and the local browser bridge use the bundled Node runtime.
 const NODE_VERSION = "24.24.0";
 const NODE_DIR = `node-v${NODE_VERSION}-linux-x64`;
 const NODE_SHA256 = "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17";

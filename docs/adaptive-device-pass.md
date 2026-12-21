@@ -8,8 +8,8 @@ Run the same scoped user journey across three default cases unless the change ex
 
 | Case | Target | Key settings |
 | --- | --- | --- |
-| 1. Phone | Portrait phone (Android emulator or mobile browser emulation) | Default font scale (`1.0`), light theme, default LTR locale |
-| 2. Unfolded foldable | Unfolded foldable / tablet width (`android_device_state --session <id> --fold unfolded` or `--display-preset unfolded`; wide touch viewport on browser) | Inner wide screen; check two-pane continuity, rotation, and reflow |
+| 1. Phone | Portrait phone (Android emulator or phone) | Default font scale (`1.0`), light theme, default LTR locale |
+| 2. Unfolded foldable | Unfolded foldable / tablet width (`android_device_state --session <id> --fold unfolded` or `--display-preset unfolded`) | Inner wide screen; check two-pane continuity, rotation, and reflow |
 | 3. Stress phone | Portrait phone | `200%` font scale (`2.0`), dark mode, RTL locale (for example `ar-EG`) |
 
 Always inspect the saved screenshots for clipped text, truncated buttons, horizontal overflow, overlapping elements, wrong reading order, and unreadable contrast.
@@ -405,87 +405,19 @@ maestro --device "$SERIAL" test "$FLOW"
 
 ---
 
-## Browser session recipe (DevTools `emulate` and `resize_page`)
+## Browser session recipe
 
-Inside an isolated Pickforge browser session (`session_create` with `type: "browser"` and the DevTools MCP server), drive viewport, device pixel ratio (DPR), and color scheme with `emulate` and `resize_page`:
+Use a Chromium browser session with the Brontes extension. Open the app with
+`new_page` and check the active tab with `get_tab_id`. Use the app's own preview,
+locale, theme and text controls when available. Record their original values.
 
-1. **Record the baseline** window dimensions before mutating (via `evaluate_script`):
+Use `take_snapshot` to check labels and `take_screenshot` to inspect the isolated
+display. Record the viewport and device pixel ratio only if you can verify them.
+The display size includes browser controls. It does not establish the page width.
 
-```js
-() => ({
-  width: window.innerWidth,
-  height: window.innerHeight,
-})
-```
-
-   Save `ORIG_WIDTH` and `ORIG_HEIGHT` for the reset step.
-2. **Apply each matrix case**:
-   - **Phone (`390x844`, DPR 3, mobile touch, light, 100% text)**:
-     - Call `emulate` with `{"viewport": "390x844x3,mobile,touch", "colorScheme": "light"}`.
-     - Note: Chromium desktop windows enforce a minimum window width, so use `emulate` (not `resize_page` alone) for narrow phone widths and DPR overrides. Use `resize_page` (`{"width": 1280, "height": 800}` or `{"width": 840, "height": 900}`) when resizing the top-level browser content area without mobile emulation.
-   - **Unfolded / tablet (`840x900`, DPR 2, touch, light, 100% text)**:
-     - Call `resize_page` with `{"width": 840, "height": 900}` and `emulate` with `{"viewport": "840x900x2,touch", "colorScheme": "light"}`.
-   - **Stress phone (`390x844`, DPR 3, 200% text, dark, RTL)**:
-     - Call `emulate` with `{"viewport": "390x844x3,mobile,touch", "colorScheme": "dark"}`.
-     - For RTL verification on the web, navigate to an RTL route/locale supported by the app **before** applying DOM style overrides (a full navigation discards inline styles, and `navigator.language` alone does not flip page direction; record the case as **partial** if the app has no RTL route).
-     - On the loaded destination document — and again **after every full navigation or reload** during the stress journey (since a new document discards inline overrides) — save that document's own original inline root `font-size` declaration on its `window` (only once per document) and double its computed baseline root font size via `evaluate_script` (Chrome DevTools MCP does not expose a native browser page-zoom tool, and a bare CSS `200%` resolves against the browser default rather than an app-set root size):
-
-```js
-() => {
-  const root = document.documentElement;
-  if (!window.__pfRootFontOrig) {
-    window.__pfRootFontOrig = {
-      value: root.style.getPropertyValue("font-size"),
-      priority: root.style.getPropertyPriority("font-size"),
-      basePx: Number.parseFloat(getComputedStyle(root).fontSize),
-    };
-  }
-  const { basePx } = window.__pfRootFontOrig;
-  const target = Number.isFinite(basePx) ? `${basePx * 2}px` : "200%";
-  root.style.setProperty("font-size", target, "important");
-  return {
-    baseFontSize: Number.isFinite(basePx) ? `${basePx}px` : null,
-    appliedRootFontSize: getComputedStyle(root).fontSize,
-  };
-}
-```
-
-       Verify in step 3 (and after any full navigation or reload) that `rootFontSize` doubled from `baseFontSize`, and inspect the screenshot to confirm body text actually scaled; if the app uses fixed `px` typography or native browser zoom is unavailable, record this stress case as **partial** rather than claiming full 200% text-scale coverage.
-3. **Observe the actual rendered settings** on the page before capturing screenshots (via `evaluate_script`):
-
-```js
-() => ({
-  width: window.innerWidth,
-  height: window.innerHeight,
-  dpr: window.devicePixelRatio,
-  rootFontSize: getComputedStyle(document.documentElement).fontSize,
-  darkMode: window.matchMedia("(prefers-color-scheme: dark)").matches,
-  dir: document.documentElement.dir || getComputedStyle(document.documentElement).direction,
-  locale: document.documentElement.lang || navigator.language,
-})
-```
-
-4. **Always reset on completion or failure**:
-   - Restore the current document's original inline root `font-size` declaration and `!important` priority **only if** the override was recorded on that same document (`window.__pfRootFontOrig`), so cleanup never applies an earlier document's declaration after a navigation:
-
-```js
-() => {
-  const saved = window.__pfRootFontOrig;
-  if (!saved) return;
-  const root = document.documentElement;
-  if (saved.value) {
-    root.style.setProperty("font-size", saved.value, saved.priority);
-  } else {
-    root.style.removeProperty("font-size");
-  }
-  delete window.__pfRootFontOrig;
-}
-```
-
-   - Call `emulate` with `{"colorScheme": "auto", "viewport": ""}` to clear color-scheme and viewport overrides, and call `resize_page` with `{"width": ORIG_WIDTH, "height": ORIG_HEIGHT}` using the baseline dimensions recorded in step 1 (even when a check fails), then finish with `session_destroy`.
-5. **Lighthouse caveat**:
-   - `lighthouse_audit` runs in its own `navigation` (reload) or `snapshot` mode using its own `desktop` or `mobile` device preset, independent of the active `emulate` viewport, color scheme, or interactive journey state.
-   - **Never present a Lighthouse report as proof of the journey's device state.** Store it only as a supplemental `report` artifact (`origin: "lighthouse"`) alongside the journey's own screenshots and observed state capture.
+Browser tools do not emulate devices, change pixel density or run arbitrary scripts.
+Mark unverified cases as partial. Use the Android recipes above for mobile device
+coverage. Restore the original app settings even after a failure.
 
 ---
 

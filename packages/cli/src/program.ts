@@ -150,7 +150,7 @@ function registerSessionCommands(program: Command): void {
         .option("--profile <name>", "browser: persistent named login profile")
         .option("--identity <name>", "browser: persistent identity (profile, engine, viewport, egress)")
         .addOption(
-          new Option("--engine <engine>", "browser: chromium (CDP, default) or camoufox (lazy shared RO stealth)")
+          new Option("--engine <engine>", "browser: chromium (Brontes extension, default) or camoufox (lazy shared RO stealth)")
             .choices(["chromium", "camoufox"]),
         )
         .option("--egress <spec>", "browser: direct, offline, proxy:<http|https|socks5>://<host>:<port>, tailscale:<node>, or wireguard:<path>")
@@ -365,7 +365,7 @@ function registerWatchAndBrowserCommands(program: Command): void {
 
   browser
     .command("devtools-mcp")
-    .description("Relay Chrome DevTools MCP over stdio")
+    .description("Serve Brontes extension page tools over MCP stdio")
     .option("--project-dir <dir>", "project directory (defaults to cwd)")
     .action(lazy(() => import("./commands/browser.js").then((m) => m.runBrowserDevtoolsMcp)));
 }
@@ -906,7 +906,7 @@ function registerAgentLinkCommands(agents: Command): void {
         )
         .option(
           "--browser",
-          "also register the pickforge-lab-browser DevTools MCP server " +
+          "also register the pickforge-lab-browser extension MCP server " +
             "(it needs a live browser session; existing entries are kept as-is without this flag)",
         ),
     ).action(lazy(() => import("./commands/agents.js").then((m) => m.runAgentsLink)));

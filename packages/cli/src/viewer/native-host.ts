@@ -14,7 +14,6 @@ import {
   type NativeViewerCommand, type NativeViewerHostIdentity, type NativeViewerLaunchRecord,
   type NativeViewerMode, type ViewerHostResponse,
 } from "@pickforge/lab-desktop-linux";
-import { restoreCdpBrowser } from "@pickforge/lab-browser";
 import { ensureViewerBridge } from "./bridge-daemon.js";
 import { NativeControl } from "./native-control.js";
 import { nextNightly, probeNightly } from "./nightly.js";
@@ -780,9 +779,7 @@ class NativeHost {
       if (session?.status !== "running") return;
       const browser = detectViewerBrowser();
       if (browser === null) return;
-      await ensureSessionVnc(this.record.sessionId, {
-        beforeRelease: async (id) => { await restoreCdpBrowser(id, process.env); },
-      });
+      await ensureSessionVnc(this.record.sessionId);
       const bridge = await ensureViewerBridge(this.record.sessionId);
       await launchViewerWindow({
         sessionId: this.record.sessionId,

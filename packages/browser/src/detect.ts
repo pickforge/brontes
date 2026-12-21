@@ -4,14 +4,14 @@ import { findOnPath } from "@pickforge/lab-desktop-linux";
 
 /**
  * Chrome/Chromium binaries Pickforge knows how to drive, in preference order.
- * Stable Google Chrome first, then Chromium variants. Firefox/WebKit are out
+ * Prefer Chromium, which supports loading bundled extensions. Firefox/WebKit are out
  * of scope for v1.
  */
 export const SUPPORTED_CHROME_BINARIES = [
-  "google-chrome-stable",
-  "google-chrome",
   "chromium",
   "chromium-browser",
+  "google-chrome-stable",
+  "google-chrome",
   "chrome",
 ] as const;
 

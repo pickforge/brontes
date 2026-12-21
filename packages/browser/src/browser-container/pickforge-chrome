@@ -1,4 +1,2 @@
 #!/bin/sh
-# Chrome reads DevTools from fd 3 and writes to fd 4. The container's stdin
-# and stdout carry that pipe, so Chrome's own output goes to stderr.
-exec chromium "$@" 3<&0 4>&1 0</dev/null 1>&2
+exec chromium "$@"

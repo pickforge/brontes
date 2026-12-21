@@ -33,11 +33,6 @@
       "dependencies": {
         "@pickforge/lab-core": "*",
         "@pickforge/lab-desktop-linux": "*",
-        "chrome-devtools-mcp": "1.5.0",
-        "ws": "8.23.0",
-      },
-      "devDependencies": {
-        "@types/ws": "8.18.2",
       },
     },
     "packages/cli": {
@@ -52,7 +47,6 @@
       "dependencies": {
         "@modelcontextprotocol/server": "2.3.1",
         "@sentry/node": "^10.64.0",
-        "chrome-devtools-mcp": "1.5.0",
         "commander": "^14.0.0",
         "ws": "8.23.0",
         "zod": "^4.2.0",
@@ -400,8 +394,6 @@
     "chai": ["chai@6.2.2", "", {}, "sha512-NUPRluOfOiTKBKvWPtSD4PhFvWCqOi0BGStNWs57X9js7XGTprSmFoz5F0tWhR4WPjNeR9jXqdC7/UpSJTnlRg=="],
 
     "chokidar": ["chokidar@4.0.3", "", { "dependencies": { "readdirp": "^4.0.1" } }, "sha512-Qgzu8kfBvo+cA4962jnP1KkS6Dop5NS6g7R5LFYJr4b8Ub94PPQXUksCw9PvXoeXPRRddRNC5C1JQUR2SMGtnA=="],
-
-    "chrome-devtools-mcp": ["chrome-devtools-mcp@1.5.0", "", { "peerDependencies": { "@toon-format/toon": "^2.2.0" }, "optionalPeers": ["@toon-format/toon"], "bin": { "chrome-devtools-mcp": "build/src/bin/chrome-devtools-mcp.js", "chrome-devtools": "build/src/bin/chrome-devtools.js" } }, "sha512-Yfpeg6cKnWaFrq/CpTY19bVO0kr84CpHNgTSQXTQshovKcRIf1efh1vAI+IOuCXrQvrul2hE0XoKPn94LRxC1A=="],
 
     "cjs-module-lexer": ["cjs-module-lexer@2.2.0", "", {}, "sha512-4bHTS2YuzUvtoLjdy+98ykbNB5jS0+07EvFNXerqZQJ89F7DI6ET7OQo/HJuW6K0aVsKA9hj9/RVb2kQVOrPDQ=="],
 

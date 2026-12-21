@@ -10,6 +10,34 @@ import { DirHandle, withDirHandle } from "./dir-handle.js";
 import { identityIsAlive, readProcessStartTicks } from "./proc.js";
 import { getSession, REAPER_CLEANUP_PENDING_META_KEY, sessionDataDir, sessionInputClosedName, takeoverIdentityName, updateSession } from "./session.js";
 
+// Keep the socket path short even for deeply nested lab homes.
+export function chromeTmpAlias(sessionDir: string): string {
+  const uid = typeof process.getuid === "function" ? process.getuid() : "unknown";
+  const key = crypto.createHash("sha256").update(sessionDir).digest("hex").slice(0, 16);
+  return path.join("/tmp", `pickforge-browser-${String(uid)}`, key);
+}
+
+async function pausePageBridge(dir: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const socket = net.connect(path.join(chromeTmpAlias(dir), "page.sock"));
+    const fail = () => {
+      socket.destroy();
+      reject(new Error("Could not pause the browser extension. Control was not granted."));
+    };
+    socket.setTimeout(4000, fail).once("error", fail);
+    socket.once("connect", () => socket.write('{"method":"human.pause"}\n'));
+    let response = "";
+    socket.on("data", chunk => {
+      response += chunk;
+      if (response.length > 200) fail();
+    });
+    socket.once("end", () => {
+      if (response === '{"paused":true}') resolve();
+      else fail();
+    });
+  });
+}
+
 /**
  * Supervised pause / human takeover (pickforge/pickforge#21).
  *
@@ -616,12 +644,17 @@ export async function acquireHumanLease(
   assertSafeSessionId(sessionId);
   const root = path.dirname(sessionDataDir(sessionId, env));
   await assertInputOpen(sessionId, env, root, "running");
+  const browser = (await getSession(sessionId, env))?.browser;
+  if (browser && browser.engine !== "camoufox" && !browser.transport) {
+    throw new Error("This browser uses the legacy debugging supervisor. Finish your work and create a new browser session before taking control.");
+  }
   const claim = await publishHumanLease(sessionId, env, opts);
   try {
     if (opts._afterCreate !== undefined) await opts._afterCreate();
     if (opts.reservationOnly !== true) {
       await drainAgentPermits(claim.permits, opts.drainTimeoutMs ?? HUMAN_LEASE_DRAIN_TIMEOUT_MS);
     }
+    if (browser?.transport === "extension") await pausePageBridge(sessionDataDir(sessionId, env));
     const verified = await withSessionDirectory(sessionId, env, false, async (_dir, _permits, verify, root) => {
       await verify();
       await assertInputOpen(sessionId, env, root.resolve(), "running");

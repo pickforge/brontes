@@ -4,17 +4,17 @@ import { argvUsesBrowserProfile } from "../src/profiles.js";
 import { buildChromeArgs } from "../src/args.js";
 
 describe("buildChromeArgs", () => {
-  it("uses an ephemeral profile and CDP over a pipe, never a TCP port", () => {
+  it("uses an ephemeral profile without an automation or debugging channel", () => {
     const args = buildChromeArgs({ profileDir: "/tmp/p" });
     expect(args).toContain("--user-data-dir=/tmp/p");
-    expect(args).toContain("--remote-debugging-pipe");
+    expect(args).not.toContain("--remote-debugging-pipe");
     expect(args.some((arg) => /^--remote-debugging-(port|address)/.test(arg))).toBe(false);
     expect(args).toContain("--no-first-run");
     // The start URL is the final positional argument.
     expect(args[args.length - 1]).toBe("about:blank");
   });
 
-  it("disables vendor background services without disabling web networking or CDP", () => {
+  it("disables vendor background services without disabling web networking", () => {
     const args = buildChromeArgs({ profileDir: "/tmp/p" });
     for (const flag of [
       "--disable-background-networking",
@@ -34,7 +34,7 @@ describe("buildChromeArgs", () => {
     expect(args.filter((arg) => arg.startsWith("--disable-features="))).toEqual([
       "--disable-features=Translate,MediaRouter,AutofillServerCommunication,OptimizationHints,OptimizationTargetPrediction,OptimizationGuideModelExecution,NetworkTimeServiceQuerying,SafeBrowsingHashPrefixRealTimeLookups,AimEnabled,PreconnectToSearch",
     ]);
-    expect(args).toContain("--remote-debugging-pipe");
+    expect(args).not.toContain("--remote-debugging-pipe");
     expect(args).not.toContain("--no-sandbox");
     // WebGL apps need the GPU path under Xvfb (#635).
     expect(args).toEqual(expect.arrayContaining(["--use-gl=angle", "--use-angle=gl-egl"]));
@@ -58,11 +58,17 @@ describe("buildChromeArgs", () => {
     }
   });
 
-  it("rejects extra args that override isolation or CDP", () => {
+  it("rejects extra args that override isolation or enable debugging", () => {
     for (const arg of [
       "--user-data-dir=/tmp/personal",
       "--remote-debugging-address=0.0.0.0",
       "--remote-debugging-port=9222",
+      "-remote-debugging-pipe",
+      "--enable-automation",
+      " -enable-automation ",
+      "-load-extension=/tmp/other",
+      "--headless=new",
+      "--load-extension=/tmp/foreign",
       "--remote-debugging-pipe",
       "--profile-directory=Default",
     ]) {

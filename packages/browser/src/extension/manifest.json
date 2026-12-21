@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "Brontes Lab",
+  "version": "1.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAml5ORXxZWAUvgPpdlXFRBZ3e9N0A8gRrEyXJYJS+bhkYuhRmmB/XFa/kAVKFSmKDUiTxPw+QV4binmHkWVCrTK/a1k8KNLE3Mu+k3Bendcv3ixDbPVI1VBqRCwJw0avq/npumGLn8qZfN9TY29rmSGeTkuKFH1EfQ1E5K+IV4HOtBWH2oaeOWNjoRhpMYGlPIVPwy1NTwB3kK4L4R2ZL/qYp3q0IkifUUhOglgjhlnYSQ+eM6UUIb15PdxN++Df5aW4WNJLhvoesNbk5cs6u1bfnGiJDhXaAxG2lwkvwX//A2JUWY7QXT+tepXCkUXd+jAB7RyCbBZp+IhHb6EqAjQIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "tabs",
+    "scripting",
+    "webNavigation",
+    "storage",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "js": [
+        "console.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "js": [
+        "console-main.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

@@ -13,7 +13,7 @@ export interface McpServerEntry {
 }
 
 export interface LinkOptions {
-  /** Also register the pickforge-lab-browser DevTools relay (opt-in). */
+  /** Also register the pickforge-lab-browser extension relay (opt-in). */
   browser?: boolean;
 }
 

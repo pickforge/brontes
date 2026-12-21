@@ -155,22 +155,17 @@ jobs:
           cargo build --release --locked -p pickforge-brontes-viewer
           echo "$GITHUB_WORKSPACE/target/release" >> "$GITHUB_PATH"
 
-      - name: Ensure a headed browser is available
+      # Branded Chrome ignores --load-extension. Use a headed build that
+      # accepts the same bundled extension as Chromium on Linux.
+      - name: Install Chrome for Testing for browser integration tests
         run: |
-          if command -v google-chrome-stable >/dev/null \
-            || command -v chromium >/dev/null \
-            || command -v chromium-browser >/dev/null; then
-            echo "browser already present"
-          else
-            wget -q -O /tmp/google-chrome.deb \
-              https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-            sudo apt-get install -y --no-install-recommends /tmp/google-chrome.deb
-          fi
-          # Fail loudly if no browser resolved — the browser integration test
-          # must run, not silently skip.
-          command -v google-chrome-stable \
-            || command -v chromium \
-            || command -v chromium-browser
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o chrome-linux64.zip \
+            https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip
+          echo "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb  chrome-linux64.zip" | sha256sum -c -
+          unzip -q chrome-linux64.zip
+          ln -s "$RUNNER_TEMP/chrome-linux64/chrome" "$RUNNER_TEMP/chrome-linux64/chromium"
+          echo "$RUNNER_TEMP/chrome-linux64" >> "$GITHUB_PATH"
 
       # PICKFORGE_REQUIRE_BROWSER makes the browser integration test fail rather
       # than skip if prerequisites are missing. PICKFORGE_CHROME_NO_SANDBOX keeps

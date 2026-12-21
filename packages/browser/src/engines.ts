@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { WebSocket } from "ws";
 import {
   buildSandboxCommand,
   readPickforgeEnv,
@@ -21,7 +20,7 @@ import { readProfileFile, writeProfileFile } from "./util.js";
  * Protocol-neutral browser engine contract and lazy shared read-only Camoufox
  * integration (#631).
  *
- * - Default developer QA uses Chromium over CDP (`engine: "chromium"`), paying
+ * - Default developer QA uses Chromium with the Brontes extension (`engine: "chromium"`), paying
  *   zero Camoufox download or memory cost.
  * - Stealth sessions opt into Camoufox (`engine: "camoufox"`), mounting one
  *   shared read-only bundle from `~/.cache/camoufox` (or `PICKFORGE_CAMOUFOX_BIN`)
@@ -30,21 +29,11 @@ import { readProfileFile, writeProfileFile } from "./util.js";
  */
 
 export type BrowserEngine = "chromium" | "camoufox";
-export type BrowserProtocolKind = "cdp" | "juggler";
 
 export interface DetectedCamoufox {
   binaryPath: string;
   bundleDir: string;
   fontconfigFile?: string;
-}
-
-export interface BrowserEngineDriver {
-  readonly engine: BrowserEngine;
-  readonly protocol: BrowserProtocolKind;
-  navigate(url: string): Promise<void>;
-  title(): Promise<string>;
-  evaluate<T = unknown>(expression: string): Promise<T>;
-  close(): Promise<void>;
 }
 
 const CAMOU_CONFIG_CHUNK_CHARS = 2047;
@@ -338,141 +327,4 @@ export function buildCamoufoxSandboxCommand(opts: CamoufoxSandboxCommandOptions)
     command: opts.camoufox.binaryPath,
     args,
   });
-}
-
-interface CdpMessage {
-  id?: number;
-  result?: Record<string, unknown>;
-  error?: { message?: string };
-}
-
-const DEFAULT_CDP_DRIVER_TIMEOUT_MS = 15_000;
-
-function openCdpWebSocket(socketPath: string, browserPath: string, timeoutMs: number): Promise<WebSocket> {
-  const ws = new WebSocket(`ws+unix://${socketPath}:${browserPath}`);
-  return new Promise<WebSocket>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      ws.terminate();
-      reject(new Error(`CDP socket open timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-    ws.once("open", () => {
-      clearTimeout(timer);
-      resolve(ws);
-    });
-    ws.once("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-  });
-}
-
-function createCdpSender(ws: WebSocket, timeoutMs: number) {
-  let seq = 1;
-  return (
-    method: string,
-    params: Record<string, unknown> = {},
-    sessionId?: string,
-  ): Promise<Record<string, unknown>> =>
-    new Promise((resolve, reject) => {
-      const id = seq++;
-      const cleanup = () => {
-        clearTimeout(timer);
-        ws.off("message", onMsg);
-        ws.off("error", onErr);
-        ws.off("close", onClose);
-      };
-      const timer = setTimeout(() => {
-        cleanup();
-        reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-      const onErr = (err: Error) => {
-        cleanup();
-        reject(err);
-      };
-      const onClose = () => {
-        cleanup();
-        reject(new Error(`CDP socket closed during ${method}`));
-      };
-      const onMsg = (raw: Buffer | string) => {
-        let msg: CdpMessage;
-        try {
-          msg = JSON.parse(String(raw)) as CdpMessage;
-        } catch {
-          return;
-        }
-        if (msg.id !== id) return;
-        cleanup();
-        if (msg.error !== undefined) {
-          reject(new Error(msg.error.message ?? `CDP ${method} failed`));
-        } else {
-          resolve(msg.result ?? {});
-        }
-      };
-      ws.on("message", onMsg);
-      ws.once("error", onErr);
-      ws.once("close", onClose);
-      const payload = sessionId === undefined ? { id, method, params } : { id, method, params, sessionId };
-      ws.send(JSON.stringify(payload));
-    });
-}
-
-/**
- * Protocol-neutral browser driver backed by a Chromium session's Unix-socket
- * CDP bridge. Keeps one attached page target for fast sequential actions.
- */
-export async function createChromiumCdpDriver(
-  socketPath: string,
-  browserPath: string,
-  timeoutMs: number = DEFAULT_CDP_DRIVER_TIMEOUT_MS,
-): Promise<BrowserEngineDriver> {
-  const ws = await openCdpWebSocket(socketPath, browserPath, timeoutMs);
-  const send = createCdpSender(ws, timeoutMs);
-
-  let pageSession: string;
-  try {
-    const targets = await send("Target.getTargets");
-    const infos = (targets.targetInfos as Array<{ type?: string; targetId?: string }>) ?? [];
-    const page = infos.find((t) => t.type === "page");
-    if (page?.targetId === undefined) {
-      throw new Error("No page target available in Chromium session");
-    }
-    const attached = await send("Target.attachToTarget", { targetId: page.targetId, flatten: true });
-    if (typeof attached.sessionId !== "string" || attached.sessionId === "") {
-      throw new Error("Chromium Target.attachToTarget returned no sessionId");
-    }
-    pageSession = attached.sessionId;
-  } catch (error) {
-    ws.close();
-    throw error;
-  }
-
-  const evaluate = async <T = unknown>(expression: string): Promise<T> => {
-    const res = await send(
-      "Runtime.evaluate",
-      { expression, awaitPromise: true, returnByValue: true },
-      pageSession,
-    );
-    const inner = res.result as { value?: T } | undefined;
-    return inner?.value as T;
-  };
-
-  return {
-    engine: "chromium",
-    protocol: "cdp",
-    async navigate(url: string): Promise<void> {
-      await send("Page.navigate", { url }, pageSession);
-    },
-    async title(): Promise<string> {
-      const val = await evaluate<string>("document.title");
-      return String(val ?? "");
-    },
-    evaluate,
-    async close(): Promise<void> {
-      await new Promise<void>((resolve) => {
-        if (ws.readyState === WebSocket.CLOSED) return resolve();
-        ws.once("close", () => resolve());
-        ws.close();
-      });
-    },
-  };
 }

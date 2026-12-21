@@ -61,13 +61,8 @@ import {
   buildBrowserEnv,
   type BrowserRuntimeLayout,
 } from "./env.js";
-import {
-  readCdpEndpoint,
-  readDevToolsBrowserVersion,
-  requestCdpBrowserClose,
-  waitForCdpEndpoint,
-  type CdpEndpoint,
-} from "./devtools.js";
+import { prepareExtension, pageRequest } from "./extension-client.js";
+import { browserLogTail } from "./startup-diagnostics.js";
 import { buildSupervisedBrowserCommand } from "./supervisor.js";
 import {
   BROWSER_DOCKER_META_KEY,
@@ -87,7 +82,6 @@ import {
 import {
   SANDBOX_PROFILE_DIR,
   buildBrowserSandboxSpec,
-  resolveBrowserPipeShim,
 } from "./sandbox.js";
 import {
   buildCamoufoxSandboxCommand,
@@ -121,7 +115,7 @@ import { asError, readProfileFile, sleep, writeProfileFile } from "./util.js";
 
 // A cold Chrome can need more than 20 seconds under shared CI load. Keep the
 // budget bounded; failures print the redacted log tail and readiness state.
-const DEFAULT_CDP_TIMEOUT_MS = 45_000;
+const DEFAULT_CHROME_READY_TIMEOUT_MS = 45_000;
 const DEFAULT_CAMOUFOX_READY_TIMEOUT_MS = 15_000;
 const PROFILE_ENGINE_MARKER = ".brontes-engine";
 // A browser session also launches a heavy real Chrome, so its private Xvfb can
@@ -132,6 +126,10 @@ const DEFAULT_XVFB_WAIT_TIMEOUT_MS = 30_000;
 // Allocate browser displays from a range separate from desktop sessions (which
 // start at :90) so the two kinds never contend for the same display number.
 const BROWSER_DISPLAY_START = 200;
+
+function hasErrnoCode(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
+}
 
 function assertNotAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted === true) {
@@ -155,7 +153,7 @@ export interface CreateBrowserSessionOptions {
   /**
    * `sandbox` runs Chrome in a lightweight `bwrap` + `pasta` namespace sandbox (#631).
    * `container` runs Chrome in a Docker container (#621). In both modes, the
-   * display, viewer, human lease and DevTools supervisor stay on the host.
+   * display, viewer, human lease and browser supervisor stay on the host.
    */
   isolation?: "host" | "sandbox" | "container";
   /** Network policy for `sandbox` isolation (`pasta` default, or air-gapped `none`). */
@@ -163,7 +161,7 @@ export interface CreateBrowserSessionOptions {
   /** Persistent browser identity name (sets default profile, engine, viewport, and egress). */
   identity?: string;
   /**
-   * Browser engine (`chromium` default over CDP, or lazy shared read-only `camoufox`).
+   * Browser engine (`chromium` default with a page extension, or lazy shared read-only `camoufox`).
    * Note: in this increment `camoufox` launches an isolated headed browser viewable and
    * controllable through Xvfb / native viewer (`watch`), without a CDP/Juggler RPC channel.
    */
@@ -172,6 +170,8 @@ export interface CreateBrowserSessionOptions {
   egress?: EgressConfig;
   extraArgs?: string[];
   startUrl?: string;
+  readyTimeoutMs?: number;
+  /** @deprecated Alias for readyTimeoutMs. */
   cdpTimeoutMs?: number;
   xvfbWaitTimeoutMs?: number;
   signal?: AbortSignal;
@@ -205,27 +205,6 @@ export function browserSessionLogDir(
   return sessionDataDir(id, registryEnv);
 }
 
-/**
- * Read the CDP endpoint the session's supervisor published. Only this
- * session's own socket is accepted, so an edited file cannot point a client
- * at another socket. A session without the file has none, such as one created
- * by an older Pickforge that served CDP on a TCP port.
- */
-export async function readBrowserSessionCdpEndpoint(
-  id: string,
-  registryEnv: EnvLike = process.env,
-): Promise<CdpEndpoint | undefined> {
-  const layout = browserRuntimeLayout(browserSessionLogDir(id, registryEnv));
-  const endpoint = await readCdpEndpoint(layout.cdpEndpointFile);
-  if (endpoint !== undefined && endpoint.socketPath !== layout.cdpSocketPath) {
-    throw new Error(`Refusing CDP endpoint file ${layout.cdpEndpointFile}: it names a socket outside browser session ${id}`);
-  }
-  return endpoint;
-}
-
-function hasErrnoCode(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
-}
 
 /**
  * Publish the short `/tmp` alias Chrome uses as `TMPDIR` (see
@@ -372,7 +351,6 @@ async function removeRuntimeData(
     layout.homeDir,
     layout.xdgRuntimeDir,
     layout.tmpDir,
-    layout.cdpEndpointFile,
   ]) {
     try {
       await fs.promises.rm(dir, { recursive: true, force: true });
@@ -405,21 +383,19 @@ async function stopBrowserGroup(
   }
 }
 
-/** Flush named-profile cookies before the verified group-stop fallback. */
-async function closeNamedProfileBrowser(record: SessionRecord, env: EnvLike, signal?: AbortSignal): Promise<void> {
+/** Flush cookies and pending browser writes before the verified group-stop fallback. */
+async function closeBrowserGracefully(record: SessionRecord, signal?: AbortSignal): Promise<void> {
   const browser = record.browser;
-  if (namedProfile(record) === undefined || browser === undefined) return;
+  if (browser === undefined || browser.engine === "camoufox") return;
   const identity = { pid: browser.browserPid, startTicks: browser.browserStartTimeTicks };
   if (!processIdentityMatches(identity)) return;
   try {
     signal?.throwIfAborted();
-    const endpoint = await readBrowserSessionCdpEndpoint(record.id, env);
-    if (endpoint === undefined || !processIdentityMatches(identity)) return;
-    if (!await requestCdpBrowserClose(endpoint.socketPath, undefined, signal)) return;
+    process.kill(identity.pid, "SIGTERM");
     const deadline = Date.now() + 10_000;
     while (processIdentityMatches(identity) && Date.now() < deadline) await sleep(50, signal);
   } catch {
-    // CDP is best effort. Always continue to the verified group stop.
+    // Graceful shutdown is best effort. Always continue to the verified group stop.
   }
 }
 
@@ -467,7 +443,6 @@ interface BrowserCreationContext {
   sandbox?: {
     binaries: SandboxBinaries;
     chromeBinary: string;
-    pipeShimPath: string;
     network: SandboxNetworkMode;
   };
   camoufox?: {
@@ -570,39 +545,36 @@ function assertAndMarkProfileEngine(profileDir: string, engine: BrowserEngine, l
   writeProfileFile(profileDir, PROFILE_ENGINE_MARKER, `${engine}\n`);
 }
 
-async function waitForCamoufoxWindow(
-  browserIdentity: ProcessIdentity,
-  display: string,
-  logPath: string,
-  env: EnvLike,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  const deadline = Date.now() + DEFAULT_CAMOUFOX_READY_TIMEOUT_MS;
-  let lastError: string | undefined;
-  for (;;) {
+async function extensionVersion(tmp: string): Promise<string | undefined> {
+  const reply = await pageRequest(tmp, "ping").catch(() => undefined);
+  return typeof reply?.version === "string" && /^Chrome\/[\d.]+$/.test(reply.version) ? reply.version : undefined;
+}
+
+async function waitForBrowserWindow(
+  ctx: BrowserCreationContext, identity: ProcessIdentity, display: string, logPath: string,
+): Promise<string | undefined> {
+  const { signal } = ctx.opts;
+  const name = ctx.camoufox ? "Camoufox" : "Chrome";
+  const timeout = ctx.opts.readyTimeoutMs ?? ctx.opts.cdpTimeoutMs ??
+    (ctx.camoufox ? DEFAULT_CAMOUFOX_READY_TIMEOUT_MS : DEFAULT_CHROME_READY_TIMEOUT_MS);
+  const deadline = Date.now() + timeout;
+  let windowAt: number | undefined;
+  while (true) {
     assertNotAborted(signal);
-    if (!processIdentityMatches(browserIdentity)) {
-      throw new Error(
-        `Camoufox process ${browserIdentity.pid} exited during startup; check the log at ${logPath}`,
-      );
+    if (!processIdentityMatches(identity)) throw new Error(`${name} exited during startup.\n${browserLogTail(logPath)}`);
+    if (!isDisplayAlive(display)) throw new Error(`Display ${display} died while starting ${name}`);
+    const windows = await desktopWindows(display, ctx.spawnEnv).catch(() => []);
+    if (windows.length) {
+      if (ctx.camoufox) return;
+      windowAt ??= Date.now();
+      // A branded browser can reject unpacked extensions. It still supports
+      // desktop input. A page command must explicitly report the missing bridge.
+      const version = await extensionVersion(ctx.layout.chromeTmpDir);
+      if (version) return version;
+      if (Date.now() - windowAt >= 1200 || Date.now() >= deadline) return;
     }
-    if (!isDisplayAlive(display)) {
-      throw new Error(`Display ${display} died while starting Camoufox`);
-    }
-    try {
-      const windows = await desktopWindows(display, env);
-      if (windows.length > 0) return;
-      lastError = undefined;
-    } catch (error) {
-      lastError = asError(error).message;
-    }
-    if (Date.now() >= deadline) {
-      const detail = lastError === undefined ? "" : ` (last window probe error: ${lastError})`;
-      throw new Error(
-        `Camoufox did not map a window on ${display} within ${DEFAULT_CAMOUFOX_READY_TIMEOUT_MS}ms${detail}; check the log at ${logPath}`,
-      );
-    }
-    await sleep(100, signal);
+    if (Date.now() >= deadline) throw new Error(`${name} startup timed out after ${timeout}ms.\n${browserLogTail(logPath)}`);
+    await sleep(80, signal);
   }
 }
 
@@ -666,7 +638,9 @@ async function launchBrowserDaemon(
     return launchCamoufoxDaemon(ctx, xvfb);
   }
   const isolated = ctx.container !== undefined || ctx.sandbox !== undefined;
+  const extension = await prepareExtension(ctx.layout, ctx.profileDir, isolated);
   const args = buildChromeArgs({
+    extensionDir: extension.extensionDir,
     profileDir: chromeProfileDirForLaunch(ctx),
     width: xvfb.width,
     height: xvfb.height,
@@ -686,6 +660,7 @@ async function launchBrowserDaemon(
     layout: ctx.layout,
     sourceEnv: ctx.spawnEnv,
   });
+  childEnv.PICKFORGE_PAGE_BRIDGE = ctx.layout.chromeTmpDir;
   let launchBinary = ctx.binaryPath;
   if (ctx.container !== undefined) {
     const { docker, ...container } = ctx.container;
@@ -694,6 +669,7 @@ async function launchBrowserDaemon(
       display: xvfb.display,
       profileDir: ctx.profileDir,
       ...container,
+      extraBinds: extension.extraBinds,
     });
     childEnv.PICKFORGE_BROWSER_CONTAINER = JSON.stringify(spec);
     // The supervisor's own HOME is the session's, so pin the daemon explicitly.
@@ -706,7 +682,7 @@ async function launchBrowserDaemon(
       homeDir: ctx.layout.homeDir,
       profileDir: ctx.profileDir,
       chromeBinary: ctx.sandbox.chromeBinary,
-      pipeShimPath: ctx.sandbox.pipeShimPath,
+      extraBinds: extension.extraBinds,
       network: ctx.sandbox.network,
       sourceEnv: childEnv,
       ...sandboxResolvConf(ctx.layout, ctx.sandbox.network),
@@ -722,7 +698,6 @@ async function launchBrowserDaemon(
     process.execPath,
     launchBinary,
     args,
-    { endpointFile: ctx.layout.cdpEndpointFile, socketPath: ctx.layout.cdpSocketPath },
   );
   return startDaemon(supervised.command, supervised.args, {
     logDir: ctx.logDir,
@@ -731,33 +706,6 @@ async function launchBrowserDaemon(
     cleanEnv: true,
     owned: true,
   });
-}
-
-async function waitForReadyEndpoint(
-  ctx: BrowserCreationContext,
-  state: BrowserCreationState,
-): Promise<CdpEndpoint> {
-  const { browserDaemon, browserIdentity } = state;
-  if (browserDaemon === undefined || browserIdentity === undefined) {
-    throw new Error("Chrome startup state is incomplete");
-  }
-  const timeoutMs = ctx.opts.cdpTimeoutMs ?? DEFAULT_CDP_TIMEOUT_MS;
-  const waited = await waitForCdpEndpoint({
-    endpointFile: ctx.layout.cdpEndpointFile,
-    logPath: browserDaemon.logPath,
-    timeoutMs,
-    isAlive: () => processIdentityMatches(browserIdentity),
-    signal: ctx.opts.signal,
-  });
-  if (waited.ok) return waited.endpoint;
-  if (waited.reason === "aborted") {
-    throw new Error("Browser session creation aborted by the client");
-  }
-  const failureSummary =
-    waited.reason === "exited"
-      ? "Chrome exited during startup"
-      : `Chrome startup timed out after ${timeoutMs}ms`;
-  throw new Error(`${failureSummary}.\n${waited.diagnostics}`);
 }
 
 async function finishBrowserStartup(
@@ -788,6 +736,7 @@ async function finishBrowserStartup(
     browserPid: browserIdentity.pid,
     browserStartTimeTicks: browserIdentity.startTicks,
     ...browserInfoFields(ctx),
+    transport: ctx.engine === "chromium" ? "extension" : "desktop",
   };
   await updateSession(
     ctx.record.id,
@@ -796,25 +745,8 @@ async function finishBrowserStartup(
   );
   browserDaemon.release();
 
-  let browserVersion: string | undefined;
-  if (ctx.camoufox !== undefined) {
-    await waitForCamoufoxWindow(browserIdentity, xvfb.display, browserDaemon.logPath, ctx.spawnEnv, ctx.opts.signal);
-  } else {
-    const endpoint = await waitForReadyEndpoint(ctx, state);
-    if (!processIdentityMatches(browserIdentity)) {
-      throw new Error(
-        `Chrome process ${browserDaemon.pid} vanished right after startup; ` +
-          `check the log at ${browserDaemon.logPath}`,
-      );
-    }
-    // Capture the browser build once, while the endpoint is known ready, so run
-    // creation later reads it from the session record without any network call.
-    browserVersion = await readDevToolsBrowserVersion(
-      endpoint.socketPath,
-      undefined,
-      ctx.opts.signal,
-    );
-  }
+  const browserVersion = await waitForBrowserWindow(ctx, browserIdentity, xvfb.display, browserDaemon.logPath);
+  if (!processIdentityMatches(browserIdentity)) throw new Error("Browser exited during startup");
   const browser: BrowserSessionInfo = {
     ...startingBrowser,
     ...(browserVersion === undefined ? {} : { browserVersion }),
@@ -936,6 +868,7 @@ function failedBrowserInfo(
     browserPid: state.browserIdentity.pid,
     browserStartTimeTicks: state.browserIdentity.startTicks,
     ...browserInfoFields(ctx),
+    transport: ctx.engine === "chromium" ? "extension" : "desktop",
   };
 }
 
@@ -1235,14 +1168,13 @@ async function prepareBrowserLaunch(
     assertContainerSandboxArgs(opts.extraArgs);
     const network = opts.sandboxNetwork ?? "pasta";
     const binaries = requireSandboxBinaries(spawnEnv, network);
-    const pipeShimPath = resolveBrowserPipeShim();
     const chromeBinary = requireChromeBinary({
       env: spawnEnv,
       ...(opts.binaryPath !== undefined ? { binaryPath: opts.binaryPath } : {}),
     });
     return {
       binaryPath: chromeBinary,
-      sandbox: { binaries, chromeBinary, pipeShimPath, network },
+      sandbox: { binaries, chromeBinary, network },
     };
   }
   if (opts.isolation !== "container") {
@@ -1271,7 +1203,7 @@ async function prepareBrowserLaunch(
 
 /**
  * Create an isolated headed-Chrome session: a private Xvfb display plus headed
- * Chrome on a private profile, with CDP on a private Unix socket. A partial
+ * Chrome on a private profile with a session-scoped extension. A partial
  * failure tears down every process and deletes ephemeral profiles before rethrowing.
  * If cleanup cannot be confirmed, the error record retains every known
  * identity and is marked for a later reaper retry.
@@ -1493,7 +1425,7 @@ export async function teardownBrowserSession(
       options.signal?.throwIfAborted();
       const failures: Error[] = [];
       const browser = record.browser;
-      await closeNamedProfileBrowser(record, registryEnv, options.signal);
+      await closeBrowserGracefully(record, options.signal);
       const { gone: groupGone, error: groupError } = await stopBrowserGroup(
         browser === undefined
           ? undefined

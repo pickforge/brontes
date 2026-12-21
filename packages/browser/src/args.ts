@@ -1,5 +1,10 @@
 const RESERVED_ARG_PREFIXES = [
   "--profile-directory",
+  "--enable-automation",
+  "--headless",
+  "--load-extension",
+  "--disable-extensions",
+  "--disable-extensions-except",
   "--remote-debugging-address",
   "--remote-debugging-pipe",
   "--remote-debugging-port",
@@ -59,10 +64,11 @@ export function assertSafeStartUrl(url: string): string {
 
 function assertSafeExtraArgs(args: string[], proxied: boolean): void {
   for (const arg of args) {
-    if (matchesPrefix(arg, RESERVED_ARG_PREFIXES)) {
+    const option = arg.trim().replace(/^-(?!-)/, "--");
+    if (matchesPrefix(option, RESERVED_ARG_PREFIXES) || option.startsWith("--remote-debugging")) {
       throw new Error(`Browser extraArgs cannot override reserved option: ${arg}`);
     }
-    if (proxied && matchesPrefix(arg, PROXY_RESERVED_ARG_PREFIXES)) {
+    if (proxied && matchesPrefix(option, PROXY_RESERVED_ARG_PREFIXES)) {
       throw new Error(`Browser extraArgs cannot override proxy egress option: ${arg}`);
     }
   }
@@ -77,6 +83,7 @@ export interface BuildChromeArgsOptions {
   noSandbox?: boolean;
   startUrl?: string;
   extraArgs?: string[];
+  extensionDir?: string;
   /** Route all traffic through this sandbox SOCKS5 port (proxy egress). */
   socksProxyPort?: number;
 }
@@ -84,9 +91,7 @@ export interface BuildChromeArgsOptions {
 /**
  * Build the argv array for a headed Chrome launched inside a private Xvfb.
  *
- * DevTools runs over `--remote-debugging-pipe` on fds 3 and 4, which the
- * browser supervisor owns, so Chrome opens no TCP port at all. Callers cannot
- * add their own remote debugging flags.
+ * The lab extension stays in the same browser throughout a handoff.
  */
 export function buildChromeArgs(opts: BuildChromeArgsOptions): string[] {
   if (opts.profileDir === "") {
@@ -99,7 +104,7 @@ export function buildChromeArgs(opts: BuildChromeArgsOptions): string[] {
   }
   const args = [
     `--user-data-dir=${opts.profileDir}`,
-    "--remote-debugging-pipe",
+    ...(opts.extensionDir ? [`--load-extension=${opts.extensionDir}`] : []),
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-background-networking",

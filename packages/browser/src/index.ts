@@ -25,10 +25,8 @@ export {
 } from "./container.js";
 
 export {
-  SANDBOX_PIPE_SHIM_TARGET,
   SANDBOX_PROFILE_DIR,
   buildBrowserSandboxSpec,
-  resolveBrowserPipeShim,
   type BrowserSandboxSpec,
   type BrowserSandboxSpecOptions,
 } from "./sandbox.js";
@@ -37,30 +35,13 @@ export {
   buildSupervisedBrowserCommand,
   resolveSupervisorScript,
   type SupervisedBrowserCommand,
-  type SupervisorCdpPaths,
 } from "./supervisor.js";
-
-export {
-  CdpAlreadyAttachedError,
-  attachCdpClient,
-  cdpWebSocketUrl,
-  parseCdpEndpoint,
-  probeCdpEndpoint,
-  readCdpEndpoint,
-  requestCdpBrowserClose,
-  waitForCdpEndpoint,
-  type CdpClientLease,
-  type CdpEndpoint,
-  type CdpEndpointResult,
-  type WaitForCdpEndpointOptions,
-} from "./devtools.js";
 
 export {
   browserSessionLogDir,
   createBrowserSession,
   destroyBrowserSession,
   getBrowserSessionStatus,
-  readBrowserSessionCdpEndpoint,
   teardownBrowserSession,
   type BrowserSessionHandle,
   type BrowserSessionStatus,
@@ -88,27 +69,16 @@ export {
 } from "./ndjson.js";
 
 export {
-  CHROME_DEVTOOLS_MCP_BIN,
-  CHROME_DEVTOOLS_MCP_PACKAGE,
-  CHROME_DEVTOOLS_MCP_VERSION,
-  DEFAULT_MAX_DIAGNOSTIC_LINE_BYTES,
   SESSION_CHECK_FAILED_ERROR_CODE,
   SESSION_ENDED_ERROR_CODE,
   TAKEOVER_BUSY_ERROR_CODE,
   createSessionEndedIntercept,
   createTakeoverBusyIntercept,
-  resolveDevtoolsMcpExecutable,
   resolveLiveBrowserSession,
-  runDevtoolsMcpRelay,
   runProjectDevtoolsMcp,
-  type DevtoolsMcpExecutable,
-  type DevtoolsSpawn,
   type LiveBrowserSession,
   type RelayExit,
-  type RelayHooks,
-  type RelaySignalSource,
   type ResolveLiveBrowserSessionOptions,
-  type RunDevtoolsMcpRelayOptions,
   type RunProjectDevtoolsMcpOptions,
 } from "./devtools-mcp.js";
 
@@ -138,12 +108,9 @@ export {
 export {
   buildCamoufoxSandboxCommand,
   chunkCamoufoxConfigEnv,
-  createChromiumCdpDriver,
   detectCamoufoxBinary,
   requireCamoufoxBinary,
   type BrowserEngine,
-  type BrowserEngineDriver,
-  type BrowserProtocolKind,
   type CamoufoxSandboxCommandOptions,
   type DetectedCamoufox,
 } from "./engines.js";
@@ -160,7 +127,7 @@ export {
   type BrowserProfileEntry,
 } from "./profiles.js";
 
-export { enterPlainBrowser, restoreCdpBrowser } from "./handoff.js";
+export { extensionRequest } from "./extension-client.js";
 
 export {
   BrowserLearnObserver,

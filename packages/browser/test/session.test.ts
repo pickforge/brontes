@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { scheduler } from "node:timers/promises";
@@ -27,12 +26,11 @@ import {
   createBrowserSession,
   destroyBrowserSession,
   getBrowserSessionStatus,
-  probeCdpEndpoint,
-  readBrowserSessionCdpEndpoint,
   resolveLiveBrowserSession,
   teardownBrowserSession,
   type BrowserSessionHandle,
 } from "../src/index.js";
+import { installBridge } from "../src/extension-client.js";
 import { fakePath, writeExecutable, writeFakeChrome } from "./fakes.js";
 import type { FakeChromeMode } from "./fakes.js";
 
@@ -61,19 +59,18 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+it("refuses a changed native host before registering or launching it", async () => {
+  fs.writeFileSync(path.join(tmp, "native.cjs"), "unexpected code");
+  await expect(installBridge(tmp, home, home, false)).rejects.toThrow("asset mismatch: native.cjs");
+  expect(fs.existsSync(path.join(home, "native.cjs"))).toBe(false);
+});
+
 /**
  * Where the fake Chrome keeps its markers: the parent of its profile, which is
  * the profile root for a named profile.
  */
 function fakeDir(session: BrowserSessionHandle): string {
   return path.dirname(session.profileDir);
-}
-
-/** The CDP commands the fake Chrome read from its pipe. */
-function fakeCdpMethods(session: BrowserSessionHandle): string[] {
-  const file = path.join(fakeDir(session), "cdp-commands.jsonl");
-  if (!fs.existsSync(file)) return [];
-  return fs.readFileSync(file, "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { method: string }).method);
 }
 
 function hasMissingPid(...pids: (number | undefined)[]): boolean {
@@ -192,7 +189,7 @@ describe.skipIf(!hasXvfb)("createBrowserSession (fake binaries)", () => {
         env,
         width: 1024,
         height: 768,
-        cdpTimeoutMs: 5000,
+        readyTimeoutMs: 5000,
         xvfbWaitTimeoutMs: 20_000,
       });
     } finally {
@@ -202,17 +199,10 @@ describe.skipIf(!hasXvfb)("createBrowserSession (fake binaries)", () => {
       expect(session.id).toMatch(/^brow-[0-9a-f]+$/);
       expect(isPidAlive(session.xvfbPid)).toBe(true);
       expect(isPidAlive(session.browserPid)).toBe(true);
-      // CDP is on the supervisor's private socket; Chrome gets a pipe only.
-      const cdp = browserRuntimeLayout(session.logDir);
       const argv = JSON.parse(fs.readFileSync(path.join(session.profileDir, "fake-chrome-argv.json"), "utf8")) as string[];
-      expect(argv).toContain("--remote-debugging-pipe");
-      expect(argv.some((arg) => arg.startsWith("--remote-debugging-port"))).toBe(false);
-      expect(fs.statSync(cdp.cdpEndpointFile).mode & 0o777).toBe(0o600);
-      expect(fs.statSync(cdp.cdpSocketPath).mode & 0o777).toBe(0o600);
-      expect(await probeCdpEndpoint(cdp.cdpSocketPath)).toBe(true);
-      await expect(readBrowserSessionCdpEndpoint(session.id, registryEnv)).resolves.toMatchObject({
-        socketPath: cdp.cdpSocketPath,
-      });
+      expect(argv).toContain(`--load-extension=${path.join(browserRuntimeLayout(session.logDir).chromeTmpDir, "bridge", "extension")}`);
+      expect(argv.some((arg) => /^--?(remote-debugging|enable-automation)/.test(arg))).toBe(false);
+      expect(fs.existsSync(path.join(session.logDir, "cdp-endpoint"))).toBe(false);
 
       // The record carries both legs and the ephemeral profile contract.
       const record = await getSession(session.id, registryEnv);
@@ -222,7 +212,6 @@ describe.skipIf(!hasXvfb)("createBrowserSession (fake binaries)", () => {
       expect(record?.desktop?.width).toBe(1024);
       expect(record?.browser?.profileMode).toBe("ephemeral");
       expect(record?.browser).not.toHaveProperty("cdpPort");
-      expect(record?.browser?.browserVersion).toBe("Chrome/131.0.6778.85");
       expect(record?.browser?.profileDir).toBe(session.profileDir);
 
       // The DevTools websocket path/GUID must never be persisted.
@@ -273,34 +262,26 @@ describe.skipIf(!hasXvfb)("createBrowserSession (fake binaries)", () => {
         projectDir,
         registryEnv,
         env,
-        cdpTimeoutMs: 5000,
+        readyTimeoutMs: 5000,
       });
       const initial = await resolveLiveBrowserSession({
         projectDir,
         env: registryEnv,
       });
       expect(initial.record.id).toBe(first.id);
-      expect(initial.cdpEndpoint.socketPath).toBe(browserRuntimeLayout(first.logDir).cdpSocketPath);
-
       await destroyBrowserSession(first.id, registryEnv);
       first = undefined;
       second = await createBrowserSession({
         projectDir,
         registryEnv,
         env,
-        cdpTimeoutMs: 5000,
+        readyTimeoutMs: 5000,
       });
       const recreated = await resolveLiveBrowserSession({
         projectDir,
         env: registryEnv,
       });
       expect(recreated.record.id).toBe(second.id);
-      const socketPath = browserRuntimeLayout(second.logDir).cdpSocketPath;
-      expect(recreated.cdpEndpoint.socketPath).toBe(socketPath);
-      expect(recreated.browserEndpoint).toBe(
-        `ws+unix:${socketPath}:${recreated.cdpEndpoint.browserPath}`,
-      );
-      expect(recreated.cdpEndpoint.browserPath).not.toBe(initial.cdpEndpoint.browserPath);
       expect(recreated.record.id).not.toBe(initial.record.id);
     } finally {
       if (first !== undefined) {
@@ -317,7 +298,7 @@ describe.skipIf(!hasXvfb)("createBrowserSession (fake binaries)", () => {
       projectDir,
       registryEnv,
       env: spawnEnvFor("launcher"),
-      cdpTimeoutMs: 5000,
+      readyTimeoutMs: 5000,
     });
     const childPid = Number(
       fs.readFileSync(path.join(session.logDir, "chrome.pid"), "utf8").trim(),
@@ -345,7 +326,7 @@ describe.skipIf(!hasXvfb)("createBrowserSession (fake binaries)", () => {
       projectDir,
       registryEnv,
       env,
-      cdpTimeoutMs: 5000,
+      readyTimeoutMs: 5000,
     });
     try {
       const dump = JSON.parse(
@@ -371,7 +352,7 @@ describe.skipIf(!hasXvfb)("getBrowserSessionStatus (fake binaries)", () => {
       projectDir,
       registryEnv,
       env: spawnEnvFor("ready"),
-      cdpTimeoutMs: 5000,
+      readyTimeoutMs: 5000,
     });
     let second: BrowserSessionHandle | undefined;
     try {
@@ -388,7 +369,7 @@ describe.skipIf(!hasXvfb)("getBrowserSessionStatus (fake binaries)", () => {
         projectDir,
         registryEnv,
         env: spawnEnvFor("ready"),
-        cdpTimeoutMs: 5000,
+        readyTimeoutMs: 5000,
       });
       expect(await getSession(first.id, registryEnv)).toBeUndefined();
       expect(isPidAlive(first.xvfbPid)).toBe(false);
@@ -408,7 +389,7 @@ describe.skipIf(!hasXvfb)("destroyBrowserSession (fake binaries)", () => {
       projectDir,
       registryEnv,
       env: spawnEnvFor("ready"),
-      cdpTimeoutMs: 5000,
+      readyTimeoutMs: 5000,
     });
     const { browserPid, xvfbPid, profileDir, logDir } = session;
     fs.mkdirSync(path.join(logDir, "permits"), { recursive: true });
@@ -478,7 +459,7 @@ describe.skipIf(!hasXvfb)("destroyBrowserSession (fake binaries)", () => {
       projectDir,
       registryEnv,
       env: spawnEnvFor("ready"),
-      cdpTimeoutMs: 5000,
+      readyTimeoutMs: 5000,
     });
     const vnc = spawn(
       process.execPath,
@@ -551,7 +532,7 @@ describe.skipIf(!hasXvfb)("destroyBrowserSession (fake binaries)", () => {
       projectDir,
       registryEnv,
       env: spawnEnvFor("ready"),
-      cdpTimeoutMs: 5000,
+      readyTimeoutMs: 5000,
     });
     const record = await getSession(session.id, registryEnv);
     if (record?.browser === undefined) {
@@ -651,13 +632,11 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
   it("cleans up when Chrome crashes during startup", async () => {
     const env = spawnEnvFor("crash");
     const failure = await rejectionMessage(
-      createBrowserSession({ projectDir, registryEnv, env, cdpTimeoutMs: 3000 }),
+      createBrowserSession({ projectDir, registryEnv, env, readyTimeoutMs: 3000 }),
     );
     expect(failure).toContain("Chrome exited during startup");
-    expect(failure).toContain(
-      "file was not created before the Chrome process exited",
-    );
-    expect(failure).toContain("fake Chrome crashed before answering its pipe");
+    expect(failure).toContain("chrome.log tail:");
+    expect(failure).toContain("fake Chrome crashed before mapping a window");
 
     // Exactly one record exists (status error), its profile is gone, and its
     // Xvfb leg was stopped.
@@ -684,13 +663,13 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
     expect(await getSession(id, registryEnv)).toBeUndefined();
   }, TEST_TIMEOUT_MS);
 
-  it("rejects Chrome that exits right after answering its pipe", async () => {
+  it("rejects Chrome that exits while opening a window", async () => {
     const env = spawnEnvFor("crash-after-ready");
     const failure = await rejectionMessage(
-      createBrowserSession({ projectDir, registryEnv, env, cdpTimeoutMs: 3000 }),
+      createBrowserSession({ projectDir, registryEnv, env, readyTimeoutMs: 3000 }),
     );
-    expect(failure).toMatch(/^Chrome exited during startup\.\ncdp-endpoint /);
-    expect(failure).toContain("fake Chrome crashed after answering its pipe");
+    expect(failure).toContain("Chrome exited during startup");
+    expect(failure).toContain("fake Chrome crashed while opening a window");
     expect(failure).not.toContain("did not answer");
     expect(failure).not.toContain("/devtools/browser/");
 
@@ -702,8 +681,6 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
     }
     const id = recordFile.slice(0, -".json".length);
     const sessionDir = browserSessionLogDir(id, registryEnv);
-    expect(fs.readFileSync(path.join(sessionDir, "cdp-commands.jsonl"), "utf8")).toContain("Browser.getVersion");
-    expect(fs.existsSync(path.join(sessionDir, "cdp-endpoint"))).toBe(false);
     expect(fs.existsSync(path.join(sessionDir, "profile"))).toBe(false);
     expect((await getSession(id, registryEnv))?.status).toBe("error");
   }, TEST_TIMEOUT_MS);
@@ -716,7 +693,7 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
         projectDir,
         registryEnv,
         env: spawnEnvFor("stall"),
-        cdpTimeoutMs: 5000,
+        readyTimeoutMs: 5000,
         signal: controller.signal,
       }),
     ).rejects.toThrow(/aborted/);
@@ -756,7 +733,7 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
           projectDir,
           registryEnv,
           env: spawnEnvFor("ready"),
-          cdpTimeoutMs: 5000,
+          readyTimeoutMs: 5000,
           signal: controller.signal,
         }),
       ).rejects.toThrow(/aborted/);
@@ -861,9 +838,9 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
       projectDir,
       registryEnv,
       env: spawnEnvFor("stubborn-stall"),
-      // The test ends startup itself by killing the leader. A short CDP
+      // The test ends startup itself by killing the leader. A short startup
       // timeout could fire first on a starved host and kill the group.
-      cdpTimeoutMs: TEST_TIMEOUT_MS,
+      readyTimeoutMs: TEST_TIMEOUT_MS,
     });
 
     const recordFile = await recordReady;
@@ -881,10 +858,8 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
       const current = await getSession(id, registryEnv);
       leaderPid = current?.browser?.browserPid;
       xvfbPid = current?.desktop?.xvfbPid;
-      childPid =
-        leaderPid === undefined
-          ? undefined
-          : listProcessGroupMembers(leaderPid).find((pid) => pid !== leaderPid);
+      const marker = path.join(sessionDir, "chrome.pid");
+      if (fs.existsSync(marker)) childPid = Number(fs.readFileSync(marker, "utf8")) || undefined;
       if (hasMissingPid(leaderPid, childPid, xvfbPid)) {
         await scheduler.yield();
       }
@@ -900,8 +875,8 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
     }
     // The durable record identifies the stable supervisor. Wait until its
     // freshly spawned child has installed the fake Chrome signal handlers
-    // before killing the supervisor, then prove the same child still owns the
-    // group. A fixed delay let a loaded host signal the fake first (#297).
+    // before killing the supervisor. A fixed delay let a loaded host signal
+    // the fake first (#297).
     await waitForChromePidMarker(sessionDir, childPid, handoffDeadline);
     expect(listProcessGroupMembers(leaderPid)).toContain(childPid);
 
@@ -926,13 +901,9 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
       expect(failed.browser?.browserVersion).toBeUndefined();
       expect(fs.existsSync(path.join(sessionDir, "profile"))).toBe(true);
 
-      await expect(destroyBrowserSession(id, registryEnv)).rejects.toThrow(
-        /Failed to fully destroy browser session/,
-      );
-      expect(isPidAlive(failedXvfbPid)).toBe(true);
-      expect(fs.existsSync(path.join(sessionDir, "profile"))).toBe(true);
-
-      await stopPid(childPid, { timeoutMs: 1000 });
+      // The guard may still be reaping Chrome when the startup rollback runs.
+      await expect.poll(() => listProcessGroupMembers(leaderPid!)).toEqual([]);
+      expect(isPidAlive(childPid)).toBe(false);
       expect(
         (await reapBrowserSessions()).map((record) => record.id),
       ).toEqual([id]);
@@ -954,7 +925,7 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
 
   it("kills the process group and removes the profile when Chrome stalls", async () => {
     const env = spawnEnvFor("stall");
-    const stallMessage = "fake Chrome stalled before answering its pipe";
+    const stallMessage = "fake Chrome stalled before mapping a window";
     // The readiness timeout starts right after the starting-browser record is
     // written. Hold that write until the fake has logged its stall, so a
     // loaded host cannot expire the short timeout before the fake has run.
@@ -1004,7 +975,7 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
     }
     expect(gated).toBe(true);
     expect(failure).toContain("Chrome startup timed out after 500ms");
-    expect(failure).toContain("file was not created before timeout");
+    expect(failure).toContain("chrome.log tail:");
     expect(failure).toContain(stallMessage);
 
     const sessions = fs
@@ -1026,19 +997,19 @@ describe.skipIf(!hasXvfb)("partial-failure cleanup (fake binaries)", () => {
 });
 
 describe.skipIf(!hasXvfb)("concurrent browser sessions (fake binaries)", () => {
-  it("gives two sessions distinct displays, ports, and profiles", async () => {
+  it("gives two sessions distinct displays, processes, and profiles", async () => {
     const settled = await Promise.allSettled([
       createBrowserSession({
         projectDir,
         registryEnv,
         env: spawnEnvFor("ready"),
-        cdpTimeoutMs: 5000,
+        readyTimeoutMs: 5000,
       }),
       createBrowserSession({
         projectDir,
         registryEnv,
         env: spawnEnvFor("ready"),
-        cdpTimeoutMs: 5000,
+        readyTimeoutMs: 5000,
       }),
     ]);
     const sessions = settled
@@ -1054,9 +1025,7 @@ describe.skipIf(!hasXvfb)("concurrent browser sessions (fake binaries)", () => {
       expect(rejections).toEqual([]);
       const [a, b] = sessions as [BrowserSessionHandle, BrowserSessionHandle];
       expect(a.display).not.toBe(b.display);
-      expect(browserRuntimeLayout(a.logDir).cdpSocketPath).not.toBe(
-        browserRuntimeLayout(b.logDir).cdpSocketPath,
-      );
+      expect(a.browserPid).not.toBe(b.browserPid);
       expect(a.profileDir).not.toBe(b.profileDir);
 
       // Destroying one leaves the other fully intact.
@@ -1190,7 +1159,7 @@ describe.skipIf(!hasXvfb)("named browser profile lifecycle", () => {
       expect(argv).toContain(`--user-data-dir=${first.profileDir}`);
       fs.writeFileSync(path.join(first.profileDir, "Cookies"), "persist");
       await expect(resolveLiveBrowserSession({ projectDir, env: registryEnv })).resolves.toMatchObject({
-        cdpEndpoint: { socketPath: browserRuntimeLayout(first.logDir).cdpSocketPath },
+        record: { id: first.id },
       });
       await expect(createBrowserSession(opts)).rejects.toThrow(first.id);
     } finally {
@@ -1206,11 +1175,10 @@ describe.skipIf(!hasXvfb)("named browser profile lifecycle", () => {
     }
   }, TEST_TIMEOUT_MS);
 
-  it("closes the named browser with Browser.close through the supervisor", async () => {
+  it("closes the named browser through the supervisor with SIGTERM", async () => {
     const session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnvFor("ready"), profile: "ops" });
     try {
       await destroyBrowserSession(session.id, registryEnv);
-      expect(fakeCdpMethods(session)).toEqual(["Browser.getVersion", "Browser.close"]);
       expect(fs.existsSync(path.join(fakeDir(session), "exited-after-close"))).toBe(true);
       expect(isPidAlive(session.browserPid)).toBe(false);
       expect(await getSession(session.id, registryEnv)).toBeUndefined();
@@ -1220,54 +1188,12 @@ describe.skipIf(!hasXvfb)("named browser profile lifecycle", () => {
     }
   }, TEST_TIMEOUT_MS);
 
-  it.each(["symlinked file", "group-readable file", "foreign socket"])(
-    "stops the verified group without a CDP close for a %s", async (scenario) => {
-      const session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnvFor("ready"), profile: "ops" });
-      const file = browserRuntimeLayout(session.logDir).cdpEndpointFile;
-      const foreignSocket = path.join(tmp, "foreign.sock");
-      const foreign = http.createServer((_request, response) => response.end("{}"));
-      const contacted = vi.fn();
-      foreign.on("request", contacted);
-      await new Promise<void>((resolve) => foreign.listen(foreignSocket, resolve));
-      const content = fs.readFileSync(file, "utf8");
-      if (scenario === "symlinked file") {
-        fs.renameSync(file, `${file}-outside`);
-        fs.symlinkSync(`${file}-outside`, file);
-      }
-      if (scenario === "group-readable file") fs.chmodSync(file, 0o640);
-      if (scenario === "foreign socket") {
-        fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(content), socketPath: foreignSocket }));
-      }
-      try {
-        // The relay names the refused file and why, not "no live session".
-        const relayError = {
-          "symlinked file": `The DevTools endpoint file of browser session ${session.id} cannot be used: ELOOP`,
-          "group-readable file":
-            `The DevTools endpoint file of browser session ${session.id} cannot be used: ` +
-            `Refusing unsafe CDP endpoint file ${file}: must be a regular file of this user with mode 0600`,
-          "foreign socket":
-            `The DevTools endpoint file of browser session ${session.id} cannot be used: ` +
-            `Refusing CDP endpoint file ${file}: it names a socket outside browser session ${session.id}`,
-        }[scenario];
-        await expect(resolveLiveBrowserSession({ projectDir, env: registryEnv })).rejects.toThrow(relayError);
-        await destroyBrowserSession(session.id, registryEnv);
-        expect(contacted).not.toHaveBeenCalled();
-        expect(fakeCdpMethods(session)).toEqual(["Browser.getVersion"]);
-        expect(isPidAlive(session.browserPid)).toBe(false);
-        expect(fs.existsSync(file)).toBe(false);
-      } finally {
-        await new Promise((resolve) => foreign.close(resolve));
-        await destroyBrowserSession(session.id, registryEnv).catch(() => {});
-      }
-    }, TEST_TIMEOUT_MS,
-  );
-
   it("gives Chrome its exit budget after the close request", async () => {
     const session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnvFor("ready"), profile: "ops" });
     fs.writeFileSync(path.join(fakeDir(session), "slow-close"), "");
     try {
       await destroyBrowserSession(session.id, registryEnv);
-      // The fake exits by itself 2s after Browser.close; a group stop would
+      // The fake exits by itself 2s after SIGTERM; a group stop would
       // have killed it before it wrote this marker.
       expect(fs.existsSync(path.join(fakeDir(session), "exited-after-close"))).toBe(true);
       expect(isPidAlive(session.browserPid)).toBe(false);
@@ -1276,28 +1202,17 @@ describe.skipIf(!hasXvfb)("named browser profile lifecycle", () => {
     }
   }, TEST_TIMEOUT_MS);
 
-  it.each(["request", "exit"])("aborts the CDP %s wait and still stops the verified group", async (phase) => {
+  it("aborts the graceful exit wait and still stops the verified group", async () => {
     const session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnvFor("ready"), profile: "ops" });
     fs.writeFileSync(path.join(fakeDir(session), "slow-close"), "");
     const controller = new AbortController();
     let abortAt = 0;
-    const abort = () => {
+    const sent = setInterval(() => {
+      if (!fs.existsSync(path.join(fakeDir(session), "closing"))) return;
+      clearInterval(sent);
       abortAt = Date.now();
       controller.abort();
-      if (phase === "request") process.kill(session.browserPid, "SIGCONT");
-    };
-    let abortTimer: ReturnType<typeof setTimeout> | undefined;
-    if (phase === "request") {
-      // A stopped supervisor accepts the connection but never answers.
-      process.kill(session.browserPid, "SIGSTOP");
-      abortTimer = setTimeout(abort, 200);
-    } else {
-      const sent = setInterval(() => {
-        if (!fakeCdpMethods(session).includes("Browser.close")) return;
-        clearInterval(sent);
-        abortTimer = setTimeout(abort, 100);
-      }, 10);
-    }
+    }, 10);
     try {
       await destroyBrowserSession(session.id, registryEnv, { signal: controller.signal });
       expect(abortAt).toBeGreaterThan(0);
@@ -1305,7 +1220,7 @@ describe.skipIf(!hasXvfb)("named browser profile lifecycle", () => {
       expect(isPidAlive(session.browserPid)).toBe(false);
       expect(fs.existsSync(path.join(fakeDir(session), "exited-after-close"))).toBe(false);
     } finally {
-      clearTimeout(abortTimer);
+      clearInterval(sent);
       await destroyBrowserSession(session.id, registryEnv).catch(() => {});
     }
   }, TEST_TIMEOUT_MS);

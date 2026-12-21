@@ -201,8 +201,6 @@ describe("Brontes Remote Hub security, auth, streaming, and exclusive control", 
         return fakeTakeoverHandle(sid, 10_000);
       }) as typeof startHumanTakeover,
       endTakeover: async () => ({ leaseId: "x", sessionId: "brw-1", vncState: "none", evidence: {} }) as never,
-      enterPlain: async () => ({}) as never,
-      restoreCdp: async () => ({}) as never,
       releaseStuck: async () => {},
       spawnWatchdog: () => ({ kill: vi.fn() }),
       callDaemon: async (_sid, _env, req) => {
@@ -276,21 +274,12 @@ describe("Brontes Remote Hub security, auth, streaming, and exclusive control", 
     await mgr.releaseAll("stopping");
   });
 
-  it("retains the recovery watchdog when CDP restoration fails on release", async () => {
+  it("retains the recovery watchdog when cleanup fails on release", async () => {
     const watchdogKill = vi.fn();
-    let passedKeepLease = false;
     const mgr = new RemoteControlManager({
       ensureDaemon: async () => "/tmp/fake-daemon",
       startTakeover: (async (sid: string) => fakeTakeoverHandle(sid, 20_000)) as unknown as typeof startHumanTakeover,
-      endTakeover: async (h, opts) => {
-        passedKeepLease = opts?.keepLeaseOnHookFailure === true;
-        await opts?.beforeRelease?.(h);
-        return { leaseId: "x", sessionId: "brw-fail", vncState: "none", evidence: {} } as never;
-      },
-      enterPlain: async () => ({}) as never,
-      restoreCdp: async () => {
-        throw new Error("cdp failed");
-      },
+      endTakeover: async () => { throw new Error("cleanup failed"); },
       releaseStuck: async () => {},
       spawnWatchdog: () => ({ kill: watchdogKill }),
       callDaemon: async () => ({ status: "ok", response: { ok: true } }),
@@ -304,7 +293,6 @@ describe("Brontes Remote Hub security, auth, streaming, and exclusive control", 
     });
     expect(res.ok).toBe(true);
     await mgr.release({ sessionId: "brw-fail", controllerId: "dev-c", reason: "returned" });
-    expect(passedKeepLease).toBe(true);
     expect(watchdogKill).not.toHaveBeenCalled();
   });
 
@@ -371,8 +359,6 @@ describe("Brontes Remote Hub security, auth, streaming, and exclusive control", 
           ended.push(o?.reason ?? "");
           return {} as never;
         }) as never,
-        enterPlain: async () => ({}) as never,
-        restoreCdp: async () => ({}) as never,
         releaseStuck: async () => {},
         spawnWatchdog: () => ({ kill: vi.fn() }),
         callDaemon: async (_s, _e, req) => {
@@ -525,8 +511,6 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
         ensureDaemon: async () => "/tmp/sock",
         startTakeover: (async (sid: string) => fakeTakeoverHandle(sid, 60_000)) as unknown as typeof startHumanTakeover,
         endTakeover: async () => ({}) as never,
-        enterPlain: async () => ({}) as never,
-        restoreCdp: async () => ({}) as never,
         releaseStuck: async () => {},
         spawnWatchdog: () => ({ kill: vi.fn() }),
         callDaemon: async (_s, _e, req) => {
@@ -1009,8 +993,6 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
         ensureDaemon: async () => "/tmp/sock",
         startTakeover: (async (sid: string) => fakeTakeoverHandle(sid, 60_000)) as unknown as typeof startHumanTakeover,
         endTakeover: async () => ({}) as never,
-        enterPlain: async () => ({}) as never,
-        restoreCdp: async () => ({}) as never,
         releaseStuck: async () => {},
         spawnWatchdog: () => ({ kill: vi.fn() }),
         callDaemon: async (_s, _e, req) => {

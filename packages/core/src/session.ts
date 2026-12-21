@@ -67,6 +67,8 @@ export interface AndroidSessionInfo {
 }
 
 export interface BrowserSessionInfo {
+  /** Absent on sessions launched by older, debugging-enabled supervisors. */
+  transport?: "extension" | "desktop";
   browserPid: number;
   browserStartTimeTicks: number;
   binaryPath: string;
@@ -74,9 +76,9 @@ export interface BrowserSessionInfo {
   profileName?: string;
   profileDir: string;
   /**
-   * Browser build string as reported by the DevTools endpoint, e.g.
+   * Browser build string as reported by the Brontes extension, e.g.
    * `Chrome/131.0.6778.85`. Captured once at session start and advisory: it is
-   * absent when the endpoint could not be read.
+   * absent when the extension is unavailable.
    */
   browserVersion?: string;
   /** Set when Chrome runs in a Docker container or bwrap+pasta sandbox (#621, #631). */

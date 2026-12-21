@@ -1,35 +1,26 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { EventEmitter } from "node:events";
+import http from "node:http";
+import { once } from "node:events";
 import { Readable, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  createSession,
-  destroySessionRecord,
+  acquireHumanLease,
   listRuns,
   readActions,
+  releaseHumanLease,
   resolveRunStorage,
-  type EnvLike,
-  type SessionRecord,
 } from "@pickforge/lab-core";
+import { findOnPath } from "@pickforge/lab-desktop-linux";
 import {
-  runDevtoolsMcpRelay,
-  type DevtoolsMcpExecutable,
-  type LiveBrowserSession,
-  type RelaySignalSource,
+  createBrowserSession, destroyBrowserSession, detectChromeBinary,
+  runProjectDevtoolsMcp, TAKEOVER_BUSY_ERROR_CODE,
 } from "../src/index.js";
-import { createDevtoolsEvidenceRecorder } from "../src/devtools-evidence.js";
 
+const ready = detectChromeBinary() && findOnPath("Xvfb");
 const TYPED_PASSWORD = "typed-password-4821";
 const QUERY_TOKEN = "query-token-5932";
-const JWT =
-  "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwaWNrbGFiIn0.signature-value";
-const CDP_GUID = "01234567-89ab-cdef-0123-456789abcdef";
-const OTP = "739204";
-// Room for the relay child to start on a loaded host within its grace.
-const TEST_TIMEOUT_MS = 30_000;
-
 let root: string;
 let projectDir: string;
 
@@ -44,57 +35,6 @@ beforeEach(async () => {
 afterEach(async () => {
   await fs.promises.rm(root, { recursive: true, force: true });
 });
-
-class Signals extends EventEmitter implements RelaySignalSource {
-  override on(
-    signal: "SIGINT" | "SIGTERM" | "SIGHUP",
-    listener: () => void,
-  ): this {
-    return super.on(signal, listener);
-  }
-
-  override off(
-    signal: "SIGINT" | "SIGTERM" | "SIGHUP",
-    listener: () => void,
-  ): this {
-    return super.off(signal, listener);
-  }
-}
-
-function session(sessionId: string): LiveBrowserSession {
-  const record: SessionRecord = {
-    id: sessionId,
-    type: "browser",
-    createdAt: "2026-07-13T00:00:00.000Z",
-    status: "running",
-    projectDir,
-    desktop: { display: ":91", xvfbPid: 11 },
-    browser: {
-      browserPid: 12,
-      browserStartTimeTicks: 13,
-      binaryPath: "/fake/chrome",
-      profileMode: "ephemeral",
-      profileDir: "/fake/profile",
-    },
-  };
-  const cdpEndpoint = {
-    socketPath: "/tmp/pickforge-browser-0/fake/cdp.sock",
-    browserPath: "/devtools/browser/0b4a3f0e-1f6c-4c2e-9a77-2d2f6f1b9e10",
-  };
-  return { record, cdpEndpoint, browserEndpoint: `ws+unix:${cdpEndpoint.socketPath}:${cdpEndpoint.browserPath}` };
-}
-
-function executable(script: string): DevtoolsMcpExecutable {
-  const cliOptionsPath = path.join(root, "fake-cli-options.mjs");
-  fs.writeFileSync(cliOptionsPath, "export const cliOptions = { wsEndpoint: { coerce: (url) => url } };\n");
-  return {
-    packageJsonPath: path.join(root, "package.json"),
-    packageRoot: root,
-    binPath: script,
-    cliOptionsPath,
-    version: "1.5.0",
-  };
-}
 
 function sink(chunks: Buffer[]): Writable {
   return new Writable({
@@ -123,122 +63,104 @@ async function recursiveText(dir: string): Promise<string> {
   return chunks.join("\n");
 }
 
-describe("browser evidence integration", () => {
-  it("turns a failed relay flow into a useful secret-free HTML report", async () => {
-    const script = path.join(root, "failed-flow.mjs");
-    await fs.promises.writeFile(
-      script,
-      [
-        'let input = "";',
-        'process.stdin.setEncoding("utf8");',
-        'process.stdin.on("data", (chunk) => { input += chunk; });',
-        'process.stdin.on("end", () => {',
-        '  for (const line of input.trim().split("\\n")) {',
-        "    const request = JSON.parse(line);",
-        "    const result = request.id === 1",
-        "      ? { content: [] }",
-        "      : {",
-        "          isError: true,",
-        `          content: [{ type: "text", text: "Authorization: Bearer ${JWT}; otp=${OTP}; /devtools/browser/${CDP_GUID}" }],`,
-        "          structuredContent: {",
-        "            networkRequests: [{",
-        '              method: "GET",',
-        `              url: "https://example.com/fail?token=${QUERY_TOKEN}",`,
-        '              status: 503, resourceType: "fetch", durationMs: 42,',
-        `              error: "token=${QUERY_TOKEN}",`,
-        `              requestHeaders: { authorization: "Bearer ${JWT}" },`,
-        `              responseBody: "otp=${OTP}"`,
-        "            }]",
-        "          }",
-        "        };",
-        '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\\n");',
-        "  }",
-        "});",
-      ].join("\n"),
-      "utf8",
-    );
-    const registryEnv: EnvLike = {
-      PICKFORGE_HOME: path.join(root, "pickforge-home"),
-    };
-    const sessionId = (
-      await createSession({ type: "browser", projectDir }, registryEnv)
-    ).id;
-    const evidence = await createDevtoolsEvidenceRecorder({
-      projectDir,
-      sessionId,
-      env: registryEnv,
+describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browser evidence integration", () => {
+  it("runs page tools, pauses on takeover and reports failures without field values or URL queries", async () => {
+    let loads = 0;
+    let held: http.ServerResponse | undefined;
+    let duringLease = false;
+    const server = http.createServer((request, response) => {
+      if (request.url === "/other") return response.end("Other tab");
+      if (request.url === "/hold") {
+        held = response;
+        return;
+      }
+      if (request.url === "/during-lease") {
+        duringLease = true;
+        return response.writeHead(204).end();
+      }
+      if (request.url?.startsWith("/fail")) return response.writeHead(503).end();
+      if (request.url === "/favicon.ico") return response.writeHead(204).end();
+      loads++;
+      response.setHeader("Content-Type", "text/html");
+      response.end(`<input aria-label="Task"><input type="password" value="${TYPED_PASSWORD}">
+        <button onclick="if(document.querySelector('input').value==='note')this.textContent='Saved'">Save</button>
+        <script>
+          fetch('/hold').then(() => {
+            fetch('/during-lease');
+            throw Error('private');
+          });
+          fetch('/fail?token=${QUERY_TOKEN}');throw Error('${TYPED_PASSWORD}')</script>`);
     });
-    expect(evidence).toBeDefined();
-    const requests = [
-      {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: "fill",
-          arguments: { uid: "1_1", value: TYPED_PASSWORD },
-        },
-      },
-      {
-        jsonrpc: "2.0",
-        id: 2,
-        method: "tools/call",
-        params: {
-          name: "navigate_page",
-          arguments: {
-            type: "url",
-            url: `https://example.com/fail?token=${QUERY_TOKEN}`,
-          },
-        },
-      },
-    ];
-    const output: Buffer[] = [];
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP server");
+    const url = `http://127.0.0.1:${address.port}`;
+    const env = { PATH: process.env.PATH, PICKFORGE_HOME: path.join(root, "home") };
+    async function call(name: string, args = {}) {
+      const output: Buffer[] = [];
+      const message = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } };
+      await runProjectDevtoolsMcp({
+        projectDir, env, input: Readable.from([JSON.stringify(message) + "\n"]), output: sink(output),
+      });
+      const text = Buffer.concat(output).toString();
+      expect(text).not.toContain(QUERY_TOKEN);
+      expect(text).not.toContain(TYPED_PASSWORD);
+      return JSON.parse(text);
+    }
 
-    await expect(
-      runDevtoolsMcpRelay({
-        session: session(sessionId),
-        executable: executable(script),
-        input: Readable.from(
-          requests.map((request) => `${JSON.stringify(request)}\n`),
-        ),
-        output: sink(output),
-        diagnostics: sink([]),
-        hooks: {
-          beforeForward: evidence!.beforeForward,
-          afterResponse: evidence!.afterResponse,
-        },
-        signalSource: new Signals(),
-        // The grace starts at input EOF, before the child has to start Node
-        // and answer. The child exits on its own, so a passing run never waits
-        // for it; a short grace only lets a loaded host SIGTERM the child.
-        shutdownTimeoutMs: 10_000,
-      }),
-    ).resolves.toEqual({ code: 0, signal: null });
-    expect(Buffer.concat(output).toString()).toContain(QUERY_TOKEN);
-
-    await destroySessionRecord(sessionId, registryEnv, "failed");
-    const [finalized] = await listRuns(projectDir, registryEnv);
-    expect(finalized).toBeDefined();
-    const runDir = path.join(
-      (await resolveRunStorage(projectDir, registryEnv)).runsDir,
-      finalized!.runId,
-    );
-    const reportPath = path.join(runDir, "report.html");
+    let sessionId;
+    try {
+      sessionId = (await createBrowserSession({ projectDir, registryEnv: env })).id;
+      expect((await call("new_page", { url: "file:///private" })).result.isError).toBe(true);
+      expect((await call("fill_form", { elements: [{ uid: "1_1", value: false }] })).error.code).toBe(-32602);
+      expect((await call("navigate_page", { url: url + "/?token=" + QUERY_TOKEN })).result.structuredContent.url).toBe(url + "/");
+      const snapshot = (await call("take_snapshot")).result.structuredContent.snapshot;
+      const field = /uid=(\d+_\d+) text /.exec(snapshot)?.[1];
+      const password = /uid=(\d+_\d+) password /.exec(snapshot)?.[1];
+      const button = /uid=(\d+_\d+) button /.exec(snapshot)?.[1];
+      expect((await call("fill", { uid: password, value: TYPED_PASSWORD })).result.isError).toBe(true);
+      expect((await call("fill", { uid: field, value: "note" })).result.structuredContent.filled).toBe(1);
+      expect((await call("click", { uid: button })).result.structuredContent.dispatched).toBe(true);
+      expect((await call("wait_for", { text: ["Saved"] })).result.structuredContent.found).toBe(true);
+      expect((await call("take_screenshot")).result.content[0].mimeType).toBe("image/png");
+      expect((await call("list_network_requests")).result.structuredContent.networkRequests)
+        .toContainEqual(expect.objectContaining({ url: url + "/fail", status: 503 }));
+      expect((await call("list_console_messages")).result.structuredContent.total).toBeGreaterThan(0);
+      await expect.poll(() => Boolean(held)).toBe(true);
+      const lease = await acquireHumanLease(sessionId, env);
+      try {
+        held!.end();
+        await expect.poll(() => duringLease).toBe(true);
+        expect((await call("take_snapshot")).error.code).toBe(TAKEOVER_BUSY_ERROR_CODE);
+      } finally {
+        await releaseHumanLease(sessionId, lease.leaseId, env);
+      }
+      expect((await call("take_snapshot")).result.structuredContent.snapshot).toContain("Saved");
+      expect((await call("list_network_requests")).result.structuredContent.total).toBe(0);
+      expect((await call("list_console_messages")).result.structuredContent.total).toBe(0);
+      const first = (await call("get_tab_id")).result.structuredContent.pageId;
+      const other = (await call("new_page", { url: url + "/other" })).result.structuredContent.pageId;
+      expect(other).not.toBe(first);
+      expect((await call("list_pages")).result.structuredContent.pages).toHaveLength(2);
+      expect((await call("select_page", { pageId: first })).result.structuredContent.pageId).toBe(first);
+      expect((await call("close_page", { pageId: other })).result.structuredContent.closed).toBe(other);
+      expect(loads).toBe(1);
+    } finally {
+      held?.end();
+      server.close();
+      if (sessionId) await destroyBrowserSession(sessionId, env);
+    }
+    const [run] = await listRuns(projectDir, env);
+    const runDir = path.join((await resolveRunStorage(projectDir, env)).runsDir, run.runId);
     const records = await readActions(runDir);
-    const html = await fs.promises.readFile(reportPath, "utf8");
-
-    expect(records).toHaveLength(3);
+    expect(records).toContainEqual(expect.objectContaining({ tool: "network_failure" }));
+    const html = await fs.promises.readFile(path.join(runDir, "report.html"), "utf8");
     expect(html).toContain("chrome_devtools/fill");
-    expect(html).toContain("chrome_devtools/navigate_page");
-    expect(html).toContain("network_failure");
-    expect(html).toContain("https://example.com/fail");
     expect(html).toContain("503");
     expect(html).toContain("DevTools tool failed");
-    expect(finalized!.status).toBe("failed");
-
     const stored = await recursiveText(runDir);
-    for (const secret of [TYPED_PASSWORD, QUERY_TOKEN, JWT, CDP_GUID, OTP]) {
-      expect(stored).not.toContain(secret);
-    }
-  }, TEST_TIMEOUT_MS);
+    expect(stored).not.toContain(TYPED_PASSWORD);
+    expect(stored).not.toContain(QUERY_TOKEN);
+  }, 90_000);
 });

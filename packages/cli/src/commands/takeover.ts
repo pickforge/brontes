@@ -1,5 +1,4 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { restoreCdpBrowser } from "@pickforge/lab-browser";
 import { checkHumanLeaseBusy, getTakeoverStatus, resolveDesktopCapableSession } from "@pickforge/lab-core";
 import { runTakeoverWatchdogLoop } from "@pickforge/lab-desktop-linux";
 import {
@@ -75,9 +74,8 @@ export async function takeoverWait(opts: TakeoverWaitOptions): Promise<CommandRe
     gap = Math.min(gap * 2, 250);
   }
   const heldMs = since === undefined ? 0 : Math.max(0, Date.now() - since);
-  const browser = record.type === "browser" && since !== undefined ? { browserRelaunched: true } : {};
   return {
-    data: { sessionId: record.id, outcome: "returned", heldMs, ...browser },
+    data: { sessionId: record.id, outcome: "returned", heldMs },
     lines: [`session ${record.id} is back under agent control`],
   };
 }
@@ -122,9 +120,6 @@ export async function runTakeoverWatchdog(
     pollIntervalMs:
       opts.interval === undefined ? undefined : parseIntArg(opts.interval, "--interval"),
     ...(unstoppedVnc === undefined ? {} : { unstoppedVnc }),
-    beforeRelease: async (sessionId) => {
-      await restoreCdpBrowser(sessionId, process.env);
-    },
   });
   return 0;
 }

@@ -4,6 +4,12 @@
 
 ## Changes
 
+- Chromium starts without automation or remote debugging flags. Watch and Control
+  keep the same browser open without reloading tabs. Recreate legacy debugging
+  sessions before takeover. The `browser devtools-mcp` command now serves Brontes
+  page tools through the bundled Manifest V3 extension. Page tools and Learn need
+  a connected extension. Desktop tools remain available without it.
+
 - `remote start` and `remote url` restart a Remote Hub left running by an older build, on the
   same port. An old hub rejected the T3 preview tab with `Host não permitido.` If a person
   controls a session through that hub, they refuse with a clear error and keep it running.
@@ -24,9 +30,9 @@
 - Host-isolation browser sessions now use the host GPU for WebGL, so map and 3D apps load
   instead of failing. Sandbox and container sessions see no GPU and keep WebGL off. (#635)
 - `session create --type browser --isolation container` runs Chrome in a hardened Docker
-  container with its own sandbox. The display, the native viewer, Take control and
-  DevTools stay on the host. The first run builds the browser image. Named profiles keep
-  their logins separate from host profiles. Use `--isolation container` with
+  container with its own sandbox. The display, native viewer, takeover controls and
+  browser MCP server stay on the host. The first run builds the browser image.
+  Named profiles keep their logins separate from host profiles. Use `--isolation container` with
   `profile list` or `profile delete` to manage Docker profiles. (#621)
 - `session create --type browser` and `identity create` accept
   `--egress proxy:<http|https|socks5>://<host>:<port>` with an optional private
@@ -82,29 +88,21 @@
   supported), and the native viewer now opens under long Pickforge home paths. (#413, #376)
 - `session prune` cleans up session directories missing `stopped.json`, leftover `permits/`
   folders, and staging files left by killed takeover processes. (#414, #434, #431)
-- The browser DevTools relay rejects calls once its session ends or Chrome is replaced,
+- The browser MCP server rejects calls once its session ends or Chrome is replaced,
   refusing only the current call when session status cannot be read. (#444)
 - Fixed letter spacing in the native viewer so long words in the attention banner no longer
   leave blank columns every ~31 letters. (#450)
 - Concurrent `session prune` runs no longer fail the slower caller; each pruned session
   reports once. (#453)
-- Session teardown drains in-flight DevTools relay calls before stopping Chrome; the relay
-  fails pending calls with session-ended and exits. (#454)
 - Android session start no longer treats an AVD as in use when its lock references a
   non-emulator process that only mentions an emulator in its arguments. (#458)
 - `session prune` preserves any retained session file replaced mid-prune and reports an
   error instead of deleting it. (#463)
 - Commands waiting on another process publishing `layout.json` no longer reject the marker
   as a planted hard link. (#468)
-- Browser sessions expose DevTools over a pipe and private Unix socket instead of a
-  loopback TCP port (`cdpPort` removed from session output). One relay attaches per
-  session; recreate older browser sessions to use the relay. (#459)
 - Teardown and `session prune` preserve any session, evidence, or screenshot file replaced
   by another process during deletion, and later `session prune` runs repair half-removed
   files left by a killed run. (#472)
-- Browser takeovers reopen the profile in plain Chrome (without DevTools) during human
-  control so sign-ins like Google succeed, then reopen under DevTools with saved tabs on
-  return (`browserRelaunched: true`). (#380)
 - Sessions accept an activity title (up to 80 characters) via `session_create`,
   `session_title`, or `session title`, displayed on thumbnails and expanded viewer bars. On
   Hyprland, collapsed native viewers stack in the bottom-right corner and fan out on hover.

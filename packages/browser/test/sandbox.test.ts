@@ -8,8 +8,6 @@ import {
   buildCamoufoxSandboxCommand,
   createBrowserIdentity,
   createBrowserSession,
-  resolveBrowserPipeShim,
-  SANDBOX_PIPE_SHIM_TARGET,
   SANDBOX_PROFILE_DIR,
 } from "../src/index.js";
 import { resolveBrowserSessionConfig } from "../src/session.js";
@@ -23,8 +21,7 @@ afterEach(() => {
 });
 
 describe("browser sandbox spec", () => {
-  it("builds matching CDP (via pipe shim) and plain commands, binds /home Chrome, and detects profile binds", () => {
-    const shim = resolveBrowserPipeShim();
+  it("binds Chrome and the native bridge read-only alongside the writable profile", () => {
     const { binaryPath, spec } = buildBrowserSandboxSpec({
       binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
       sessionId: "brow-abcd1234",
@@ -32,29 +29,23 @@ describe("browser sandbox spec", () => {
       homeDir: "/tmp/s-home",
       profileDir: "/tmp/s-profile",
       chromeBinary: "/home/alice/.local/bin/chromium",
-      pipeShimPath: shim,
+      extraBinds: [{ source: "/tmp/session-bridge", target: "/home/lab-bridge" }],
       resolvConf: { hostPath: "/tmp/s-resolv.conf", targetPath: "/etc/resolv.conf" },
       uid: 1000,
       gid: 1000,
     });
 
     expect(binaryPath).toBe("/usr/bin/pasta");
-    expect(spec.cdpArgs.slice(-2)).toEqual([SANDBOX_PIPE_SHIM_TARGET, "/home/alice/.local/bin/chromium"]);
     expect(spec.plainArgs.slice(-1)).toEqual(["/home/alice/.local/bin/chromium"]);
-    expect(spec.cdpArgs.join(" ")).toContain(`--bind /tmp/s-profile ${SANDBOX_PROFILE_DIR}`);
-    expect(spec.cdpArgs.join(" ")).toContain(`--ro-bind ${shim} ${SANDBOX_PIPE_SHIM_TARGET}`);
-    expect(spec.cdpArgs.join(" ")).toContain("--ro-bind /home/alice/.local/bin /home/alice/.local/bin");
-    expect(argvUsesBrowserProfile(spec.cdpArgs, "/tmp/s-profile")).toBe(true);
-    expect(argvUsesBrowserProfile(spec.cdpArgs, "/tmp/other-profile")).toBe(false);
+    expect(spec.plainArgs.join(" ")).toContain(`--bind /tmp/s-profile ${SANDBOX_PROFILE_DIR}`);
+    expect(spec.plainArgs.join(" ")).toContain("--ro-bind /tmp/session-bridge /home/lab-bridge");
+    expect(spec.plainArgs.join(" ")).toContain("--ro-bind /home/alice/.local/bin /home/alice/.local/bin");
+    expect(argvUsesBrowserProfile(spec.plainArgs, "/tmp/s-profile")).toBe(true);
+    expect(argvUsesBrowserProfile(spec.plainArgs, "/tmp/other-profile")).toBe(false);
     expect(argvUsesBrowserProfile(["chromium", "--user-data-dir=/tmp/s-profile"], "/tmp/s-profile")).toBe(true);
-
-    const cdpHostIdx = spec.cdpArgs.indexOf("--hostname");
-    const plainHostIdx = spec.plainArgs.indexOf("--hostname");
-    expect(cdpHostIdx).toBeGreaterThan(-1);
-    expect(spec.cdpArgs[cdpHostIdx + 1]).toBe(spec.plainArgs[plainHostIdx + 1]);
   });
 
-  it("splices the egress bridge port into both CDP and plain commands for forward networking", () => {
+  it("splices the egress bridge port into the sandbox command for forward networking", () => {
     const { binaryPath, spec } = buildBrowserSandboxSpec({
       binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
       sessionId: "brow-proxy1",
@@ -62,20 +53,18 @@ describe("browser sandbox spec", () => {
       homeDir: "/tmp/s-home",
       profileDir: "/tmp/s-profile",
       chromeBinary: "/usr/bin/chromium",
-      pipeShimPath: resolveBrowserPipeShim(),
       network: "forward",
       forwardPort: 40123,
       maskFiles: ["/opt/secrets/proxy.auth"],
     });
     expect(binaryPath).toBe("/usr/bin/pasta");
-    for (const args of [spec.cdpArgs, spec.plainArgs]) {
-      expect(args.slice(0, 1)).toEqual(["--splice-only"]);
-      expect(args.join(" ")).toContain("-T 1080:40123");
-      expect(args).not.toContain("--dns-forward");
-      // The credentials file is covered after the profile bind, so it stays hidden.
-      expect(args.join(" ")).toContain("--ro-bind /dev/null /opt/secrets/proxy.auth");
-      expect(args.indexOf("/dev/null")).toBeGreaterThan(args.indexOf("/tmp/s-profile"));
-    }
+    const args = spec.plainArgs;
+    expect(args.slice(0, 1)).toEqual(["--splice-only"]);
+    expect(args.join(" ")).toContain("-T 1080:40123");
+    expect(args).not.toContain("--dns-forward");
+    // The credentials file is covered after the profile bind, so it stays hidden.
+    expect(args.join(" ")).toContain("--ro-bind /dev/null /opt/secrets/proxy.auth");
+    expect(args.indexOf("/dev/null")).toBeGreaterThan(args.indexOf("/tmp/s-profile"));
     const camoufox = buildCamoufoxSandboxCommand({
       binaries: { bwrap: "/usr/bin/bwrap", pasta: "/usr/bin/pasta" },
       camoufox: { binaryPath: "/opt/camoufox/camoufox-bin", bundleDir: "/opt/camoufox" },

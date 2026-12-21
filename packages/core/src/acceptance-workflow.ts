@@ -6,7 +6,7 @@ Keep evidence under the Pickforge state root, outside the repository, never in t
 Record the revision, target, viewport, device scale, touch support, and run kind: desktop, mobile emulation, emulator, or physical hardware.
 Mobile emulation is not a physical device test. Unknown facts stay unknown; record missing metadata in limitations.
 Never attach personal browser profiles or credentials. Redaction applies, but do not type real secrets; use test data.
-Drive the scoped journey through visible controls with the lab input tools, such as desktop_click, desktop_type, android_tap, or the browser DevTools input tools.
+Drive the scoped journey through visible controls with the lab input tools, such as desktop_click, desktop_type, android_tap, or the browser extension input tools.
 On a native Linux desktop, run one loop at a time: desktop_screenshot, inspect the image, act, wait for the change with a bounded desktop_wait, then recapture and inspect again.
 Desktop sessions run on a managed X11 Xvfb display with a private HOME and XDG directories by default, never on the real desktop or a Wayland session.
 Recapture after every launch or focus change, including desktop_launch and desktop_exec, and take coordinates from the current screenshot's image pixels and reported scale, never from a stale or resized preview.
@@ -43,9 +43,9 @@ Android state recipes pin an explicit Pickforge session (--session <id>) whose s
 - Replay an existing Maestro flow across states with maestro --device <serial> test <flow.yaml> inside a reset-on-failure wrapper. Note: Android CLI Journeys are agent-interpreted tests, not deterministic replay.
 
 Browser sessions:
-- Set viewport, device pixel ratio, and color scheme with DevTools emulate (for example viewport "390x844x3,mobile,touch", colorScheme "dark") and resize_page for window sizing. Observe actual innerWidth, innerHeight, devicePixelRatio, prefers-color-scheme, dir, and lang from the page before capturing.
-- Reset on completion or failure with emulate({ colorScheme: "auto", viewport: "" }) and resize_page back to baseline, then session_destroy.
-- Lighthouse (lighthouse_audit) runs in its own navigation or snapshot mode with its own desktop or mobile device settings; never present a Lighthouse report as proof of the journey's interactive device state.
+- Set window size and scale when creating the browser session. Inspect the rendered page and record the observed layout.
+- Use a fresh session for each configuration. Destroy the session after the check.
+- The page extension cannot emulate touch, mobile hardware, or a device pixel ratio. Use an Android session for those checks.
 
 Linux desktop sessions:
 - Apply scale (GDK_SCALE, GDK_DPI_SCALE, QT_SCALE_FACTOR, Xft.dpi, or Chromium --force-device-scale-factor), dark theme (GTK_THEME=Adwaita:dark, gsettings org.gnome.desktop.interface color-scheme 'prefer-dark', or --force-dark-mode), and locale (LANG/LC_ALL) inside the isolated session.

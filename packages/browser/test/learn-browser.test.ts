@@ -3,29 +3,49 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  acquireHumanLease,
   approveLearnDraft,
   exportLearnSkill,
+  HumanControlActiveError,
+  releaseHumanLease,
   requireLearnSession,
   parsePortableSkillMarkdown,
   type EnvLike,
 } from "@pickforge/lab-core";
+import { extensionRequest } from "../src/extension-client.js";
 import { findOnPath } from "@pickforge/lab-desktop-linux";
-import {
-  BrowserLearnObserver,
-  applyPortableSkillInBrowser,
-  createBrowserSession,
-  destroyBrowserSession,
-  detectChromeBinary,
-  listLearnBrowserTabs,
-  type BrowserSessionHandle,
-} from "../src/index.js";
+import { BrowserLearnObserver, applyPortableSkillInBrowser, listLearnBrowserTabs } from "../src/learn-browser.js";
+import { createBrowserSession, destroyBrowserSession, type BrowserSessionHandle } from "../src/session.js";
+import { detectChromeBinary } from "../src/detect.js";
 
 const ready = findOnPath("Xvfb") !== null && detectChromeBinary() !== null;
 
+// Drive the fixture from the page itself. The extension never accepts JavaScript strings.
+const fixture = `<script>
+async function nextAction() {
+  if (document.getElementById("__brontes_learn_indicator")) {
+    const action = await (await fetch("/action", {cache:"no-store"})).json();
+    if (action) {
+      const el = document.getElementById(action.id);
+      if (el) {
+        if (action.value === undefined) el.click();
+        else {
+          if (el.type === "checkbox") el.checked = Boolean(action.value);
+          else el.value = action.value;
+          el.dispatchEvent(new Event("change", {bubbles:true}));
+        }
+      }
+      await fetch("/done/" + action.seq);
+    }
+  }
+  setTimeout(nextAction, 50);
+}
+nextAction();
+</script>`;
 const page = (title: string, body: string) =>
-  `<!doctype html><html><head><title>${title}</title></head><body>${body}</body></html>`;
+  `<!doctype html><html><head><title>${title}</title></head><body>${body}${fixture}</body></html>`;
 const STATUS_SCRIPT = `<script>
 document.getElementById("go").addEventListener("click", () => {
   const name = document.getElementById("nome").value;
@@ -67,7 +87,7 @@ const SENSITIVE = page(
   `<form action="/login" onsubmit="return false"><h2>Entrar</h2>
 <label for="nome">Nome do solicitante</label><input id="nome">
 <label for="cid">Cidade</label><input id="cid">
-<input type="password" aria-label="Senha"><button type="button" id="go">Registrar chamado</button></form>`,
+<input id="password" type="password" aria-label="Senha"><button type="button" id="go">Registrar chamado</button></form>`,
 );
 // Same fields as layout B, but the click reports a failure instead of success.
 const NO_STATUS = LAYOUT_B.replace("el.textContent = name ?", "el.textContent = false ?");
@@ -90,25 +110,19 @@ describe.skipIf(!ready)("Learn by Demonstration in a real browser tab", () => {
   let session: BrowserSessionHandle;
   let skillMd: string;
 
-  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const nav = async (obs: BrowserLearnObserver, route: string) => {
-    await obs.evaluateInTab(`location.href = ${JSON.stringify(base + route)}`);
-    // Wait until the observer re-injected its badge on the new document.
-    for (let i = 0; i < 100; i++) {
-      await sleep(100);
-      const ready = await obs.evaluateInTab(
-        `location.pathname === ${JSON.stringify(route)} && document.readyState === "complete" && !!document.getElementById("__brontes_learn_indicator")`,
-      ).catch(() => false);
-      if (ready) return;
-    }
-    throw new Error(`observer not ready on ${route}`);
+  let sequence = 0;
+  let done = 0;
+  let action: { seq: number; id: string; value?: string };
+  const interact = async (id: string, value?: string) => {
+    action = { id, value, seq: ++sequence };
+    await vi.waitFor(() => expect(done).toBe(sequence), { timeout: 10_000 });
   };
-  const setField = (obs: BrowserLearnObserver, id: string, value: string) =>
-    obs.evaluateInTab(
-      `(() => { const e = document.getElementById(${JSON.stringify(id)}); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event("change", { bubbles: true })); })()`,
-    );
-  const click = (obs: BrowserLearnObserver, id: string) =>
-    obs.evaluateInTab(`document.getElementById(${JSON.stringify(id)}).click()`);
+  const nav = async (obs: BrowserLearnObserver, route: string) => {
+    await extensionRequest(session.id, env, "tabs.navigate", {
+      tabId: Number(obs.selectedTab.targetId), url: base + route,
+    });
+    await interact("wait-for-badge");
+  };
   const kinds = async (id: string) =>
     (await requireLearnSession(id, env)).moments.map((m) => m.kind);
 
@@ -120,17 +134,23 @@ describe.skipIf(!ready)("Learn by Demonstration in a real browser tab", () => {
     fs.mkdirSync(projectDir, { recursive: true });
     env = { ...process.env, HOME: home, PICKFORGE_HOME: path.join(tmp, "pf") };
     server = http.createServer((req, res) => {
+      if (req.url === "/action") {
+        res.end(JSON.stringify(action && action.seq > done ? action : null));
+        return;
+      }
+      if (req.url?.startsWith("/done/")) {
+        done = Number(req.url.slice(6));
+        res.end();
+        return;
+      }
       const body = ROUTES[req.url ?? ""];
       res.writeHead(body ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
       res.end(body ?? "not found");
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    session = await createBrowserSession({ projectDir, registryEnv: env, env, cdpTimeoutMs: 120_000 });
+    session = await createBrowserSession({ projectDir, registryEnv: env, env });
   }, 150_000);
-
-  // The relay frees its single CDP slot a moment after the client socket closes.
-  afterEach(() => sleep(400));
 
   afterAll(async () => {
     if (session) await destroyBrowserSession(session.id, env).catch(() => {});
@@ -142,7 +162,7 @@ describe.skipIf(!ready)("Learn by Demonstration in a real browser tab", () => {
     const tabs = await listLearnBrowserTabs(session.id, env);
     expect(tabs.length).toBeGreaterThanOrEqual(1);
     expect(tabs[0]).toEqual({ targetId: expect.any(String), title: expect.any(String), url: expect.any(String) });
-    // A listing on Aprender hover can overlap a fast click: the start waits for the single CDP slot.
+    // A listing on Aprender hover can overlap a fast click: both should work.
     const [, racing] = await Promise.all([
       listLearnBrowserTabs(session.id, env),
       BrowserLearnObserver.start({ sessionId: session.id, env }),
@@ -150,7 +170,7 @@ describe.skipIf(!ready)("Learn by Demonstration in a real browser tab", () => {
     await racing.cancel();
   }, 30_000);
 
-  it("rejects an unknown tab and a session without a CDP endpoint", async () => {
+  it("rejects an unknown tab and a missing session", async () => {
     await expect(
       BrowserLearnObserver.start({ sessionId: session.id, targetId: "nope", env }),
     ).rejects.toThrow(/Nenhuma aba/);
@@ -159,29 +179,28 @@ describe.skipIf(!ready)("Learn by Demonstration in a real browser tab", () => {
 
   it("records a demonstration with pause, resume, navigation and blocked fields, then builds a skill", async () => {
     const obs = await BrowserLearnObserver.start({ sessionId: session.id, env, goalHint: "Registrar chamado" });
-    expect(obs.selectedTab.targetId).toBeTruthy();
+    // The default about:blank tab has no script access until the first web navigation.
+    expect(obs.selectedTab.url).toBe("about:");
     await nav(obs, "/a");
 
-    await setField(obs, "nome", "Ana Silva");
-    await setField(obs, "cid", "Recife");
-    await obs.evaluateInTab(
-      `(() => { const s = document.getElementById("area"); s.selectedIndex = 1; s.dispatchEvent(new Event("change", { bubbles: true })); })()`,
-    );
-    await obs.evaluateInTab(
-      `(() => { const c = document.getElementById("urg"); c.checked = true; c.dispatchEvent(new Event("change", { bubbles: true })); })()`,
-    );
+    await interact("nome", "Ana Silva");
+    await interact("cid", "Recife");
+    await interact("area", "Financeiro");
+    await interact("urg", "true");
     await obs.flush();
-    const beforePause = await kinds(obs.demoId);
+    const recording = await requireLearnSession(obs.demoId, env);
+    expect(recording.moments.filter(m => m.kind === "navigate").map(m => m.url)).toEqual(["about:", base + "/a"]);
+    const beforePause = recording.moments.map(m => m.kind);
     expect(beforePause).toEqual(expect.arrayContaining(["navigate", "fill", "select", "toggle"]));
 
     // Events while paused are dropped, in the page and in the queue.
     await obs.pause();
-    await setField(obs, "cid", "Paused City");
+    await interact("cid", "Paused City");
     await obs.flush();
     expect((await kinds(obs.demoId)).length).toBe(beforePause.length);
     await obs.resume();
 
-    await click(obs, "go");
+    await interact("go");
     await vi.waitFor(async () => expect(await kinds(obs.demoId)).toContain("click"), { timeout: 5_000 });
     expect(JSON.stringify(await requireLearnSession(obs.demoId, env))).not.toContain("Paused City");
 
@@ -218,11 +237,9 @@ describe.skipIf(!ready)("Learn by Demonstration in a real browser tab", () => {
     const obs = await BrowserLearnObserver.start({ sessionId: session.id, env });
     try {
       await nav(obs, "/sens");
-      await setField(obs, "nome", "Ana Silva");
-      await obs.evaluateInTab(
-        `(() => { const i = document.querySelector("input[type=password]"); i.value = "Sup3rSecret!"; i.dispatchEvent(new Event("change", { bubbles: true })); })()`,
-      );
-      await click(obs, "go");
+      await interact("nome", "Ana Silva");
+      await interact("password", "Sup3rSecret!");
+      await interact("go");
       await obs.flush();
       const rec = await requireLearnSession(obs.demoId, env);
       const kindsSeen = rec.moments.map((m) => m.kind);
@@ -235,13 +252,9 @@ describe.skipIf(!ready)("Learn by Demonstration in a real browser tab", () => {
     }
   }, 60_000);
 
-  it("drops forged or malformed page payloads and survives detachAndPause", async () => {
+  it("keeps navigation separate from actions and survives detachAndPause", async () => {
     const obs = await BrowserLearnObserver.start({ sessionId: session.id, env });
     await nav(obs, "/a");
-    // Calls from the main world cannot reach the isolated binding, so the queue stays clean.
-    await obs.evaluateInTab(
-      `typeof globalThis.__brontesLearnEmit === "function" ? globalThis.__brontesLearnEmit("{") : 0`,
-    );
     await obs.flush();
     const moments = (await requireLearnSession(obs.demoId, env)).moments;
     expect(moments.every((m) => m.kind === "navigate")).toBe(true);
@@ -254,9 +267,9 @@ describe.skipIf(!ready)("Learn by Demonstration in a real browser tab", () => {
     await nav(obs, "/a");
     await obs.pause();
     await nav(obs, "/b");
-    await setField(obs, "nome", "Paused");
+    await interact("nome", "Paused");
     await obs.resume();
-    await setField(obs, "nome", "Ativo");
+    await interact("nome", "Ativo");
     await obs.flush();
     const rec = await requireLearnSession(obs.demoId, env);
     // Navigations made while paused are not recorded; the resumed page is observed again.
@@ -266,11 +279,27 @@ describe.skipIf(!ready)("Learn by Demonstration in a real browser tab", () => {
     expect(rec.moments.filter((m) => m.kind === "fill")).toHaveLength(1);
     const cancelled = await obs.cancel();
     expect(cancelled.status).toBe("cancelled");
-    await expect(obs.evaluateInTab("1")).rejects.toThrow(/closed/);
+    await expect(obs.flush()).rejects.toThrow(/closed/);
   }, 60_000);
 
   describe("applyPortableSkillInBrowser", () => {
     const inputs = { nome_do_solicitante: "Bruno Costa", cidade: "Olinda", area: "Financeiro", urgente: "sim" };
+
+    it("discards pending events and blocks replay during human control", async () => {
+      const [tab] = await listLearnBrowserTabs(session.id, env);
+      const params = { tabId: Number(tab!.targetId), token: "handoff" };
+      await extensionRequest(session.id, env, "learn.start", params);
+      await interact("nome", "Before handoff");
+      const lease = await acquireHumanLease(session.id, env);
+      try {
+        await expect(applyPortableSkillInBrowser({
+          sessionId: session.id, skillMarkdown: skillMd, inputs, env,
+        })).rejects.toBeInstanceOf(HumanControlActiveError);
+      } finally {
+        await releaseHumanLease(session.id, lease.leaseId, env);
+      }
+      await expect(extensionRequest(session.id, env, "learn.poll", params)).rejects.toThrow(/closed/);
+    }, 30_000);
 
     it("replays the skill on a different layout and confirms the approved criteria", async () => {
       const values = { ...inputs };
