@@ -135,8 +135,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
             imagemagick \
             libxkbcommon-x11-0 \
+            tesseract-ocr \
+            tesseract-ocr-eng \
             x11-utils \
             x11vnc \
             xdotool \
@@ -164,7 +167,9 @@ jobs:
             https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip
           echo "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb  chrome-linux64.zip" | sha256sum -c -
           unzip -q chrome-linux64.zip
-          ln -s "$RUNNER_TEMP/chrome-linux64/chrome" "$RUNNER_TEMP/chrome-linux64/chromium"
+          # Brontes prefers chromium-browser. The independent Hub layout test
+          # prefers the runner's Google Chrome, which also works without MV3.
+          ln -s "$RUNNER_TEMP/chrome-linux64/chrome" "$RUNNER_TEMP/chrome-linux64/chromium-browser"
           echo "$RUNNER_TEMP/chrome-linux64" >> "$GITHUB_PATH"
 
       # PICKFORGE_REQUIRE_BROWSER makes the browser integration test fail rather
