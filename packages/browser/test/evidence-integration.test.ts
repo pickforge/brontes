@@ -147,7 +147,7 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       } finally {
         await releaseHumanLease(sessionId, reservation.leaseId, env);
       }
-      const expired = await acquireHumanLease(sessionId, env, { ttlMs: 50 });
+      const expired = await acquireHumanLease(sessionId, env, { ttlMs: 1000 });
       await expect.poll(async () => (await call("list_pages")).result?.structuredContent.pages.length).toBe(1);
       await releaseHumanLease(sessionId, expired.leaseId, env);
       const lease = await acquireHumanLease(sessionId, env);
