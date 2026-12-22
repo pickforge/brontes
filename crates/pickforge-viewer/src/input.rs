@@ -550,6 +550,17 @@ impl<C: Clock> Injector<C> {
         self.bind_codepoints(&points)
     }
 
+    /// Releases every currently held key without releasing held mouse buttons.
+    pub fn release_held_keys(&mut self) -> Result<(), InjectError> {
+        self.pressed_symbols.clear();
+        let keys: Vec<u8> = self.held_keys.iter().rev().copied().collect();
+        for code in keys {
+            self.send_key(code, false)?;
+        }
+        self.conn.flush()?;
+        Ok(())
+    }
+
     /// Releases every key and button this injector holds. It sends only
     /// releases, so it runs without a grant.
     pub fn release_all(&mut self) -> Result<(), InjectError> {

@@ -19,10 +19,10 @@ import {
   type SessionRecord,
 } from "@pickforge/lab-core";
 import {
-  callSessionX11Daemon,
   createDesktopSession,
   destroyDesktopSession,
   ensureSessionX11Daemon,
+  X11DaemonPool,
   type X11DaemonResponse,
 } from "@pickforge/lab-desktop-linux";
 import { WebSocket, WebSocketServer } from "ws";
@@ -64,7 +64,7 @@ export interface RemoteHubOptions {
   fetchFrameJpeg?: (
     sessionId: string,
     env: EnvLike,
-    params: { quality: number; maxWidth?: number; sinceDamageSeq?: number },
+    params: { quality: number; maxWidth?: number; sinceDamageSeq?: number; chroma444?: boolean },
   ) => Promise<X11DaemonResponse | undefined>;
   listLabSessions?: () => Promise<SessionRecord[]>;
 }
@@ -235,7 +235,10 @@ function clampInt(val: unknown, min: number, max: number, fallback: number): num
 
 const optNum = (v: unknown): number | undefined => (v === undefined ? undefined : Number(v));
 
-function parsePointerAction(kind: "move" | "click" | "doubleClick", obj: Record<string, unknown>): RemoteInputAction {
+function parsePointerAction(
+  kind: "move" | "mouseDown" | "mouseUp" | "click" | "doubleClick",
+  obj: Record<string, unknown>,
+): RemoteInputAction {
   return kind === "move"
     ? { kind, x: Number(obj.x), y: Number(obj.y) }
     : { kind, x: Number(obj.x), y: Number(obj.y), button: optNum(obj.button) };
@@ -243,6 +246,8 @@ function parsePointerAction(kind: "move" | "click" | "doubleClick", obj: Record<
 
 const ACTION_PARSERS: Record<string, (obj: Record<string, unknown>) => RemoteInputAction> = {
   move: (obj) => parsePointerAction("move", obj),
+  mouseDown: (obj) => parsePointerAction("mouseDown", obj),
+  mouseUp: (obj) => parsePointerAction("mouseUp", obj),
   click: (obj) => parsePointerAction("click", obj),
   doubleClick: (obj) => parsePointerAction("doubleClick", obj),
   scroll: (obj) => ({ kind: "scroll", deltaX: Number(obj.deltaX ?? 0), deltaY: Number(obj.deltaY ?? 0), x: optNum(obj.x), y: optNum(obj.y) }),
@@ -256,7 +261,11 @@ const ACTION_PARSERS: Record<string, (obj: Record<string, unknown>) => RemoteInp
     durationMs: optNum(obj.durationMs),
   }),
   typeText: (obj) => ({ kind: "typeText", text: typeof obj.text === "string" ? obj.text : "" }),
-  paste: (obj) => ({ kind: "paste", text: typeof obj.text === "string" ? obj.text : "" }),
+  paste: (obj) => ({
+    kind: "paste",
+    text: typeof obj.text === "string" ? obj.text : "",
+    ...(obj.preserveTrailingNewline === true ? { preserveTrailingNewline: true } : {}),
+  }),
   pressKey: (obj) => ({ kind: "pressKey", key: typeof obj.key === "string" ? obj.key : "" }),
 };
 
@@ -270,8 +279,11 @@ function parseInputAction(raw: unknown): RemoteInputAction | undefined {
 class RemoteHubRuntime implements WsHubContext {
   readonly control: RemoteControlManager;
   readonly sessionViewers = new Map<string, Set<WebSocket>>();
+  readonly daemonPool = new X11DaemonPool();
+  readonly inputDaemonPool = new X11DaemonPool();
   private readonly launchCodes = new Map<string, LaunchCodeEntry>();
   private readonly sessionGrants = new Map<string, SessionGrant>();
+  private readonly daemonDirs = new Map<string, { socketDir: string; checkedAt: number }>();
   private readonly androidFrames = new Map<
     string,
     { seq: number; source: "daemon" | "fallback"; daemonSeq?: number; digest?: string }
@@ -284,7 +296,10 @@ class RemoteHubRuntime implements WsHubContext {
     private readonly assets: Map<string, AssetEntry>,
   ) {
     this.baseEnv = options.registryEnv ?? process.env;
-    this.control = new RemoteControlManager(options.controlDeps);
+    this.control = new RemoteControlManager({
+      ...options.controlDeps,
+      daemonPool: options.controlDeps?.daemonPool ?? this.inputDaemonPool,
+    });
   }
 
   parseInputAction = parseInputAction;
@@ -424,28 +439,44 @@ class RemoteHubRuntime implements WsHubContext {
   async fetchJpeg(
     sessionId: string,
     env: EnvLike,
-    params: { quality: number; maxWidth?: number; sinceDamageSeq?: number },
+    params: { quality: number; maxWidth?: number; sinceDamageSeq?: number; chroma444?: boolean },
+    sessionRecord?: SessionRecord,
   ): Promise<X11DaemonResponse | undefined> {
     if (this.options.fetchFrameJpeg !== undefined) {
       return this.options.fetchFrameJpeg(sessionId, env, params);
     }
-    const record = await getSession(sessionId, env).catch(() => undefined);
+    const record = sessionRecord ?? (await getSession(sessionId, env).catch(() => undefined));
     if (record?.type === "android" && record.android?.serial !== undefined) {
       return this.fetchAndroidJpeg(sessionId, record.android.serial, env, params);
     }
-    if ((await ensureSessionX11Daemon(sessionId, env)) === undefined) return undefined;
-    const res = await callSessionX11Daemon(
-      sessionId,
-      env,
+    const now = Date.now();
+    let cachedDir = this.daemonDirs.get(sessionId);
+    let socketDir = cachedDir !== undefined && now - cachedDir.checkedAt < 2_000 ? cachedDir.socketDir : undefined;
+    if (socketDir === undefined) {
+      socketDir = await ensureSessionX11Daemon(sessionId, env);
+      if (socketDir === undefined) {
+        this.daemonDirs.delete(sessionId);
+        return undefined;
+      }
+      this.daemonDirs.set(sessionId, { socketDir, checkedAt: now });
+    }
+    const res = await this.daemonPool.call(
+      socketDir,
       {
         op: "frameJpeg",
         quality: params.quality,
         ...(params.maxWidth === undefined ? {} : { maxWidth: params.maxWidth }),
         ...(params.sinceDamageSeq === undefined ? {} : { sinceDamageSeq: params.sinceDamageSeq }),
+        ...(params.chroma444 === undefined ? {} : { chroma444: params.chroma444 }),
       },
       { timeoutMs: 3_000 },
     );
-    return res.status === "ok" ? res.response : undefined;
+    if (res.status !== "ok") {
+      this.daemonDirs.delete(sessionId);
+      this.daemonPool.drop(socketDir);
+      return undefined;
+    }
+    return res.response;
   }
 
   authenticateHttp(req: http.IncomingMessage, requireCsrf: boolean): AuthPrincipal | undefined {
@@ -705,6 +736,12 @@ class RemoteHubRuntime implements WsHubContext {
       return;
     }
     await this.control.release({ sessionId, reason: "session-ended" });
+    const prevDir = this.daemonDirs.get(sessionId)?.socketDir;
+    this.daemonDirs.delete(sessionId);
+    if (prevDir !== undefined) {
+      this.daemonPool.drop(prevDir);
+      this.inputDaemonPool.drop(prevDir);
+    }
     if (loaded.record.type === "browser") await destroyBrowserSession(sessionId, loaded.env);
     else if (loaded.record.type === "android") await destroyAndroidSession(sessionId, loaded.env);
     else await destroyDesktopSession(sessionId, loaded.env);
@@ -848,6 +885,8 @@ export async function startRemoteHub(options: RemoteHubOptions): Promise<RemoteH
   const close = (): Promise<void> =>
     (closing ??= (async () => {
       await runtime.control.releaseAll("stopping");
+      runtime.daemonPool.closeAll();
+      runtime.inputDaemonPool.closeAll();
       for (const client of wss.clients) client.close(4004, "Hub stopping");
       await new Promise<void>((resolve) => wss.close(() => server.close(() => resolve())));
     })());

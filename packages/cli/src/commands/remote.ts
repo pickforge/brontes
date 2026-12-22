@@ -20,10 +20,13 @@ import {
 import {
   currentRemoteBuild,
   DEFAULT_REMOTE_PORT,
+  detectT3Environment,
   isSameRemoteBuild,
+  REMOTE_EMBED_MODES,
   REMOTE_HOST,
   remoteStatePath,
   SESSION_ID_RE,
+  type RemoteEmbedMode,
   type RemoteHubBuild,
   type RemoteHubStateRecord,
 } from "../remote/contract.js";
@@ -47,6 +50,8 @@ export interface RemoteUrlOptions extends BaseCliOptions {
   session?: string;
   ensure?: boolean;
   port?: string;
+  embed?: string;
+  control?: boolean;
 }
 
 function isValidBuild(build: unknown): build is RemoteHubBuild {
@@ -414,16 +419,41 @@ export async function runRemoteStatus(opts: BaseCliOptions, env: EnvLike = proce
   });
 }
 
+function resolveRemoteEmbedMode(raw: string | undefined, env: EnvLike): "t3" | "direct" {
+  const mode = raw ?? "auto";
+  if (!REMOTE_EMBED_MODES.includes(mode as RemoteEmbedMode)) {
+    throw new Error(`Invalid --embed mode "${mode}". Expected: ${REMOTE_EMBED_MODES.join(", ")}`);
+  }
+  if (mode === "auto") return detectT3Environment(env) ? "t3" : "direct";
+  return mode as "t3" | "direct";
+}
+
+function formatLaunchPath(
+  session: string | undefined,
+  code: string,
+  embed: "t3" | "direct",
+  explicitEmbed: boolean,
+  autoControl: boolean,
+): string {
+  const basePath = session === undefined ? "/" : `/s/${encodeURIComponent(session)}`;
+  const hashParts = [`code=${code}`];
+  if (embed === "t3" || explicitEmbed) hashParts.push(`embed=${embed}`);
+  if (autoControl) hashParts.push("control=1");
+  return `${basePath}#${hashParts.join("&")}`;
+}
+
 export async function runRemoteUrl(opts: RemoteUrlOptions, env: EnvLike = process.env): Promise<number> {
   return runReported(opts, async () => {
     if (opts.session !== undefined && !SESSION_ID_RE.test(opts.session)) {
       throw new Error("Invalid --session id");
     }
+    const resolvedEmbed = resolveRemoteEmbedMode(opts.embed, env);
+    const explicitEmbed = opts.embed === "t3" || opts.embed === "direct";
+    const autoControl = opts.control === true;
     const port = explicitPort(opts.port);
     let { live: state, replaced } = await liveCurrentHub(env);
     if (state === undefined && (opts.ensure !== false || replaced !== undefined)) {
-      const desiredPort = hubPort(port, replaced);
-      state = await startDetachedHub(desiredPort, env);
+      state = await startDetachedHub(hubPort(port, replaced), env);
     }
     if (state === undefined) {
       throw new Error("Brontes Remote Hub não está em execução. Rode `brontes-lab remote start`.");
@@ -437,8 +467,7 @@ export async function runRemoteUrl(opts: RemoteUrlOptions, env: EnvLike = proces
     if (minted.status !== 200 || typeof minted.json?.code !== "string") {
       throw new Error("Falha ao emitir código temporário de acesso ao Hub.");
     }
-    const basePath = opts.session === undefined ? "/" : `/s/${encodeURIComponent(opts.session)}`;
-    const pathWithFragment = `${basePath}#code=${minted.json.code}`;
+    const pathWithFragment = formatLaunchPath(opts.session, minted.json.code, resolvedEmbed, explicitEmbed, autoControl);
     const url = `http://${REMOTE_HOST}:${state.port}${pathWithFragment}`;
     return {
       data: {
@@ -447,6 +476,8 @@ export async function runRemoteUrl(opts: RemoteUrlOptions, env: EnvLike = proces
         url,
         expiresAt: minted.json.expiresAt,
         sessionId: opts.session ?? null,
+        embed: resolvedEmbed,
+        autoControl,
       },
       lines: [url],
     };

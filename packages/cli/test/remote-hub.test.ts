@@ -320,6 +320,8 @@ describe("Brontes Remote Hub security, auth, streaming, and exclusive control", 
 
   it("maps remote input actions to bounded daemon RPCs", () => {
     expect(buildDaemonInputRpc({ kind: "move", x: 1.4, y: 2 })).toEqual({ op: "move", x: 1, y: 2 });
+    expect(buildDaemonInputRpc({ kind: "mouseDown", x: 12, y: 34, button: 1 })).toEqual({ op: "mouseDown", x: 12, y: 34, button: 1 });
+    expect(buildDaemonInputRpc({ kind: "mouseUp", x: 12, y: 34, button: 1 })).toEqual({ op: "mouseUp", x: 12, y: 34, button: 1 });
     expect(buildDaemonInputRpc({ kind: "move", x: -1, y: 2 })).toBeUndefined();
     expect(buildDaemonInputRpc({ kind: "move", x: NaN, y: 2 })).toBeUndefined();
     expect(buildDaemonInputRpc({ kind: "click", x: 1, y: 2 })).toEqual({ op: "click", x: 1, y: 2, button: 1 });
@@ -747,7 +749,7 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
     await vi.waitFor(() => expect(hub.control.snapshot("brow-abc123").hasControl).toBe(false));
   });
 
-  it("bounds the per-socket input queue", async () => {
+  it("bounds the per-socket input queue while reserving headroom for mouseUp", async () => {
     const { hub, gate } = await setup();
     const c = await connect(hub, "brow-abc123");
     c.send({ type: "take" });
@@ -758,8 +760,10 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
       c.send({ type: "input", seq, generation: granted.generation, action: { kind: "move", x: seq, y: 1 } });
     }
     await c.until(() => c.events.filter((e) => e.code === "INPUT_OVERFLOW").length >= 7);
+    c.send({ type: "input", seq: 41, generation: granted.generation, action: { kind: "mouseUp", x: 10, y: 10, button: 1 } });
     open();
-    await c.until(() => c.events.filter((e) => e.type === "ack" && e.ok === true).length >= 30);
+    await c.until(() => c.events.filter((e) => e.type === "ack" && e.ok === true).length >= 31);
+    expect(c.events.some((e) => e.type === "ack" && e.seq === 41 && e.ok === true)).toBe(true);
   });
 
   it("authenticates a cookie-scoped socket through the first message", async () => {
@@ -1164,13 +1168,24 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
         expect(controlState.toolsVisible).toBe(true);
         expect(controlState.targetsOk).toBe(true);
 
-        // Verify canvas center click maps to (640, 400).
+        // Verify desktop canvas press/release maps to real mouseDown + mouseUp at (640, 400).
         daemonCalls.length = 0;
         await send("Input.dispatchMouseEvent", { type: "mousePressed", x: controlState.center.x, y: controlState.center.y, button: "left", clickCount: 1 });
         await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: controlState.center.x, y: controlState.center.y, button: "left", clickCount: 1 });
         await waitForJs(`true`);
         await new Promise((r) => setTimeout(r, 120));
-        expect(daemonCalls.some((c) => c.op === "click" && Math.abs(Number(c.x) - 640) <= 2 && Math.abs(Number(c.y) - 400) <= 2)).toBe(true);
+        expect(daemonCalls.some((c) => c.op === "mouseDown" && Math.abs(Number(c.x) - 640) <= 2 && Math.abs(Number(c.y) - 400) <= 2)).toBe(true);
+        expect(daemonCalls.some((c) => c.op === "mouseUp" && Math.abs(Number(c.x) - 640) <= 2 && Math.abs(Number(c.y) - 400) <= 2)).toBe(true);
+
+        // Verify CDP Input.insertText (T3 ServerBrowser paste & Portuguese accents) flows through #ime-sink,
+        // and plain "+" keydown sends typeText "+" (never pressKey "plus").
+        daemonCalls.length = 0;
+        await send("Input.insertText", { text: "olá ação" });
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: "+", code: "Equal", modifiers: 8 });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: "+", code: "Equal" });
+        await new Promise((r) => setTimeout(r, 120));
+        expect(daemonCalls.some((c) => c.op === "typeText" && c.text === "olá ação")).toBe(true);
+        expect(daemonCalls.some((c) => c.op === "typeText" && c.text === "+")).toBe(true);
 
         // Keyboard sheet: open, verify canvas stays clear, send text & Escape restores focus.
         await evalJs(`document.getElementById("btn-keyboard").click()`);
@@ -1286,6 +1301,29 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
         expect(zoomClear).toBe(true);
         await evalJs(`document.getElementById("btn-zoom-reset").click()`);
         await waitForJs(`document.getElementById("btn-zoom-reset").hidden`);
+
+        // Verify T3 embed mode (#embed=t3): zero CSS transitions, hidden pulse-ring, and 1-click auto-control.
+        const t3Launch = hub.mintLaunchCode();
+        await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+        await send("Emulation.setDeviceMetricsOverride", { width: 460, height: 820, deviceScaleFactor: 2, mobile: false });
+        await send("Page.navigate", { url: `http://127.0.0.1:${hub.port}/#code=${t3Launch.code}&embed=t3` });
+        await waitForJs(`document.body.dataset.render === "screencast" && !document.getElementById("btn-mode-control")?.disabled && document.getElementById("empty-state")?.hidden`);
+        const t3Diag = await evalJs<{ transition: string; pulseDisplay: string; center: { x: number; y: number } }>(`(() => {
+          const s = document.getElementById("screen").getBoundingClientRect();
+          return {
+            transition: getComputedStyle(document.getElementById("mode-indicator")).transitionDuration,
+            pulseDisplay: getComputedStyle(document.getElementById("pulse-ring")).display,
+            center: { x: s.left + s.width / 2, y: s.top + s.height / 2 },
+          };
+        })()`);
+        expect(t3Diag.transition).toBe("0s");
+        expect(t3Diag.pulseDisplay).toBe("none");
+        daemonCalls.length = 0;
+        await send("Input.dispatchMouseEvent", { type: "mousePressed", x: t3Diag.center.x, y: t3Diag.center.y, button: "left", clickCount: 1 });
+        await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: t3Diag.center.x, y: t3Diag.center.y, button: "left", clickCount: 1 });
+        await waitForJs(`document.body.dataset.mode === "control"`);
+        await new Promise((r) => setTimeout(r, 120));
+        expect(daemonCalls.some((c) => c.op === "click" && Math.abs(Number(c.x) - 640) <= 4 && Math.abs(Number(c.y) - 400) <= 4)).toBe(true);
       } finally {
         cdp.close();
       }

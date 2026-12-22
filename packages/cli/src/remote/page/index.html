@@ -17,6 +17,7 @@
   </div>
 
   <main id="stage" tabindex="0" aria-label="Tela da sessão Brontes">
+    <textarea id="ime-sink" class="ime-sink" tabindex="-1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Entrada de texto da sessão"></textarea>
     <div id="viewport">
       <canvas id="screen"></canvas>
       <div id="virtual-cursor" hidden></div>
@@ -94,7 +95,7 @@
 
       <div id="mode-switch" class="mode-switch" role="group" aria-label="Modo da sessão">
         <span id="mode-indicator" class="mode-indicator" aria-hidden="true"></span>
-        <button id="btn-mode-watch" type="button" class="mode-seg" aria-pressed="true" disabled title="Modo Assistir" aria-label="Assistir">
+        <button id="btn-mode-watch" type="button" class="mode-seg" aria-pressed="true" disabled title="Modo Assistir (Ctrl+Alt+Shift+Esc para focar)" aria-label="Assistir">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M1.75 8S4.2 3.75 8 3.75 14.25 8 14.25 8 11.8 12.25 8 12.25 1.75 8 1.75 8Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
             <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/>

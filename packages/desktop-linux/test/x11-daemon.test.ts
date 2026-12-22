@@ -22,6 +22,7 @@ import {
   scroll,
   typeText,
   X11_DAEMON_SOCKET_NAME,
+  X11DaemonPool,
 } from "../src/index.js";
 
 const tempDirs: string[] = [];
@@ -39,6 +40,35 @@ function findBuiltViewerBinary(): string | undefined {
     if (fs.existsSync(candidate)) return candidate;
   }
   return undefined;
+}
+
+async function exercisePersistentPool(runtimeDir: string): Promise<void> {
+  const pool = new X11DaemonPool();
+  try {
+    const f1 = await pool.call(runtimeDir, { op: "frameJpeg", quality: 90, maxWidth: 640, chroma444: true });
+    expect(f1.status).toBe("ok");
+    if (f1.status !== "ok") return;
+    expect(f1.response.ok).toBe(true);
+    expect(typeof f1.response.jpegBase64).toBe("string");
+    const f2 = await pool.call(runtimeDir, {
+      op: "frameJpeg",
+      quality: 90,
+      maxWidth: 640,
+      chroma444: true,
+      sinceDamageSeq: f1.response.damageSeq,
+    });
+    expect(f2.status === "ok" && f2.response.unchanged === true).toBe(true);
+    for (const req of [
+      { op: "mouseDown", x: 60, y: 70, button: 1 },
+      { op: "move", x: 120, y: 90 },
+      { op: "mouseUp", x: 120, y: 90, button: 1 },
+    ] as const) {
+      const r = await pool.call(runtimeDir, req);
+      expect(r.status === "ok" && r.response.ok).toBe(true);
+    }
+  } finally {
+    pool.closeAll();
+  }
 }
 
 describe("persistent Rust X11 session daemon", () => {
@@ -105,6 +135,8 @@ describe("persistent Rust X11 session daemon", () => {
       await typeText({ display: session.display, sessionId: session.id, text: "hi", env });
       await pressKey({ display: session.display, sessionId: session.id, key: "Return", env });
 
+      await exercisePersistentPool(session.runtimeDir);
+
       await expect(
         click({ display: session.display, sessionId: session.id, x: 999, y: 10, env }),
       ).rejects.toThrow(DesktopPointerOutOfBoundsError);
@@ -160,6 +192,83 @@ describe("persistent Rust X11 session daemon", () => {
       const res = await callX11DaemonSocket(dir, { op: "click", x: 10, y: 10 }, { timeoutMs: 2_000 });
       expect(res.status).toBe("unknown");
     } finally {
+      server.close();
+    }
+  });
+
+  it("enforces queue deadline and falls back cleanly on single-shot daemons", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-x11-pool-"));
+    tempDirs.push(dir);
+    fs.chmodSync(dir, 0o700);
+    const sock = path.join(dir, X11_DAEMON_SOCKET_NAME);
+    const received: string[] = [];
+    const server = net.createServer((conn) => {
+      conn.once("data", (d) => {
+        const op = JSON.parse(d.toString("utf8").trim()).op as string;
+        received.push(op);
+        if (op === "ping") {
+          setTimeout(() => conn.end('{"ok":true}\n'), 120);
+        } else {
+          conn.end('{"ok":true}\n');
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    fs.chmodSync(sock, 0o600);
+    const pool = new X11DaemonPool();
+    try {
+      const slow = pool.call(dir, { op: "ping" }, { timeoutMs: 1_000 });
+      const expired = pool.call(dir, { op: "click", x: 1, y: 1 }, { timeoutMs: 40 });
+      expect((await expired).status).toBe("unavailable");
+      expect((await slow).status).toBe("ok");
+      // Legacy one-shot server closed after ping; subsequent click must still succeed on a fresh socket.
+      expect((await pool.call(dir, { op: "click", x: 2, y: 3 }, { timeoutMs: 1_000 })).status).toBe("ok");
+      expect(received).toEqual(["ping", "click"]);
+    } finally {
+      pool.closeAll();
+      server.close();
+    }
+  });
+
+  it("keeps persistent connection alive across error replies for mouseDown/move/mouseUp", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-x11-keepalive-err-"));
+    tempDirs.push(dir);
+    fs.chmodSync(dir, 0o700);
+    const sock = path.join(dir, X11_DAEMON_SOCKET_NAME);
+    let connections = 0;
+    const ops: string[] = [];
+    const server = net.createServer((conn) => {
+      connections += 1;
+      let buf = "";
+      conn.on("data", (d) => {
+        buf += d.toString("utf8");
+        let idx = buf.indexOf("\n");
+        while (idx !== -1) {
+          const op = JSON.parse(buf.slice(0, idx)).op as string;
+          buf = buf.slice(idx + 1);
+          ops.push(op);
+          const reply =
+            op === "pressKey"
+              ? '{"ok":false,"keepAlive":true,"code":"UNSUPPORTED","error":"bad key"}\n'
+              : '{"ok":true,"keepAlive":true}\n';
+          conn.write(reply);
+          idx = buf.indexOf("\n");
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    fs.chmodSync(sock, 0o600);
+    const pool = new X11DaemonPool();
+    try {
+      const errRes = await pool.call(dir, { op: "pressKey", key: "Ctrl+Dead" }, { timeoutMs: 1_000 });
+      expect(errRes.status === "ok" && errRes.response.ok === false).toBe(true);
+      expect((await pool.call(dir, { op: "mouseDown", x: 10, y: 10, button: 1 }, { timeoutMs: 1_000 })).status).toBe("ok");
+      expect((await pool.call(dir, { op: "move", x: 40, y: 40 }, { timeoutMs: 1_000 })).status).toBe("ok");
+      expect((await pool.call(dir, { op: "mouseUp", x: 40, y: 40, button: 1 }, { timeoutMs: 1_000 })).status).toBe("ok");
+      expect(connections).toBe(1);
+      expect(ops).toEqual(["pressKey", "mouseDown", "move", "mouseUp"]);
+    } finally {
+      pool.closeAll();
       server.close();
     }
   });

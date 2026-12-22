@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -37,6 +37,12 @@ const MAX_WAIT_TIMEOUT_MS: u64 = 300_000;
 const MAX_STABLE_MS: u64 = 60_000;
 const SCROLL_STEP_DELAY: Duration = Duration::from_millis(25);
 const ACCEPT_POLL_MS: i32 = 250;
+const MOUSE_HOLD_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_PERSISTENT_CLIENTS: usize = 8;
+const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_OUT_BUFFER_BYTES: usize = 32 * 1024 * 1024;
+const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_LINES_PER_PUMP: usize = 8;
 
 static STOP_SIGNALED: AtomicBool = AtomicBool::new(false);
 
@@ -148,6 +154,8 @@ enum Request {
         max_width: Option<u32>,
         #[serde(rename = "sinceDamageSeq")]
         since_damage_seq: Option<u64>,
+        #[serde(rename = "chroma444")]
+        chroma_444: Option<bool>,
     },
     ReleaseAll,
     WaitStable {
@@ -169,6 +177,16 @@ enum Request {
     Move {
         x: i32,
         y: i32,
+    },
+    MouseDown {
+        x: i32,
+        y: i32,
+        button: Option<u8>,
+    },
+    MouseUp {
+        x: i32,
+        y: i32,
+        button: Option<u8>,
     },
     Click {
         x: i32,
@@ -221,6 +239,8 @@ struct WindowEntry {
 #[derive(Debug, Serialize)]
 struct OkResponse {
     ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "keepAlive")]
+    keep_alive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -263,6 +283,7 @@ impl OkResponse {
     fn empty() -> Self {
         Self {
             ok: true,
+            keep_alive: Some(true),
             width: None,
             height: None,
             uses_shm: None,
@@ -288,6 +309,8 @@ impl OkResponse {
 #[derive(Debug, Serialize)]
 struct ErrResponse {
     ok: bool,
+    #[serde(rename = "keepAlive")]
+    keep_alive: bool,
     error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<&'static str>,
@@ -313,9 +336,11 @@ struct DaemonState {
     fetched_seq: u64,
     cached_digest: Option<(u64, String)>,
     cached_png_b64: Option<(String, String)>,
-    cached_jpeg_b64: Option<(u64, u32, u8, u32, u32, String)>,
+    cached_jpeg_b64: Option<(u64, u32, u8, bool, u32, u32, String)>,
     jpeg_scaler: Option<Scaler>,
     jpeg_scaled_buf: Vec<u32>,
+    jpeg_rgb_buf: Vec<u8>,
+    mouse_hold: Option<(u64, Instant)>,
     net_wm_name_atom: u32,
     should_exit: bool,
 }
@@ -339,6 +364,8 @@ impl DaemonState {
             cached_jpeg_b64: None,
             jpeg_scaler: None,
             jpeg_scaled_buf: Vec::new(),
+            jpeg_rgb_buf: Vec::new(),
+            mouse_hold: None,
             net_wm_name_atom,
             should_exit: false,
         })
@@ -414,6 +441,7 @@ impl DaemonState {
         quality: Option<u8>,
         max_width: Option<u32>,
         since_damage_seq: Option<u64>,
+        chroma_444: Option<bool>,
     ) -> Result<OkResponse, String> {
         let dirty_tiles = self.sync_frame()?;
         let (w, h) = self.capture.size();
@@ -427,9 +455,10 @@ impl DaemonState {
             return Ok(res);
         }
         let q = quality.unwrap_or(72).clamp(30, 95);
+        let use_444 = chroma_444.unwrap_or(q >= 82);
         let (dst_w, dst_h) = target_jpeg_size(w, h, max_width);
-        if let Some((seq, cw, cq, fw, fh, ref b64)) = self.cached_jpeg_b64 {
-            if seq == self.damage_seq && cw == dst_w && cq == q {
+        if let Some((seq, cw, cq, c444, fw, fh, ref b64)) = self.cached_jpeg_b64 {
+            if seq == self.damage_seq && cw == dst_w && cq == q && c444 == use_444 {
                 let mut res = OkResponse::empty();
                 res.width = Some(w);
                 res.height = Some(h);
@@ -468,9 +497,18 @@ impl DaemonState {
             }
             &self.jpeg_scaled_buf
         };
-        let jpeg_bytes = encode_pixels_jpeg(pixels, dst_w, dst_h, q)?;
+        let jpeg_bytes =
+            encode_pixels_jpeg_into(pixels, dst_w, dst_h, q, use_444, &mut self.jpeg_rgb_buf)?;
         let b64 = base64_encode(&jpeg_bytes);
-        self.cached_jpeg_b64 = Some((self.damage_seq, dst_w, q, dst_w, dst_h, b64.clone()));
+        self.cached_jpeg_b64 = Some((
+            self.damage_seq,
+            dst_w,
+            q,
+            use_444,
+            dst_w,
+            dst_h,
+            b64.clone(),
+        ));
         let mut res = OkResponse::empty();
         res.width = Some(w);
         res.height = Some(h);
@@ -483,11 +521,33 @@ impl DaemonState {
         Ok(res)
     }
 
+    fn expire_mouse_hold_if_needed(&mut self) {
+        if let Some((_, until)) = self.mouse_hold {
+            if Instant::now() >= until {
+                let _ = self.injector.revoke();
+                self.mouse_hold = None;
+            }
+        }
+    }
+
+    fn release_mouse_hold_if_owner(&mut self, client_id: u64) {
+        if matches!(self.mouse_hold, Some((owner, _)) if owner == client_id) {
+            let _ = self.injector.revoke();
+            self.mouse_hold = None;
+        }
+    }
+
+    fn owns_active_mouse_hold(&self, client_id: u64) -> bool {
+        let owned = matches!(self.mouse_hold, Some((owner, _)) if owner == client_id);
+        owned && self.injector.held_buttons().next().is_some()
+    }
+
     fn with_brief_grant<T>(
         &mut self,
         duration: Duration,
         f: impl FnOnce(&mut Injector) -> Result<T, crate::input::InjectError>,
     ) -> Result<T, String> {
+        self.mouse_hold = None;
         let until = Instant::now() + duration + Duration::from_secs(5);
         self.injector
             .grant("daemon-rpc", until)
@@ -495,6 +555,29 @@ impl DaemonState {
         let res = f(&mut self.injector);
         let _ = self.injector.revoke();
         res.map_err(|e| e.to_string())
+    }
+
+    fn with_key_grant<T>(
+        &mut self,
+        client_id: u64,
+        duration: Duration,
+        f: impl FnOnce(&mut Injector) -> Result<T, crate::input::InjectError>,
+    ) -> Result<T, String> {
+        if self.owns_active_mouse_hold(client_id) {
+            let until = Instant::now() + duration.max(MOUSE_HOLD_TIMEOUT);
+            self.injector
+                .grant("daemon-mouse-hold", until)
+                .map_err(|e| e.to_string())?;
+            let res = f(&mut self.injector);
+            let _ = self.injector.release_held_keys();
+            if self.injector.held_buttons().next().is_some() {
+                self.mouse_hold = Some((client_id, Instant::now() + MOUSE_HOLD_TIMEOUT));
+            } else {
+                self.mouse_hold = None;
+            }
+            return res.map_err(|e| e.to_string());
+        }
+        self.with_brief_grant(duration, f)
     }
 
     fn check_point(&self, x: i32, y: i32) -> Result<(), String> {
@@ -505,11 +588,79 @@ impl DaemonState {
         Ok(())
     }
 
+    fn handle_move(
+        &mut self,
+        x: i32,
+        y: i32,
+        client_id: u64,
+        client_fd: libc::c_int,
+    ) -> Result<OkResponse, (Option<&'static str>, String)> {
+        self.check_point(x, y)
+            .map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
+        if client_disconnected(client_fd) {
+            return Err((Some("CANCELLED"), "client disconnected".into()));
+        }
+        if self.owns_active_mouse_hold(client_id) {
+            let until = Instant::now() + MOUSE_HOLD_TIMEOUT;
+            self.injector
+                .grant("daemon-mouse-hold", until)
+                .map_err(|e| (None, e.to_string()))?;
+            self.injector
+                .motion(x, y)
+                .map_err(|e| (None, e.to_string()))?;
+            self.mouse_hold = Some((client_id, until));
+        } else {
+            self.with_brief_grant(Duration::from_secs(1), |inj| inj.motion(x, y))
+                .map_err(|e| (None, e))?;
+        }
+        Ok(OkResponse::empty())
+    }
+
+    fn handle_mouse_button(
+        &mut self,
+        x: i32,
+        y: i32,
+        button: Option<u8>,
+        pressed: bool,
+        client_id: u64,
+        client_fd: libc::c_int,
+    ) -> Result<OkResponse, (Option<&'static str>, String)> {
+        let btn = validate_button(button.unwrap_or(1)).map_err(|e| (None, e))?;
+        self.check_point(x, y)
+            .map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
+        if client_disconnected(client_fd) {
+            return Err((Some("CANCELLED"), "client disconnected".into()));
+        }
+        if matches!(self.mouse_hold, Some((owner, _)) if owner != client_id) {
+            let _ = self.injector.revoke();
+            self.mouse_hold = None;
+        }
+        let until = Instant::now() + MOUSE_HOLD_TIMEOUT;
+        self.injector
+            .grant("daemon-mouse-hold", until)
+            .map_err(|e| (None, e.to_string()))?;
+        self.injector
+            .motion(x, y)
+            .map_err(|e| (None, e.to_string()))?;
+        self.injector
+            .button_number(btn, pressed)
+            .map_err(|e| (None, e.to_string()))?;
+        if !pressed && self.injector.held_buttons().next().is_none() {
+            let _ = self.injector.revoke();
+            self.mouse_hold = None;
+        } else {
+            self.mouse_hold = Some((client_id, until));
+        }
+        Ok(OkResponse::empty())
+    }
+
     fn handle_request(
         &mut self,
         req: Request,
+        client_id: u64,
         client_fd: libc::c_int,
     ) -> Result<OkResponse, (Option<&'static str>, String)> {
+        self.expire_mouse_hold_if_needed();
         match req {
             Request::Ping => {
                 let _ = self.drain_damage();
@@ -545,8 +696,9 @@ impl DaemonState {
                 quality,
                 max_width,
                 since_damage_seq,
+                chroma_444,
             } => self
-                .encode_frame_jpeg_rpc(quality, max_width, since_damage_seq)
+                .encode_frame_jpeg_rpc(quality, max_width, since_damage_seq, chroma_444)
                 .map_err(|e| (None, e)),
             Request::ReleaseAll => self.release_all_rpc().map_err(|e| (None, e)),
             Request::WaitStable {
@@ -569,15 +721,12 @@ impl DaemonState {
             } => self
                 .wait_changed(&baseline_digest, timeout_ms, client_fd)
                 .map_err(|e| (None, e)),
-            Request::Move { x, y } => {
-                self.check_point(x, y)
-                    .map_err(|e| (Some("OUT_OF_BOUNDS"), e))?;
-                if client_disconnected(client_fd) {
-                    return Err((Some("CANCELLED"), "client disconnected".into()));
-                }
-                self.with_brief_grant(Duration::from_secs(1), |inj| inj.motion(x, y))
-                    .map_err(|e| (None, e))?;
-                Ok(OkResponse::empty())
+            Request::Move { x, y } => self.handle_move(x, y, client_id, client_fd),
+            Request::MouseDown { x, y, button } => {
+                self.handle_mouse_button(x, y, button, true, client_id, client_fd)
+            }
+            Request::MouseUp { x, y, button } => {
+                self.handle_mouse_button(x, y, button, false, client_id, client_fd)
             }
             Request::Click { x, y, button } => {
                 let btn = validate_button(button.unwrap_or(1)).map_err(|e| (None, e))?;
@@ -634,7 +783,7 @@ impl DaemonState {
                 x,
                 y,
             } => self
-                .handle_scroll(delta_x, delta_y, x, y, client_fd)
+                .handle_scroll(delta_x, delta_y, x, y, client_id, client_fd)
                 .map_err(|e| (None, e)),
             Request::Drag {
                 from_x,
@@ -677,22 +826,8 @@ impl DaemonState {
                 .map_err(|e| (Some("CANCELLED"), e))?;
                 Ok(OkResponse::empty())
             }
-            Request::TypeText { text } => {
-                if text.is_empty() {
-                    return Err((Some("PREPARE_FAILED"), "text must not be empty".into()));
-                }
-                if client_disconnected(client_fd) {
-                    return Err((Some("CANCELLED"), "client disconnected".into()));
-                }
-                self.with_brief_grant(Duration::from_secs(60), |inj| inj.bind_text(&text))
-                    .map_err(|e| (Some("PREPARE_FAILED"), e))?;
-                self.with_brief_grant(Duration::from_secs(60), |inj| {
-                    inj.type_text_cancellable(&text, || client_disconnected(client_fd))
-                })
-                .map_err(|e| (Some("DISPATCH_FAILED"), e))?;
-                Ok(OkResponse::empty())
-            }
-            Request::PressKey { key } => self.handle_press_key(&key, client_fd),
+            Request::TypeText { text } => self.handle_type_text(&text, client_id, client_fd),
+            Request::PressKey { key } => self.handle_press_key(&key, client_id, client_fd),
             Request::Shutdown => {
                 self.should_exit = true;
                 Ok(OkResponse::empty())
@@ -706,6 +841,7 @@ impl DaemonState {
         delta_y: i32,
         x: Option<i32>,
         y: Option<i32>,
+        client_id: u64,
         client_fd: libc::c_int,
     ) -> Result<OkResponse, String> {
         if delta_x == 0 && delta_y == 0 {
@@ -725,6 +861,21 @@ impl DaemonState {
         }
         let steps_total = (delta_x.unsigned_abs() + delta_y.unsigned_abs()) as u64;
         let budget = Duration::from_millis(steps_total * 40 + 1000);
+        if self.owns_active_mouse_hold(client_id) {
+            let until = Instant::now() + budget.max(MOUSE_HOLD_TIMEOUT);
+            self.injector
+                .grant("daemon-mouse-hold", until)
+                .map_err(|e| e.to_string())?;
+            if let (Some(px), Some(py)) = (x, y) {
+                self.injector.motion(px, py).map_err(|e| e.to_string())?;
+            }
+            send_wheel_axis(&mut self.injector, delta_x, 7, 6, client_fd)
+                .map_err(|e| e.to_string())?;
+            send_wheel_axis(&mut self.injector, delta_y, 5, 4, client_fd)
+                .map_err(|e| e.to_string())?;
+            self.mouse_hold = Some((client_id, until));
+            return Ok(OkResponse::empty());
+        }
         self.with_brief_grant(budget, |inj| {
             if let (Some(px), Some(py)) = (x, y) {
                 inj.motion(px, py)?;
@@ -763,13 +914,38 @@ impl DaemonState {
     }
 
     fn release_all_rpc(&mut self) -> Result<OkResponse, String> {
+        self.mouse_hold = None;
         self.injector.revoke().map_err(|e| e.to_string())?;
+        Ok(OkResponse::empty())
+    }
+
+    fn handle_type_text(
+        &mut self,
+        text: &str,
+        client_id: u64,
+        client_fd: libc::c_int,
+    ) -> Result<OkResponse, (Option<&'static str>, String)> {
+        if text.is_empty() {
+            return Err((Some("PREPARE_FAILED"), "text must not be empty".into()));
+        }
+        if client_disconnected(client_fd) {
+            return Err((Some("CANCELLED"), "client disconnected".into()));
+        }
+        self.with_key_grant(client_id, Duration::from_secs(60), |inj| {
+            inj.bind_text(text)
+        })
+        .map_err(|e| (Some("PREPARE_FAILED"), e))?;
+        self.with_key_grant(client_id, Duration::from_secs(60), |inj| {
+            inj.type_text_cancellable(text, || client_disconnected(client_fd))
+        })
+        .map_err(|e| (Some("DISPATCH_FAILED"), e))?;
         Ok(OkResponse::empty())
     }
 
     fn handle_press_key(
         &mut self,
         key: &str,
+        client_id: u64,
         client_fd: libc::c_int,
     ) -> Result<OkResponse, (Option<&'static str>, String)> {
         if key.is_empty() || key.contains('\0') {
@@ -781,7 +957,7 @@ impl DaemonState {
         if client_disconnected(client_fd) {
             return Err((Some("CANCELLED"), "client disconnected".into()));
         }
-        self.with_brief_grant(Duration::from_secs(2), |inj| {
+        self.with_key_grant(client_id, Duration::from_secs(2), |inj| {
             for &modifier in &chord.modifiers {
                 inj.key(modifier, true)?;
             }
@@ -1010,15 +1186,31 @@ enum ChordKey {
 }
 
 fn parse_key_chord(spec: &str) -> Option<KeyChord> {
-    let parts: Vec<&str> = spec.split('+').collect();
-    if parts.is_empty() || parts.iter().any(|p| p.is_empty()) {
+    if spec == "+" {
+        return Some(KeyChord {
+            modifiers: Vec::new(),
+            main: ChordKey::Char('+'),
+        });
+    }
+    let (prefix, main_token) = if let Some(head) = spec.strip_suffix("++") {
+        (Some(head), "+")
+    } else if let Some((head, tail)) = spec.rsplit_once('+') {
+        (Some(head), tail)
+    } else {
+        (None, spec)
+    };
+    if main_token.is_empty() {
         return None;
     }
     let mut modifiers = Vec::new();
-    for &part in &parts[..parts.len() - 1] {
-        modifiers.push(parse_modifier(part)?);
+    if let Some(head) = prefix {
+        for part in head.split('+') {
+            if part.is_empty() {
+                return None;
+            }
+            modifiers.push(parse_modifier(part)?);
+        }
     }
-    let main_token = *parts.last()?;
     let main = parse_main_key(main_token)?;
     Some(KeyChord { modifiers, main })
 }
@@ -1072,6 +1264,8 @@ fn parse_named_keysym(token: &str) -> Option<u32> {
         "right" => Some(named::RIGHT),
         "down" => Some(named::DOWN),
         "space" => Some(codepoint_to_keysym(' ' as u32)),
+        "plus" => Some(codepoint_to_keysym('+' as u32)),
+        "minus" => Some(codepoint_to_keysym('-' as u32)),
         "kp_enter" => Some(0xff8d),
         _ => parse_modifier(token),
     }
@@ -1233,23 +1427,32 @@ fn target_jpeg_size(width: u32, height: u32, max_width: Option<u32>) -> (u32, u3
     (dst_w, dst_h)
 }
 
-fn encode_pixels_jpeg(
+fn encode_pixels_jpeg_into(
     pixels: &[u32],
     width: u32,
     height: u32,
     quality: u8,
+    chroma_444: bool,
+    rgb: &mut Vec<u8>,
 ) -> Result<Vec<u8>, String> {
-    let mut rgb = Vec::with_capacity(pixels.len().saturating_mul(3));
+    let needed = pixels.len().saturating_mul(3);
+    rgb.clear();
+    if rgb.capacity() < needed {
+        rgb.reserve(needed - rgb.capacity());
+    }
     for &px in pixels {
         rgb.push(((px >> 16) & 0xff) as u8);
         rgb.push(((px >> 8) & 0xff) as u8);
         rgb.push((px & 0xff) as u8);
     }
-    let mut out = Vec::with_capacity(pixels.len() / 8 + 1024);
-    let encoder = jpeg_encoder::Encoder::new(&mut out, quality);
+    let mut out = Vec::with_capacity(pixels.len() / 6 + 1024);
+    let mut encoder = jpeg_encoder::Encoder::new(&mut out, quality);
+    if chroma_444 {
+        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+    }
     encoder
         .encode(
-            &rgb,
+            rgb,
             u16::try_from(width).map_err(|_| "frame width exceeds JPEG limit".to_string())?,
             u16::try_from(height).map_err(|_| "frame height exceeds JPEG limit".to_string())?,
             jpeg_encoder::ColorType::Rgb,
@@ -1321,65 +1524,290 @@ fn bind_private_socket(socket_path: &Path) -> Result<(UnixListener, SocketGuard)
     ))
 }
 
-fn handle_client(state: &mut DaemonState, stream: UnixStream) {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let client_fd = stream.as_raw_fd();
-    let Ok(mut writer) = stream.try_clone() else {
-        return;
-    };
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    let bytes = match reader
-        .by_ref()
-        .take(MAX_REQUEST_BYTES as u64)
-        .read_line(&mut line)
-    {
-        Ok(0) | Err(_) => return,
-        Ok(n) => n,
-    };
-    if bytes >= MAX_REQUEST_BYTES && !line.ends_with('\n') {
-        let _ = write_err(&mut writer, Some("TOO_LARGE"), "request exceeds byte limit");
-        return;
-    }
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let req: Request = match serde_json::from_str(trimmed) {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = write_err(&mut writer, Some("BAD_REQUEST"), &e.to_string());
-            return;
-        }
-    };
-    match state.handle_request(req, client_fd) {
-        Ok(resp) => {
-            let _ = write_json(&mut writer, &resp);
-        }
-        Err((code, msg)) => {
-            let _ = write_err(&mut writer, code, &msg);
-        }
-    }
+struct PersistentClient {
+    id: u64,
+    stream: UnixStream,
+    buf: Vec<u8>,
+    out_buf: Vec<u8>,
+    out_offset: usize,
+    write_started: Option<Instant>,
+    eof_received: bool,
+    last_active: Instant,
 }
 
-fn write_json(writer: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
-    let line = serde_json::to_string(value).unwrap_or_else(|_| "{\"ok\":false}".into());
-    writer.write_all(line.as_bytes())?;
-    writer.write_all(b"\n")?;
-    writer.flush()
-}
+impl PersistentClient {
+    fn new(id: u64, stream: UnixStream) -> Option<Self> {
+        stream.set_nonblocking(true).ok()?;
+        Some(Self {
+            id,
+            stream,
+            buf: Vec::with_capacity(512),
+            out_buf: Vec::new(),
+            out_offset: 0,
+            write_started: None,
+            eof_received: false,
+            last_active: Instant::now(),
+        })
+    }
 
-fn write_err(writer: &mut impl Write, code: Option<&'static str>, msg: &str) -> io::Result<()> {
-    write_json(
-        writer,
-        &ErrResponse {
+    fn fd(&self) -> libc::c_int {
+        self.stream.as_raw_fd()
+    }
+
+    fn has_pending_write(&self) -> bool {
+        self.out_offset < self.out_buf.len()
+    }
+
+    fn has_ready_buffered_line(&self) -> bool {
+        !self.has_pending_write() && self.buf.contains(&b'\n')
+    }
+
+    fn write_timed_out(&self, now: Instant) -> bool {
+        self.has_pending_write()
+            && self
+                .write_started
+                .is_some_and(|t| now.duration_since(t) >= WRITE_STALL_TIMEOUT)
+    }
+
+    fn enqueue_line(&mut self, mut bytes: Vec<u8>) -> bool {
+        bytes.push(b'\n');
+        let pending = self.out_buf.len().saturating_sub(self.out_offset);
+        if pending.saturating_add(bytes.len()) > MAX_OUT_BUFFER_BYTES {
+            return false;
+        }
+        if self.out_offset == self.out_buf.len() {
+            self.out_buf.clear();
+            self.out_offset = 0;
+        }
+        self.out_buf.extend_from_slice(&bytes);
+        if self.write_started.is_none() {
+            self.write_started = Some(Instant::now());
+        }
+        self.flush_writes()
+    }
+
+    fn flush_writes(&mut self) -> bool {
+        while self.out_offset < self.out_buf.len() {
+            match self.stream.write(&self.out_buf[self.out_offset..]) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    self.out_offset += n;
+                    self.last_active = Instant::now();
+                    self.write_started = Some(self.last_active);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if let Some(started) = self.write_started {
+                        if started.elapsed() >= WRITE_STALL_TIMEOUT {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                Err(_) => return false,
+            }
+        }
+        self.out_buf.clear();
+        self.out_offset = 0;
+        self.write_started = None;
+        true
+    }
+
+    fn enqueue_json<T: Serialize>(&mut self, value: &T) -> bool {
+        let line = serde_json::to_string(value).unwrap_or_else(|_| "{\"ok\":false}".into());
+        self.enqueue_line(line.into_bytes())
+    }
+
+    fn enqueue_err(&mut self, code: Option<&'static str>, msg: &str, keep_alive: bool) -> bool {
+        self.enqueue_json(&ErrResponse {
             ok: false,
+            keep_alive,
             error: msg.to_string(),
             code,
-        },
-    )
+        })
+    }
+
+    fn drain_readable(&mut self) -> bool {
+        if self.eof_received || self.buf.len() >= MAX_REQUEST_BYTES {
+            return true;
+        }
+        let mut tmp = [0u8; 4096];
+        loop {
+            let room = MAX_REQUEST_BYTES.saturating_sub(self.buf.len());
+            if room == 0 {
+                return true;
+            }
+            let cap = tmp.len().min(room);
+            match self.stream.read(&mut tmp[..cap]) {
+                Ok(0) => {
+                    self.eof_received = true;
+                    return true;
+                }
+                Ok(n) => {
+                    self.last_active = Instant::now();
+                    self.buf.extend_from_slice(&tmp[..n]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return true,
+                Err(_) => return false,
+            }
+        }
+    }
+
+    fn process_line(&mut self, state: &mut DaemonState, line_bytes: &[u8]) -> bool {
+        let Ok(raw) = std::str::from_utf8(line_bytes) else {
+            let _ = self.enqueue_err(Some("BAD_REQUEST"), "invalid utf-8 request", false);
+            return false;
+        };
+        let line = raw.trim();
+        if line.is_empty() {
+            return true;
+        }
+        let req: Request = match serde_json::from_str(line) {
+            Ok(r) => r,
+            Err(e) => return self.enqueue_err(Some("BAD_REQUEST"), &e.to_string(), true),
+        };
+        let queued = match state.handle_request(req, self.id, self.fd()) {
+            Ok(resp) => self.enqueue_json(&resp),
+            Err((code, msg)) => self.enqueue_err(code, &msg, true),
+        };
+        self.last_active = Instant::now();
+        queued && !state.should_exit && !STOP_SIGNALED.load(Ordering::SeqCst)
+    }
+
+    /// Reads bounded bytes without blocking and executes up to `MAX_LINES_PER_PUMP`
+    /// complete requests per poll tick. Returns `false` when the connection closes.
+    fn pump(&mut self, state: &mut DaemonState) -> bool {
+        if !self.flush_writes() {
+            return false;
+        }
+        if !self.drain_readable() {
+            return false;
+        }
+        let mut processed = 0usize;
+        while processed < MAX_LINES_PER_PUMP {
+            let Some(pos) = self.buf.iter().position(|&b| b == b'\n') else {
+                if self.buf.len() >= MAX_REQUEST_BYTES {
+                    let _ =
+                        self.enqueue_err(Some("TOO_LARGE"), "request exceeds byte limit", false);
+                    return false;
+                }
+                break;
+            };
+            let line_bytes: Vec<u8> = self.buf.drain(..=pos).collect();
+            processed += 1;
+            if !self.process_line(state, &line_bytes) {
+                return false;
+            }
+            if self.has_pending_write() {
+                break;
+            }
+        }
+        !self.eof_received || self.has_pending_write() || self.buf.contains(&b'\n')
+    }
+}
+
+fn accept_new_clients(
+    listener: &UnixListener,
+    next_id: &mut u64,
+    state: &mut DaemonState,
+) -> Vec<PersistentClient> {
+    let mut accepted = Vec::new();
+    while let Ok((stream, _)) = listener.accept() {
+        let id = *next_id;
+        *next_id = next_id.wrapping_add(1);
+        if let Some(mut client) = PersistentClient::new(id, stream) {
+            if client.pump(state) {
+                accepted.push(client);
+            } else {
+                state.release_mouse_hold_if_owner(id);
+            }
+        }
+        if state.should_exit || STOP_SIGNALED.load(Ordering::SeqCst) {
+            break;
+        }
+    }
+    accepted
+}
+
+fn pump_active_clients(
+    clients: &mut Vec<PersistentClient>,
+    fds: &[libc::pollfd],
+    state: &mut DaemonState,
+) {
+    let now = Instant::now();
+    let mut fds_idx = 2;
+    let mut idx = 0;
+    while idx < clients.len() {
+        let revents = fds.get(fds_idx).map(|f| f.revents).unwrap_or(0);
+        fds_idx += 1;
+        let ready = (revents & (libc::POLLIN | libc::POLLOUT | libc::POLLHUP | libc::POLLERR)) != 0;
+        let keep = if clients[idx].write_timed_out(now) {
+            false
+        } else if ready || clients[idx].has_ready_buffered_line() {
+            clients[idx].pump(state)
+        } else {
+            now.duration_since(clients[idx].last_active) < CLIENT_IDLE_TIMEOUT
+        };
+        if keep {
+            idx += 1;
+        } else {
+            let removed = clients.remove(idx);
+            state.release_mouse_hold_if_owner(removed.id);
+        }
+        if state.should_exit || STOP_SIGNALED.load(Ordering::SeqCst) {
+            break;
+        }
+    }
+}
+
+fn append_bounded_clients(
+    clients: &mut Vec<PersistentClient>,
+    accepted: Vec<PersistentClient>,
+    state: &mut DaemonState,
+) {
+    for client in accepted {
+        if clients.len() >= MAX_PERSISTENT_CLIENTS {
+            if let Some((evict_idx, _)) = clients
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, c)| c.last_active)
+            {
+                let evicted = clients.remove(evict_idx);
+                state.release_mouse_hold_if_owner(evicted.id);
+            }
+        }
+        clients.push(client);
+    }
+}
+
+fn build_poll_fds(
+    listener: &UnixListener,
+    x11_fd: libc::c_int,
+    clients: &[PersistentClient],
+) -> Vec<libc::pollfd> {
+    let mut fds = Vec::with_capacity(2 + clients.len());
+    fds.push(libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    fds.push(libc::pollfd {
+        fd: x11_fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    for client in clients {
+        let events = if client.has_pending_write() {
+            libc::POLLIN | libc::POLLOUT
+        } else {
+            libc::POLLIN
+        };
+        fds.push(libc::pollfd {
+            fd: client.fd(),
+            events,
+            revents: 0,
+        });
+    }
+    fds
 }
 
 pub fn run(config: DaemonConfig) -> i32 {
@@ -1406,34 +1834,36 @@ pub fn run(config: DaemonConfig) -> i32 {
             return EXIT_DISPLAY;
         }
     };
+    let mut clients: Vec<PersistentClient> = Vec::with_capacity(MAX_PERSISTENT_CLIENTS);
+    let mut next_client_id: u64 = 1;
     let mut next_proc = Instant::now() + PROC_INTERVAL;
     while !STOP_SIGNALED.load(Ordering::SeqCst) && !state.should_exit {
-        let mut fds = [
-            libc::pollfd {
-                fd: listener.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: state.capture.x11_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
+        let mut fds = build_poll_fds(&listener, state.capture.x11_fd(), &clients);
+        let poll_ms = if clients
+            .iter()
+            .any(PersistentClient::has_ready_buffered_line)
+        {
+            0
+        } else {
+            ACCEPT_POLL_MS
+        };
         unsafe {
-            libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ACCEPT_POLL_MS);
+            libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, poll_ms);
         }
+        state.expire_mouse_hold_if_needed();
         if (fds[1].revents & libc::POLLIN) != 0 && state.drain_damage().is_err() {
             break;
         }
-        if (fds[0].revents & libc::POLLIN) != 0 {
-            while let Ok((stream, _)) = listener.accept() {
-                handle_client(&mut state, stream);
-                if state.should_exit || STOP_SIGNALED.load(Ordering::SeqCst) {
-                    break;
-                }
-            }
+        let accepted = if (fds[0].revents & libc::POLLIN) != 0 {
+            accept_new_clients(&listener, &mut next_client_id, &mut state)
+        } else {
+            Vec::new()
+        };
+        if !state.should_exit && !STOP_SIGNALED.load(Ordering::SeqCst) {
+            pump_active_clients(&mut clients, &fds, &mut state);
+            append_bounded_clients(&mut clients, accepted, &mut state);
         }
+        state.expire_mouse_hold_if_needed();
         let now = Instant::now();
         if now >= next_proc {
             if !state.xvfb_alive() {
@@ -1442,6 +1872,7 @@ pub fn run(config: DaemonConfig) -> i32 {
             next_proc = now + PROC_INTERVAL;
         }
     }
+    let _ = state.injector.revoke();
     0
 }
 
@@ -1501,7 +1932,29 @@ mod tests {
         assert!(matches!(chord.main, ChordKey::Char('c')));
         assert!(parse_key_chord("Return").is_some());
         assert!(parse_key_chord("F12").is_some());
+        assert!(parse_key_chord("Ctrl++").is_some());
+        assert!(parse_key_chord("Ctrl+plus").is_some());
         assert!(parse_key_chord("UnknownFancyKey").is_none());
+    }
+
+    fn jpeg_sof0_luma_sampling(jpeg: &[u8]) -> Option<u8> {
+        let mut i = 2;
+        while i + 4 < jpeg.len() {
+            if jpeg[i] != 0xff {
+                return None;
+            }
+            let marker = jpeg[i + 1];
+            let len = u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]) as usize;
+            if marker == 0xc0 && i + 11 < jpeg.len() {
+                // SOF0 layout: [ff, c0, len_hi, len_lo, precision, h_hi, h_lo, w_hi, w_lo, ncomp, id, sampling]
+                return Some(jpeg[i + 11]);
+            }
+            if len < 2 {
+                return None;
+            }
+            i += 2 + len;
+        }
+        None
     }
 
     #[test]
@@ -1510,9 +1963,14 @@ mod tests {
         assert_eq!(target_jpeg_size(1280, 800, Some(2000)), (1280, 800));
         assert_eq!(target_jpeg_size(1280, 800, None), (1280, 800));
         let pixels = vec![0x00ff_7a1a; 16 * 8];
-        let bytes = encode_pixels_jpeg(&pixels, 16, 8, 75).unwrap();
-        assert!(bytes.len() > 32);
-        assert_eq!(&bytes[..2], &[0xff, 0xd8]);
-        assert_eq!(&bytes[bytes.len() - 2..], &[0xff, 0xd9]);
+        let mut rgb = Vec::new();
+        let bytes_420 = encode_pixels_jpeg_into(&pixels, 16, 8, 75, false, &mut rgb).unwrap();
+        assert_eq!(&bytes_420[..2], &[0xff, 0xd8]);
+        assert_eq!(&bytes_420[bytes_420.len() - 2..], &[0xff, 0xd9]);
+        assert_eq!(jpeg_sof0_luma_sampling(&bytes_420), Some(0x22));
+
+        let bytes_444 = encode_pixels_jpeg_into(&pixels, 16, 8, 90, true, &mut rgb).unwrap();
+        assert_eq!(jpeg_sof0_luma_sampling(&bytes_444), Some(0x11));
+        assert_eq!(rgb.len(), 16 * 8 * 3);
     }
 }
