@@ -818,22 +818,21 @@ def capture_region_jpeg_b64(
     max_width: int = 1440,
     screen_size: tuple[int, int] | None = None,
     annotate_controls: list[Control] | None = None,
-) -> tuple[str, tuple[int, int, int, int]]:
-    """Capture region or full screen via grim as JPEG (1440px default, overlay masked, optional numbered SoM tags)."""
+    display: str | None = None,
+) -> tuple[str, tuple[int, int, int, int], list[Control]]:
+    """Capture region as JPEG (1440px default, overlay masked, optional numbered SoM tags) plus its own OCR text."""
     from PIL import Image, ImageDraw
 
-    env = _wayland_env()
-    cmd = ["grim", "-t", "ppm"]
-    if region:
-        rx, ry, rw, rh = region
-        cmd.extend(["-g", f"{rx},{ry} {rw}x{rh}"])
-    cmd.append("-")
-    raw = sp.check_output(cmd, env=env, timeout=4)
-    img = Image.open(io.BytesIO(raw)).convert("RGB")
+    with tempfile.TemporaryDirectory(prefix="brontes-shot-") as tmp:
+        shot = Path(tmp) / ("screen.bmp" if display else "screen.ppm")
+        capture_region_png(shot, display=display, region=region)
+        img = Image.open(io.BytesIO(shot.read_bytes())).convert("RGB")
+        origin_x, origin_y = (region[0], region[1]) if region else (0, 0)
+        # Same origin as the mask below, so OCR reads every pixel that will be sent.
+        texts, _ = ocr_extract_controls(shot, (origin_x, origin_y), screen_size=screen_size, mask_overlay=not display)
     orig_w, orig_h = img.size
-    origin_x, origin_y = (region[0], region[1]) if region else (0, 0)
 
-    mask_box = _overlay_mask_box(
+    mask_box = None if display else _overlay_mask_box(
         img_w=orig_w,
         img_h=orig_h,
         offset_x=origin_x,
@@ -864,7 +863,7 @@ def capture_region_jpeg_b64(
 
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=82)
-    return base64.b64encode(buf.getvalue()).decode("ascii"), (origin_x, origin_y, orig_w, orig_h)
+    return base64.b64encode(buf.getvalue()).decode("ascii"), (origin_x, origin_y, orig_w, orig_h), texts
 
 
 def ocr_scan_region(

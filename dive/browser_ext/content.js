@@ -37,6 +37,9 @@ const OVERLAY_SELECTOR = [
   "[data-focus-trap]"
 ].join(",");
 
+const SECRET_FIELD_SELECTOR =
+  "input[type='password'], input[autocomplete*='password' i], input[autocomplete='one-time-code' i], input[autocomplete^='cc-' i]";
+
 let refMap = new Map();
 let snapshotGen = 0;
 let seq = 0;
@@ -295,6 +298,7 @@ function collectSnapshot() {
     pageToken: PAGE_TOKEN,
     url: location.href,
     title: document.title,
+    hasSecretField: !!document.querySelector(SECRET_FIELD_SELECTOR),
     activeOverlay: activeOverlayTitle || (overlayControls.length > 0 ? "popup" : ""),
     viewportW: window.innerWidth,
     viewportH: window.innerHeight,

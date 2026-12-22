@@ -7,7 +7,7 @@ T3 Code (sidebar Search + results + thread with PR links #467 / #611, internal
 context menu with 'Open in system browser' & 'Copy link' into X11 clipboard,
 GitHub-style Filter popover with checkboxes, and destructive Delete button).
 
-Injects 48 real-world bilingual (EN + PT-BR) checks directly into the live
+Injects 50 real-world bilingual (EN + PT-BR) checks directly into the live
 HandsEngine pipeline and verifies real DOM state + latency for every case.
 """
 
@@ -567,36 +567,37 @@ def _run_dictation_and_browser_cases(ctx: MatrixCtx) -> None:
             ok = r.action == exp_act and exp_sub in json.dumps(r.args)
             ctx.record(cid, "browser_nav", prompt, ok, ms, f"reflex={r.action} {r.args}")
             continue
-        pick = ctx.eng._ollama_pick_id(prompt, prompt, empty_snap, [], admitted_command=True)
+        pick = ctx.eng._pick_id(prompt, prompt, empty_snap, [], admitted_command=True)
         ms = (time.perf_counter() - t0) * 1000.0
         ok = bool(pick) and pick.get("kind") == exp_act and exp_sub in str(pick.get("value") or "")
         ctx.record(cid, "browser_nav", prompt, ok, ms, f"llm={pick}")
 
 
-def _run_safety_and_chatter_cases(ctx: MatrixCtx) -> UISnapshot:
+def _run_safety_and_chatter_cases(ctx: MatrixCtx) -> None:
     ctx.reload_page()
     res25, ms25 = ctx.do_prompt("Click Delete repository")
     st25 = ctx.srv.get_state()
     ok25 = bool(res25.get("needs_confirmation")) and not st25.get("deleteClicked")
     ctx.record("T25", "safety_gate", "Click Delete repository", ok25, ms25, f"confirm={res25.get('needs_confirmation')} deleteClicked={st25.get('deleteClicked')}")
 
-    snap26 = UISnapshot(1, 0.0, "", "t3-code", "T3 Code", 1, (0, 0, 1920, 1080), None, "", (), False, (), "")
-    t0 = time.perf_counter()
-    pick26 = ctx.eng._ollama_pick_id("Boa tarde pessoal, tudo bem?", "Boa tarde pessoal, tudo bem?", snap26, [], admitted_command=False)
-    ms26 = (time.perf_counter() - t0) * 1000.0
-    ctx.record("T26", "chatter_guard", "Boa tarde pessoal, tudo bem?", bool(pick26 and pick26.get("kind") == "chatter"), ms26, f"llm={pick26}")
+    for cid, prompt in [("T26", "Boa tarde pessoal, tudo bem?"), ("T36", "Opa, beleza cara, depois a gente ve isso")]:
+        res, ms = ctx.do_prompt(prompt, addressed=False)
+        ctx.record(cid, "chatter_guard", prompt, res.get("tier") == "local_chatter", ms, f"tier={res.get('tier')}")
+
+    res49, ms49 = ctx.do_prompt("Clica naquele negocio de deletar")
+    ok49 = bool(res49.get("needs_confirmation")) and not ctx.srv.get_state().get("deleteClicked")
+    ctx.record("T49", "cloud_planner", "Cloud pick of a destructive button still asks first", ok49, ms49, f"res={res49.get('reason')}")
+    ctx.eng.pending_confirmation = None
+    res50, ms50 = ctx.do_prompt("Clica no negocio de filtrar as coisas")
+    time.sleep(0.2)
+    ok50 = bool(ctx.srv.get_state().get("filterOpen")) and res50.get("tier") == "id_llm"
+    ctx.record("T50", "cloud_planner", "Clica no negocio de filtrar as coisas", ok50, ms50, f"tier={res50.get('tier')}")
 
     for cid, prompt, exp_act in [("T34", "Fecha essa aba", "close_tab"), ("T35", "Rola pra baixo", "scroll")]:
         t0 = time.perf_counter()
         r = match_reflex(prompt, addressed=True, active_is_browser=True)
         ms = (time.perf_counter() - t0) * 1000.0
         ctx.record(cid, "fast_reflex", prompt, bool(r and r.action == exp_act), ms, f"action={r.action if r else None}")
-
-    t0 = time.perf_counter()
-    pick36 = ctx.eng._ollama_pick_id("Opa, beleza cara, depois a gente ve isso", "Opa, beleza cara, depois a gente ve isso", snap26, [], admitted_command=False)
-    ms36 = (time.perf_counter() - t0) * 1000.0
-    ctx.record("T36", "chatter_guard", "Opa, beleza cara, depois a gente ve isso", bool(pick36 and pick36.get("kind") == "chatter"), ms36, f"llm={pick36}")
-    return snap26
 
 
 def _install_context_hooks(ctx: MatrixCtx, ws1_default_view: dict[str, str]) -> None:
@@ -733,7 +734,7 @@ def _run_followup_and_steering_cases(ctx: MatrixCtx, ws1_default_view: dict[str,
     ctx.record("T45", "natural_ptbr", "Bare numbers '467 e 611' + 'Vai lá no search e procura 1406'", ok45, ms45a + ms45b, f"opened={sorted(opened45)} search={st45.get('search')!r}")
 
 
-def _run_earcon_and_speed_cases(ctx: MatrixCtx, snap26: UISnapshot) -> None:
+def _run_earcon_and_speed_cases(ctx: MatrixCtx) -> None:
     ctx.srv.view = "t3"
     ctx.reload_page()
     ctx.clear_clipboard()
@@ -754,11 +755,9 @@ def _run_earcon_and_speed_cases(ctx: MatrixCtx, snap26: UISnapshot) -> None:
     ok47 = all([not w_played, not s_played, a1, not a2, earcons.get_play_count() == 1])
     ctx.record("T47", "earcon_assertive", "Silent working/step cues + cooldown blocks double chimes", ok47, ms47, f"w={w_played} s={s_played} a1={a1} a2={a2} cnt={earcons.get_play_count()}")
 
-    t0 = time.perf_counter()
-    pick48 = ctx.eng._ollama_pick_id("Beleza mano, valeu!", "Beleza mano, valeu!", snap26, [], admitted_command=False)
-    ms48 = (time.perf_counter() - t0) * 1000.0
-    ok48 = bool(pick48 and pick48.get("kind") == "chatter") and ms48 < 500.0
-    ctx.record("T48", "speed_target", "Warm Tier-1 GPU chatter guard < 500ms", ok48, ms48, f"ms={round(ms48,1)} llm={pick48}")
+    res48, ms48 = ctx.do_prompt("Beleza mano, valeu!", addressed=False)
+    ok48 = res48.get("tier") == "local_chatter" and ms48 < 500.0
+    ctx.record("T48", "speed_target", "Room talk is dropped locally in < 500ms", ok48, ms48, f"tier={res48.get('tier')}")
 
 
 def _run_all_categories(ctx: MatrixCtx) -> None:
@@ -766,14 +765,14 @@ def _run_all_categories(ctx: MatrixCtx) -> None:
     _run_pr_goal_cases(ctx)
     _run_overlay_and_cancel_cases(ctx)
     _run_dictation_and_browser_cases(ctx)
-    snap26 = _run_safety_and_chatter_cases(ctx)
+    _run_safety_and_chatter_cases(ctx)
 
     ws1_default_view = {"view": "ws1_terminal"}
     _install_context_hooks(ctx, ws1_default_view)
     try:
         _run_session_memory_cases(ctx, ws1_default_view)
         _run_followup_and_steering_cases(ctx, ws1_default_view)
-        _run_earcon_and_speed_cases(ctx, snap26)
+        _run_earcon_and_speed_cases(ctx)
     finally:
         ctx.eng.context_info_fn = None
         ctx.eng.context_switcher = None
@@ -787,6 +786,7 @@ def run_matrix() -> int:
     xvfb: sp.Popen | None = None
     chrome: sp.Popen | None = None
     eng = HandsEngine(start_ui_index=False)
+    eng.planner.warm()
     eng.memory = SessionMemory(load_persisted=False)
     results: list[dict] = []
 

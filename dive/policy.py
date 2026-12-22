@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 STATE_DIR = Path(
     os.environ.get("BRONTES_DIVE_STATE", Path.home() / ".local" / "state" / "brontes-dive")
@@ -103,6 +105,45 @@ SAFE_ACTIONS = frozenset(
     }
 )
 
+# Screens that never leave the machine, not even as control labels.
+CLOUD_DENIED_HOSTS = (
+    "accounts.google.com",
+    "myaccount.google.com",
+    "mail.google.com",
+    "vault.bitwarden.com",
+    "1password.com",
+    "dashlane.com",
+    "stripe.com",
+    "paypal.com",
+    "nubank.com.br",
+    "itau.com.br",
+    "bradesco.com.br",
+    "bb.com.br",
+    "santander.com.br",
+    "inter.co",
+    "btgpactual.com",
+    "xp.com.br",
+    "web.whatsapp.com",
+    "web.telegram.org",
+)
+CLOUD_DENIED_WINDOW_RE = re.compile(
+    r"\b(?:1password|bitwarden|keepassxc?|dashlane|proton\s?pass|seahorse|pinentry|gcr-prompter|polkit|"
+    r"gmail|whatsapp|telegram|paypal|nubank|ita[uú]|bradesco|santander|btg|banco\s+(?:do\s+brasil|inter)|"
+    r"internet\s+banking)\b",
+    re.IGNORECASE,
+)
+BROWSER_WINDOW_RE = re.compile(r"helium|chrom|firefox|zen|brave", re.IGNORECASE)
+SECRET_FIELD_RE = re.compile(
+    r"\b(?:password|passwd|passphrase|passcode|senha|otp|2fa|totp|mfa|cvv|cvc|pin\s?code|(?:c[oó]digo|digite|enter|seu|your)\s+(?:o\s+)?pin|"
+    r"verification\s+code|c[oó]digo\s+de\s+(?:verifica[cç][aã]o|seguran[cç]a)|"
+    r"(?-i:PIN)|pin[\s:]+(?:(?:e|and)\s+\w+\s+|is\s+)?\d{3,}|card\s+number|n[uú]mero\s+do\s+cart[aã]o|api\s?key|secret\s?key|access\s+token)\b",
+    re.IGNORECASE,
+)
+SECRET_VALUE_RE = re.compile(
+    r"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[abprs]|AKIA|AIza|eyJ)[-_A-Za-z0-9]{12,}|\b[A-Fa-f0-9]{32,}\b"
+)
+SECRET_LABEL_MAX = 40
+
 
 @dataclass(frozen=True)
 class ResolvedControl:
@@ -177,6 +218,57 @@ def evaluate_policy(
         return PolicyDecision("run", "safe_local_action")
 
     return PolicyDecision("confirm", f"Confirmar ação '{action}'")
+
+
+def cloud_block_reason(window_class: str, window_title: str, tab_url: str) -> str:
+    """Return PT-BR overlay text when this window may not be described to a cloud model."""
+    host = (urlsplit(tab_url).hostname or "").lower() if tab_url else ""
+    denied_host = any(host == h or host.endswith(f".{h}") or h in window_class.lower() for h in CLOUD_DENIED_HOSTS)
+    # A title names the page only in a browser that did not report its URL. Editors put any topic there.
+    title = window_title if not host and BROWSER_WINDOW_RE.search(window_class) else ""
+    if denied_host or CLOUD_DENIED_WINDOW_RE.search(f"{window_class} {title}"):
+        return "Tela sensível; nada foi enviado à nuvem"
+    return ""
+
+
+def _secret_labels(controls: Any) -> list[Any]:
+    return [c for c in controls if len(c.label) <= SECRET_LABEL_MAX and SECRET_FIELD_RE.search(c.label)]
+
+
+def has_secret_field(controls: Any) -> bool:
+    return bool(_secret_labels(controls))
+
+
+def cloud_safe_controls(controls: list[Any], screen: Any) -> list[Any]:
+    """Keep controls that may be named to a cloud model.
+
+    Drops other sensitive tabs and windows, plus OCR text that names a secret or sits on or just
+    below such a label anywhere on `screen`, where a revealed value would be read.
+    """
+    fields = _secret_labels(screen)
+
+    def safe(ctrl: Any) -> bool:
+        if ctrl.surface in ("browser_tabs", "desktop") and cloud_block_reason(ctrl.app, ctrl.label, ctrl.href):
+            return False
+        if ctrl.surface == "browser_tabs" and CLOUD_DENIED_WINDOW_RE.search(ctrl.label):
+            return False
+        if not ctrl.source.startswith("ocr"):
+            return True
+        near = any(-24 <= ctrl.y - f.y <= f.height + 72 and abs(ctrl.x - f.x) <= 640 for f in fields)
+        return not near and not SECRET_FIELD_RE.search(ctrl.label)
+
+    return [c for c in controls if safe(c)]
+
+
+def cloud_safe_text(window_class: str, text: str) -> bool:
+    """True when a remembered command may be repeated to the cloud from another screen."""
+    return not (CLOUD_DENIED_WINDOW_RE.search(f"{window_class} {text}") or SECRET_FIELD_RE.search(text))
+
+
+def redact_for_cloud(text: str) -> str:
+    """Remove token-like values plus the query and fragment of every URL."""
+    text = re.sub(r"(https?://[^\s?#|\"]+)[?#][^\s|\"]*", r"\1", text)
+    return SECRET_VALUE_RE.sub("[redacted]", text)
 
 
 class Ledger:

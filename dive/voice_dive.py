@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from earcons import play as play_earcon
 from hands_cli import DEFAULT_SOCK as HANDS_SOCK
 from hands_cli import rpc as hands_rpc
+from hands_cli import send_socket_rpc
 from policy import Ledger
 from reflex import fold, strip_wake_word
 from session_memory import parse_steering_cue
@@ -596,6 +597,7 @@ class VoiceDive:
         self._utt_seq = 0
         self._last_interrupt_t = 0.0
         self._last_accepted_cmd_t = 0.0
+        self._last_warm_t = float("-inf")
 
         # Live UI snapshot state
         self.audio_level = 0.0
@@ -930,6 +932,8 @@ class VoiceDive:
             return
         addressed, cleaned = strip_wake_word(text)
         active_text = cleaned if addressed else text
+        if addressed:
+            self._warm_planner(time.monotonic())
         if fold(active_text).lower().strip(" .,!?;:") in INTERRUPT_WORDS:
             self._partial_preview = ""
             self._fire_instant_interrupt(uid, text)
@@ -1006,6 +1010,15 @@ class VoiceDive:
         if write_disk:
             st.last_disk_t = now
 
+    def _warm_planner(self, now: float) -> None:
+        """Boot the cloud planner off the capture thread while the user is still speaking."""
+        if now - self._last_warm_t < 60.0 or not HANDS_SOCK.exists():
+            return
+        self._last_warm_t = now
+        threading.Thread(
+            target=send_socket_rpc, args=({"cmd": "warm"}, HANDS_SOCK, 5.0), daemon=True, name="brontes-warm"
+        ).start()
+
     def _handle_speech_frame(self, st: _CaptureState, frame: bytes) -> None:
         if not st.in_speech:
             st.in_speech = True
@@ -1018,6 +1031,8 @@ class VoiceDive:
             st.silence_frames = 0
             st.speech_frames = 0
             st.last_partial_t = time.monotonic()
+            if self.always_awake or st.last_partial_t <= self.awake_until:
+                self._warm_planner(st.last_partial_t)
         st.speech_buf.extend(frame)
         st.speech_frames += 1
         st.silence_frames = 0

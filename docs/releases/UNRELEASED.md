@@ -4,6 +4,12 @@
 
 ## Changes
 
+- Dive plans, picks controls and reads screenshots through the signed-in `claude`
+  CLI instead of local Ollama and llama.cpp models. If the network, the login or
+  the included allowance fails, Dive warns you and does nothing. Remove the
+  `brontes-ollama` and `brontes-fast-llm` user units and reload the Dive browser
+  extension. Whisper still runs locally
+  while voice mode is on.
 - Chromium starts without automation or remote debugging flags. Watch and Control
   keep the same browser open without reloading tabs. Recreate legacy debugging
   sessions before takeover. The `browser devtools-mcp` command now serves Brontes
