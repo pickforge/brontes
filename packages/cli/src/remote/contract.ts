@@ -27,12 +27,20 @@ export const MAX_JSON_BODY_BYTES = 16 * 1024;
 export const MAX_WS_TEXT_BYTES = 16 * 1024;
 export const CLIENT_HEARTBEAT_TIMEOUT_MS = 30_000;
 export const LEASE_SAFETY_MARGIN_MS = 5_000;
-export const DEFAULT_JPEG_QUALITY = 72;
+export const DEFAULT_JPEG_QUALITY = 86;
 export const MIN_JPEG_QUALITY = 30;
 export const MAX_JPEG_QUALITY = 95;
 export const DEFAULT_STREAM_FPS = 12;
 export const MIN_STREAM_FPS = 1;
-export const MAX_STREAM_FPS = 20;
+export const MAX_STREAM_FPS = 30;
+
+export const REMOTE_EMBED_MODES = ["auto", "t3", "direct"] as const;
+export type RemoteEmbedMode = (typeof REMOTE_EMBED_MODES)[number];
+
+/** Detect when the CLI runs inside a T3 Code agent environment. */
+export function detectT3Environment(env: EnvLike = process.env): boolean {
+  return Boolean(env.T3_ACP_MCP_ENDPOINT || env.T3_BOOT_SERVICE_UNIT || env.T3_ACP_MCP_NODE);
+}
 
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
@@ -114,12 +122,14 @@ export interface RemoteSessionSummary {
 
 export type RemoteInputAction =
   | { kind: "move"; x: number; y: number }
+  | { kind: "mouseDown"; x: number; y: number; button?: number }
+  | { kind: "mouseUp"; x: number; y: number; button?: number }
   | { kind: "click"; x: number; y: number; button?: number }
   | { kind: "doubleClick"; x: number; y: number; button?: number }
   | { kind: "scroll"; deltaX: number; deltaY: number; x?: number; y?: number }
   | { kind: "drag"; fromX: number; fromY: number; toX: number; toY: number; button?: number; durationMs?: number }
   | { kind: "typeText"; text: string }
-  | { kind: "paste"; text: string }
+  | { kind: "paste"; text: string; preserveTrailingNewline?: boolean }
   | { kind: "pressKey"; key: string };
 
 export function remoteStatePath(env: EnvLike = process.env): string {
@@ -210,10 +220,10 @@ export function unpackBinaryJpegFrame(buf: Buffer): {
 }
 
 /** Validate and normalize remote text/paste payload. Rejects NUL, disallowed control chars, and oversize text. */
-export function validateRemoteText(raw: unknown): string | undefined {
+export function validateRemoteText(raw: unknown, preserveTrailingNewline = false): string | undefined {
   if (typeof raw !== "string" || raw.length === 0) return undefined;
   const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const trimmed = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+  const trimmed = !preserveTrailingNewline && normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
   if (trimmed.length === 0 || [...trimmed].length > MAX_PASTE_CHARS) return undefined;
   for (let i = 0; i < trimmed.length; i++) {
     const code = trimmed.charCodeAt(i);

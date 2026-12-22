@@ -46,6 +46,50 @@
   }
 }
 
+/* T3 Code ServerBrowser screencast-safe mode: zero CSS transitions/animations so Chromium never trips the 0.5x motion blur downgrade */
+body[data-render="screencast"] {
+  --duration-press: 0ms;
+  --duration-state: 0ms;
+  --duration-panel: 0ms;
+}
+
+body[data-render="screencast"] *,
+body[data-render="screencast"] *::before,
+body[data-render="screencast"] *::after {
+  transition-duration: 0ms !important;
+  animation: none !important;
+}
+
+body[data-render="screencast"] #pulse-ring {
+  display: none !important;
+}
+
+body[data-render="screencast"] #stage {
+  padding: 4px 4px 2px;
+}
+
+body[data-render="screencast"] .dock-gutter {
+  padding: 4px 8px 6px;
+}
+
+.ime-sink {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  resize: none;
+  overflow: hidden;
+  caret-color: transparent;
+  background: transparent;
+  color: transparent;
+}
+
 * { box-sizing: border-box; }
 
 input, textarea {
@@ -833,6 +877,20 @@ body[data-mode="control"] .mode-indicator {
   font-size: 13px;
   color: var(--color-muted);
   text-align: center;
+}
+
+@media (max-height: 440px) {
+  #stage {
+    padding: 2px 4px 2px;
+  }
+  .dock-gutter {
+    padding: 4px 6px 6px;
+    gap: 6px;
+  }
+  .float-plate {
+    min-height: var(--target-min);
+    padding: 4px 10px;
+  }
 }
 
 /* Responsive compact steps: preserve 48x48 targets and zero sideways scroll at 360px */

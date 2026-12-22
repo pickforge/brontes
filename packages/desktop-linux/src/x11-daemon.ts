@@ -63,6 +63,7 @@ export interface X11DaemonWindow {
 
 export interface X11DaemonResponse {
   ok: boolean;
+  keepAlive?: boolean;
   error?: string;
   code?: string;
   width?: number;
@@ -101,7 +102,13 @@ export type X11DaemonRequest =
   | { op: "windows" }
   | { op: "digest" }
   | { op: "screenshot" }
-  | { op: "frameJpeg"; quality?: number; maxWidth?: number; sinceDamageSeq?: number }
+  | {
+      op: "frameJpeg";
+      quality?: number;
+      maxWidth?: number;
+      sinceDamageSeq?: number;
+      chroma444?: boolean;
+    }
   | { op: "releaseAll" }
   | {
       op: "waitStable";
@@ -112,6 +119,8 @@ export type X11DaemonRequest =
     }
   | { op: "waitChanged"; baselineDigest: string; timeoutMs: number }
   | { op: "move"; x: number; y: number }
+  | { op: "mouseDown"; x: number; y: number; button?: number }
+  | { op: "mouseUp"; x: number; y: number; button?: number }
   | { op: "click"; x: number; y: number; button?: number }
   | { op: "doubleClick"; x: number; y: number; button?: number; intervalMs?: number }
   | { op: "scroll"; deltaX: number; deltaY: number; x?: number; y?: number }
@@ -190,16 +199,20 @@ async function openVerifiedDaemonDir(socketDir: string): Promise<DirHandle | und
   }
 }
 
-/** Send one NDJSON RPC and distinguish pre-write unavailability from unknown post-write outcomes. */
-export async function callX11DaemonSocket(
+async function callX11DaemonSocketByDeadline(
   socketDir: string,
   request: X11DaemonRequest,
-  opts: X11DaemonRequestOptions = {},
+  deadlineMs: number,
+  signal?: AbortSignal,
 ): Promise<X11DaemonCallResult> {
-  if (opts.signal?.aborted) return { status: "unavailable" };
+  if (signal?.aborted || Date.now() >= deadlineMs) return { status: "unavailable" };
   const dir = await openVerifiedDaemonDir(socketDir);
   if (dir === undefined) return { status: "unavailable" };
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
+  const remaining = deadlineMs - Date.now();
+  if (signal?.aborted || remaining <= 0) {
+    await dir.close().catch(() => {});
+    return { status: "unavailable" };
+  }
   return new Promise((resolve) => {
     const socket = net.connect(dir.resolve(X11_DAEMON_SOCKET_NAME));
     let settled = false;
@@ -210,7 +223,7 @@ export async function callX11DaemonSocket(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      opts.signal?.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", onAbort);
       socket.destroy();
       void dir.close().catch(() => {});
       resolve(result);
@@ -219,11 +232,11 @@ export async function callX11DaemonSocket(
       finish(wrote ? { status: "unknown", reason } : { status: "unavailable" });
     };
     const onAbort = (): void => failAfterOrBefore("cancelled");
-    const timer = setTimeout(() => failAfterOrBefore("timed out"), Math.max(1, timeoutMs));
-    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => failAfterOrBefore("timed out"), Math.max(1, remaining));
+    signal?.addEventListener("abort", onAbort, { once: true });
     socket.once("connect", () => {
       void dir.close().catch(() => {});
-      if (opts.signal?.aborted) {
+      if (signal?.aborted || Date.now() >= deadlineMs) {
         finish({ status: "unavailable" });
         return;
       }
@@ -253,6 +266,16 @@ export async function callX11DaemonSocket(
   });
 }
 
+/** Send one NDJSON RPC and distinguish pre-write unavailability from unknown post-write outcomes. */
+export function callX11DaemonSocket(
+  socketDir: string,
+  request: X11DaemonRequest,
+  opts: X11DaemonRequestOptions = {},
+): Promise<X11DaemonCallResult> {
+  const deadlineMs = Date.now() + (opts.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS);
+  return callX11DaemonSocketByDeadline(socketDir, request, deadlineMs, opts.signal);
+}
+
 /** Convenience wrapper for idempotent read-only RPCs (`ping`, `screenshot`, `digest`, `windows`). */
 export async function requestX11DaemonSocket(
   socketDir: string,
@@ -261,6 +284,274 @@ export async function requestX11DaemonSocket(
 ): Promise<X11DaemonResponse | undefined> {
   const result = await callX11DaemonSocket(socketDir, request, opts);
   return result.status === "ok" ? result.response : undefined;
+}
+
+const IDEMPOTENT_READ_OPS = new Set<X11DaemonRequest["op"]>(["frameJpeg", "ping", "size", "digest"]);
+
+const POOL_IDLE_MS = 15_000;
+
+class PersistentX11Connection {
+  private socket?: net.Socket;
+  private chunks: Buffer[] = [];
+  private totalBytes = 0;
+  private tail: Promise<void> = Promise.resolve();
+  private idleTimer?: NodeJS.Timeout;
+  private closed = false;
+  private confirmedKeepAlive = false;
+  private singleShotMode = false;
+
+  constructor(private readonly socketDir: string) {}
+
+  close(): void {
+    this.closed = true;
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+    this.dropSocket();
+  }
+
+  private dropSocket(): void {
+    const sock = this.socket;
+    this.socket = undefined;
+    this.chunks = [];
+    this.totalBytes = 0;
+    if (sock !== undefined && !sock.destroyed) sock.destroy();
+  }
+
+  private armIdle(): void {
+    if (this.idleTimer !== undefined) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.dropSocket();
+    }, POOL_IDLE_MS);
+    this.idleTimer.unref();
+  }
+
+  call(request: X11DaemonRequest, opts: X11DaemonRequestOptions = {}): Promise<X11DaemonCallResult> {
+    const deadlineMs = Date.now() + (opts.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS);
+    const run = this.tail.then(() => this.callSerialized(request, deadlineMs, opts.signal));
+    this.tail = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
+
+  private isReusableSocket(sock: net.Socket | undefined): sock is net.Socket {
+    if (this.singleShotMode || sock === undefined || sock.destroyed) return false;
+    return sock.writable && sock.readable && !sock.readableEnded && !sock.writableEnded;
+  }
+
+  private async ensureSocket(deadlineMs: number, signal?: AbortSignal): Promise<net.Socket | undefined> {
+    if (this.closed || signal?.aborted || Date.now() >= deadlineMs) return undefined;
+    if (this.isReusableSocket(this.socket)) return this.socket;
+    this.dropSocket();
+    const dir = await openVerifiedDaemonDir(this.socketDir);
+    if (dir === undefined) return undefined;
+    const remaining = deadlineMs - Date.now();
+    if (this.closed || signal?.aborted || remaining <= 0) {
+      await dir.close().catch(() => {});
+      return undefined;
+    }
+    return this.connectSocket(dir, remaining, signal);
+  }
+
+  private connectSocket(
+    dir: DirHandle,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<net.Socket | undefined> {
+    return new Promise((resolve) => {
+      const sock = net.connect(dir.resolve(X11_DAEMON_SOCKET_NAME));
+      let settled = false;
+      const done = (val: net.Socket | undefined): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        void dir.close().catch(() => {});
+        if (val === undefined) sock.destroy();
+        resolve(val);
+      };
+      const onAbort = (): void => done(undefined);
+      const timer = setTimeout(() => done(undefined), Math.max(1, timeoutMs));
+      signal?.addEventListener("abort", onAbort, { once: true });
+      sock.once("connect", () => {
+        if (this.closed || signal?.aborted) {
+          done(undefined);
+          return;
+        }
+        this.bindSocketLifecycle(sock);
+        done(sock);
+      });
+      sock.once("error", () => done(undefined));
+    });
+  }
+
+  private bindSocketLifecycle(sock: net.Socket): void {
+    this.socket = sock;
+    this.chunks = [];
+    this.totalBytes = 0;
+    const onPeerEnd = (): void => {
+      if (this.socket === sock) this.dropSocket();
+    };
+    sock.once("end", onPeerEnd);
+    sock.once("close", onPeerEnd);
+    sock.on("error", () => {
+      if (this.socket === sock) this.dropSocket();
+    });
+  }
+
+  private async retryFreshRead(
+    request: X11DaemonRequest,
+    deadlineMs: number,
+    signal?: AbortSignal,
+  ): Promise<X11DaemonCallResult> {
+    this.dropSocket();
+    const fresh = await this.ensureSocket(deadlineMs, signal);
+    if (fresh === undefined) return { status: "unavailable" };
+    return this.exchangeOnSocket(fresh, request, deadlineMs, signal);
+  }
+
+  private async callSerialized(
+    request: X11DaemonRequest,
+    deadlineMs: number,
+    signal?: AbortSignal,
+  ): Promise<X11DaemonCallResult> {
+    if (this.closed || signal?.aborted || Date.now() >= deadlineMs) return { status: "unavailable" };
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+    if (this.singleShotMode) {
+      return callX11DaemonSocketByDeadline(this.socketDir, request, deadlineMs, signal);
+    }
+    const reused = this.isReusableSocket(this.socket);
+    const sock = await this.ensureSocket(deadlineMs, signal);
+    if (sock === undefined) return { status: "unavailable" };
+
+    let result = await this.exchangeOnSocket(sock, request, deadlineMs, signal);
+    if (reused && result.status !== "ok" && IDEMPOTENT_READ_OPS.has(request.op)) {
+      result = await this.retryFreshRead(request, deadlineMs, signal);
+    }
+    if (result.status === "ok" && this.socket !== undefined) this.armIdle();
+    return result;
+  }
+
+  private consumeLineFromChunks(chunk: Buffer): { line?: string; overflow: boolean } {
+    this.totalBytes += chunk.length;
+    if (this.totalBytes > MAX_RESPONSE_BYTES) return { overflow: true };
+    const nlInChunk = chunk.indexOf(10);
+    this.chunks.push(chunk);
+    if (nlInChunk === -1) return { overflow: false };
+    const merged = this.chunks.length === 1 ? this.chunks[0]! : Buffer.concat(this.chunks, this.totalBytes);
+    const lineEnd = this.totalBytes - chunk.length + nlInChunk;
+    const line = merged.subarray(0, lineEnd).toString("utf8");
+    const rest = lineEnd + 1 < merged.length ? merged.subarray(lineEnd + 1) : undefined;
+    this.chunks = rest === undefined ? [] : [rest];
+    this.totalBytes = rest?.length ?? 0;
+    return { line, overflow: false };
+  }
+
+  private exchangeOnSocket(
+    sock: net.Socket,
+    request: X11DaemonRequest,
+    deadlineMs: number,
+    signal?: AbortSignal,
+  ): Promise<X11DaemonCallResult> {
+    const remaining = deadlineMs - Date.now();
+    if (signal?.aborted || remaining <= 0 || sock.destroyed) {
+      return Promise.resolve({ status: "unavailable" });
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let wrote = false;
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        sock.off("data", onData);
+        sock.off("error", onErr);
+        sock.off("close", onClose);
+      };
+      const finish = (result: X11DaemonCallResult, keepAlive: boolean): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (!keepAlive) this.dropSocket();
+        resolve(result);
+      };
+      const fail = (reason: string): void => {
+        finish(wrote ? { status: "unknown", reason } : { status: "unavailable" }, false);
+      };
+      const onAbort = (): void => fail("cancelled");
+      const onErr = (): void => fail("socket error");
+      const onClose = (): void => fail("socket closed");
+      const onData = (chunk: Buffer): void => {
+        const parsed = this.consumeLineFromChunks(chunk);
+        if (parsed.overflow) {
+          fail("response too large");
+          return;
+        }
+        if (parsed.line === undefined) return;
+        try {
+          const response = JSON.parse(parsed.line) as X11DaemonResponse;
+          if (response.keepAlive === true) {
+            this.confirmedKeepAlive = true;
+          } else if (!this.confirmedKeepAlive) {
+            this.singleShotMode = true;
+          }
+          finish({ status: "ok", response }, response.keepAlive === true && !this.singleShotMode);
+        } catch {
+          fail("invalid reply");
+        }
+      };
+      const timer = setTimeout(() => fail("timed out"), Math.max(1, remaining));
+      signal?.addEventListener("abort", onAbort, { once: true });
+      sock.on("data", onData);
+      sock.once("error", onErr);
+      sock.once("close", onClose);
+      if (signal?.aborted || Date.now() >= deadlineMs) {
+        finish({ status: "unavailable" }, false);
+        return;
+      }
+      wrote = true;
+      sock.write(`${JSON.stringify(request)}\n`);
+    });
+  }
+}
+
+/**
+ * Pool of keep-alive Unix socket connections to per-session Rust X11 daemons.
+ * Eliminates per-frame/per-input `connect()`/`accept()` churn on the Remote Hub hot path.
+ */
+export class X11DaemonPool {
+  private readonly conns = new Map<string, PersistentX11Connection>();
+
+  call(
+    socketDir: string,
+    request: X11DaemonRequest,
+    opts: X11DaemonRequestOptions = {},
+  ): Promise<X11DaemonCallResult> {
+    let conn = this.conns.get(socketDir);
+    if (conn === undefined) {
+      conn = new PersistentX11Connection(socketDir);
+      this.conns.set(socketDir, conn);
+    }
+    return conn.call(request, opts);
+  }
+
+  drop(socketDir: string): void {
+    const conn = this.conns.get(socketDir);
+    if (conn !== undefined) {
+      conn.close();
+      this.conns.delete(socketDir);
+    }
+  }
+
+  closeAll(): void {
+    for (const conn of this.conns.values()) conn.close();
+    this.conns.clear();
+  }
 }
 
 /** Start the persistent Rust X11 daemon for one session, or return undefined when unavailable. */

@@ -30,7 +30,8 @@ export interface WsHubContext {
   fetchJpeg(
     sessionId: string,
     env: EnvLike,
-    params: { quality: number; maxWidth?: number; sinceDamageSeq?: number },
+    params: { quality: number; maxWidth?: number; sinceDamageSeq?: number; chroma444?: boolean },
+    sessionRecord?: SessionRecord,
   ): Promise<X11DaemonResponse | undefined>;
   broadcastState(sessionId: string): void;
   parseInputAction(raw: unknown): RemoteInputAction | undefined;
@@ -39,6 +40,8 @@ export interface WsHubContext {
 interface ClientStreamConfig {
   maxWidth: number;
   quality: number;
+  minQuality: number;
+  chroma444: boolean;
   fps: number;
   paused: boolean;
 }
@@ -55,17 +58,25 @@ class SessionSocketHandler {
   private closed = false;
   private streamTimer?: NodeJS.Timeout;
   private authDeadline?: NodeJS.Timeout;
+  private settleTimer?: NodeJS.Timeout;
+  private inputPumpFast?: NodeJS.Timeout;
   private inFlightFrame = false;
   private inputQueue: Promise<void> = Promise.resolve();
   private pendingInputs = 0;
   private daemonIncompatibleNotified = false;
   private lastDamageSeq?: number;
+  private streamEpoch = 0;
   private frameSeq = 0;
   private lastAckedFrameSeq = 0;
+  private slowStreak = 0;
+  private lastSentQuality = DEFAULT_JPEG_QUALITY;
   private adaptiveQuality = DEFAULT_JPEG_QUALITY;
+  private cachedSession?: { record: SessionRecord; env: EnvLike; checkedAt: number };
   private config: ClientStreamConfig = {
-    maxWidth: 960,
+    maxWidth: 1280,
     quality: DEFAULT_JPEG_QUALITY,
+    minQuality: 58,
+    chroma444: true,
     fps: DEFAULT_STREAM_FPS,
     paused: false,
   };
@@ -107,6 +118,8 @@ class SessionSocketHandler {
     this.closed = true;
     if (this.streamTimer !== undefined) clearInterval(this.streamTimer);
     if (this.authDeadline !== undefined) clearTimeout(this.authDeadline);
+    if (this.settleTimer !== undefined) clearTimeout(this.settleTimer);
+    if (this.inputPumpFast !== undefined) clearTimeout(this.inputPumpFast);
     this.ctx.sessionViewers.get(this.sessionId)?.delete(this.ws);
     if (this.ctx.control.isController(this.sessionId, this.controllerId)) {
       void this.ctx.control.release({
@@ -119,11 +132,25 @@ class SessionSocketHandler {
 
   private reschedule(): void {
     if (this.streamTimer !== undefined) clearInterval(this.streamTimer);
-    const intervalMs = Math.max(50, Math.round(1000 / this.config.fps));
+    const intervalMs = Math.max(33, Math.round(1000 / this.config.fps));
     this.streamTimer = setInterval(() => {
       void this.pumpFrame();
     }, intervalMs);
     this.streamTimer.unref();
+  }
+
+  private async resolveRunningSession(force = false): Promise<{ record: SessionRecord; env: EnvLike } | undefined> {
+    const now = Date.now();
+    if (!force && this.cachedSession !== undefined && now - this.cachedSession.checkedAt < 500) {
+      return this.cachedSession;
+    }
+    const loaded = await this.ctx.loadRunningSession(this.sessionId);
+    if (loaded === undefined) {
+      this.cachedSession = undefined;
+      return undefined;
+    }
+    this.cachedSession = { ...loaded, checkedAt: now };
+    return this.cachedSession;
   }
 
   private async startStreaming(): Promise<void> {
@@ -133,19 +160,21 @@ class SessionSocketHandler {
       this.ctx.sessionViewers.set(this.sessionId, set);
     }
     set.add(this.ws);
-    const loaded = await this.ctx.loadRunningSession(this.sessionId);
+    const loaded = await this.resolveRunningSession(true);
     if (loaded === undefined) {
       this.sendEvent({ type: "sessionEnded", reason: "gone" });
       this.ws.close(4003, "Session not found");
       return;
     }
     const snap = this.ctx.control.snapshot(this.sessionId);
+    const isAndroid = loaded.record.type === "android";
     this.sendEvent({
       type: "hello",
       sessionId: this.sessionId,
+      surfaceKind: isAndroid ? "android" : "desktop",
       title: loaded.record.title ?? null,
-      width: loaded.record.desktop?.width ?? 1280,
-      height: loaded.record.desktop?.height ?? 800,
+      width: loaded.record.desktop?.width ?? (isAndroid ? 1080 : 1280),
+      height: loaded.record.desktop?.height ?? (isAndroid ? 2400 : 800),
       hasControl: snap.hasControl,
       generation: snap.generation,
       controllerDevice: snap.controllerDevice,
@@ -155,27 +184,65 @@ class SessionSocketHandler {
     this.reschedule();
   }
 
+  private scheduleCrispSettle(): void {
+    if (this.settleTimer !== undefined) clearTimeout(this.settleTimer);
+    if (this.lastSentQuality >= this.config.quality) return;
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = undefined;
+      if (this.closed || this.config.paused) return;
+      this.adaptiveQuality = this.config.quality;
+      this.streamEpoch += 1;
+      this.lastDamageSeq = undefined;
+      void this.pumpFrame();
+    }, 240);
+    this.settleTimer.unref();
+  }
+
+  private schedulePostInputPump(): void {
+    if (this.inputPumpFast !== undefined || this.inFlightFrame) return;
+    this.inputPumpFast = setTimeout(() => {
+      this.inputPumpFast = undefined;
+      void this.pumpFrame();
+    }, 18);
+    this.inputPumpFast.unref();
+  }
+
   private async pumpFrame(): Promise<void> {
     if (this.closed || this.principal === undefined || this.config.paused || this.inFlightFrame) return;
     if (this.ws.readyState !== WebSocket.OPEN) return;
-    if (this.ws.bufferedAmount > 256 * 1024 || this.frameSeq - this.lastAckedFrameSeq > 3) {
-      this.adaptiveQuality = Math.max(MIN_JPEG_QUALITY, this.adaptiveQuality - 8);
+    if (this.ws.bufferedAmount > 512 * 1024 || this.frameSeq - this.lastAckedFrameSeq > 4) {
+      this.slowStreak += 1;
+      if (this.slowStreak >= 2) {
+        this.adaptiveQuality = Math.max(this.config.minQuality, this.adaptiveQuality - 6);
+      }
       return;
     }
     this.inFlightFrame = true;
     const startedAt = Date.now();
+    let retryEpoch = false;
     try {
-      await this.captureAndSend(startedAt);
+      retryEpoch = await this.captureAndSend(startedAt);
     } finally {
       this.inFlightFrame = false;
+    }
+    if (retryEpoch && !this.closed) {
+      queueMicrotask(() => {
+        void this.pumpFrame();
+      });
     }
   }
 
   private adjustQuality(elapsed: number): void {
     if (elapsed > 140) {
-      this.adaptiveQuality = Math.max(MIN_JPEG_QUALITY, this.adaptiveQuality - 6);
-    } else if (elapsed < 55 && this.adaptiveQuality < this.config.quality) {
-      this.adaptiveQuality = Math.min(this.config.quality, this.adaptiveQuality + 3);
+      this.slowStreak += 1;
+      if (this.slowStreak >= 2) {
+        this.adaptiveQuality = Math.max(this.config.minQuality, this.adaptiveQuality - 6);
+      }
+    } else {
+      this.slowStreak = 0;
+      if (elapsed < 70 && this.adaptiveQuality < this.config.quality) {
+        this.adaptiveQuality = Math.min(this.config.quality, this.adaptiveQuality + 4);
+      }
     }
   }
 
@@ -196,21 +263,31 @@ class SessionSocketHandler {
     );
   }
 
-  private async captureAndSend(startedAt: number): Promise<void> {
-    const loaded = await this.ctx.loadRunningSession(this.sessionId);
+  private async captureAndSend(startedAt: number): Promise<boolean> {
+    const loaded = await this.resolveRunningSession(false);
     if (loaded === undefined) {
       this.sendEvent({ type: "sessionEnded", reason: "gone" });
       await this.ctx.control.release({ sessionId: this.sessionId, reason: "session-ended" });
       this.ws.close(4003, "Session ended");
-      return;
+      return false;
     }
-    const resp = await this.ctx.fetchJpeg(this.sessionId, loaded.env, {
-      quality: Math.min(this.config.quality, this.adaptiveQuality),
-      maxWidth: this.config.maxWidth,
-      sinceDamageSeq: this.lastDamageSeq,
-    });
-    if (this.closed || this.ws.readyState !== WebSocket.OPEN) return;
+    const epoch = this.streamEpoch;
+    const targetQuality = Math.min(this.config.quality, this.adaptiveQuality);
+    const resp = await this.ctx.fetchJpeg(
+      this.sessionId,
+      loaded.env,
+      {
+        quality: targetQuality,
+        maxWidth: this.config.maxWidth,
+        sinceDamageSeq: this.lastDamageSeq,
+        chroma444: this.config.chroma444,
+      },
+      loaded.record,
+    );
+    if (this.closed || this.ws.readyState !== WebSocket.OPEN) return false;
     if (!resp?.ok) {
+      // Immediately drop cached session metadata so a vanished session closes on the next tick.
+      this.cachedSession = undefined;
       if (resp?.error && /unknown.*op|frameJpeg/i.test(resp.error) && !this.daemonIncompatibleNotified) {
         this.daemonIncompatibleNotified = true;
         this.sendEvent({
@@ -219,12 +296,19 @@ class SessionSocketHandler {
           error: "Sessão usa daemon antigo sem captura JPEG. Reinicie a sessão no Lab.",
         });
       }
-      return;
+      return false;
+    }
+    if (epoch !== this.streamEpoch) {
+      // Config/keyframe changed mid-flight; do not advance lastDamageSeq with stale settings.
+      return true;
     }
     if (resp.damageSeq !== undefined) this.lastDamageSeq = resp.damageSeq;
-    if (resp.unchanged === true || !resp.jpegBase64) return;
+    if (resp.unchanged === true || !resp.jpegBase64) return false;
+    this.lastSentQuality = targetQuality;
     this.sendJpegPacket(resp, loaded.record.desktop);
     this.adjustQuality(Date.now() - startedAt);
+    this.scheduleCrispSettle();
+    return false;
   }
 
   private onMessage(raw: RawData, isBinary: boolean): void {
@@ -305,15 +389,34 @@ class SessionSocketHandler {
   }
 
   private applyConfig(msg: Record<string, unknown>): void {
-    const wasPaused = this.config.paused;
+    const prev = this.config;
+    const nextQuality = clampInt(msg.quality, MIN_JPEG_QUALITY, MAX_JPEG_QUALITY, prev.quality);
+    const nextMaxWidth = clampInt(msg.maxWidth, 160, 3840, prev.maxWidth);
+    const nextChroma444 = typeof msg.chroma444 === "boolean" ? msg.chroma444 : prev.chroma444;
+    const nextMinQuality = clampInt(
+      msg.minQuality,
+      MIN_JPEG_QUALITY,
+      nextQuality,
+      Math.min(nextQuality, prev.minQuality),
+    );
+    const nextPaused = typeof msg.paused === "boolean" ? msg.paused : prev.paused;
     this.config = {
-      maxWidth: clampInt(msg.maxWidth, 160, 3840, this.config.maxWidth),
-      quality: clampInt(msg.quality, MIN_JPEG_QUALITY, MAX_JPEG_QUALITY, this.config.quality),
-      fps: clampInt(msg.fps, MIN_STREAM_FPS, MAX_STREAM_FPS, this.config.fps),
-      paused: typeof msg.paused === "boolean" ? msg.paused : this.config.paused,
+      maxWidth: nextMaxWidth,
+      quality: nextQuality,
+      minQuality: nextMinQuality,
+      chroma444: nextChroma444,
+      fps: clampInt(msg.fps, MIN_STREAM_FPS, MAX_STREAM_FPS, prev.fps),
+      paused: nextPaused,
     };
-    this.adaptiveQuality = Math.min(this.adaptiveQuality, this.config.quality);
-    if (msg.forceKeyframe === true || (wasPaused && !this.config.paused)) {
+    const qualityUpgraded =
+      nextQuality > prev.quality ||
+      nextMaxWidth > prev.maxWidth ||
+      (nextChroma444 && !prev.chroma444);
+    this.adaptiveQuality = qualityUpgraded
+      ? nextQuality
+      : Math.max(nextMinQuality, Math.min(this.adaptiveQuality, nextQuality));
+    if (msg.forceKeyframe === true || qualityUpgraded || (prev.paused && !nextPaused)) {
+      this.streamEpoch += 1;
       this.lastDamageSeq = undefined;
       this.lastAckedFrameSeq = this.frameSeq;
     }
@@ -359,6 +462,7 @@ class SessionSocketHandler {
         generation: result.generation,
         leaseExpiresInMs: result.leaseExpiresInMs,
       });
+      this.streamEpoch += 1;
       this.lastDamageSeq = undefined;
       this.lastAckedFrameSeq = this.frameSeq;
       void this.pumpFrame();
@@ -375,7 +479,8 @@ class SessionSocketHandler {
       this.sendEvent({ type: "ack", seq, ok: false, code: "INVALID_INPUT", error: "Ação inválida." });
       return;
     }
-    if (this.pendingInputs >= 32) {
+    const queueLimit = action.kind === "mouseUp" ? 40 : 32;
+    if (this.pendingInputs >= queueLimit) {
       this.sendEvent({ type: "ack", seq, ok: false, code: "INPUT_OVERFLOW", error: "Fila de entrada cheia." });
       return;
     }
@@ -394,9 +499,7 @@ class SessionSocketHandler {
         });
         this.sendEvent({ type: "ack", seq, ...res });
         if (res.ok) {
-          setTimeout(() => {
-            void this.pumpFrame();
-          }, 35).unref();
+          this.schedulePostInputPump();
         }
       })
       .catch(() => {})

@@ -1263,6 +1263,8 @@ function registerRemoteCommands(program: Command): void {
       .description("Mint a short-lived single-use launch URL for T3 Code or mobile browser")
       .option("--session <id>", "scope launch URL to one running session")
       .option("--port <port>", "loopback TCP port when starting the Hub")
+      .option("--embed <mode>", "client render profile: auto, t3, or direct", "auto")
+      .option("--control", "request interactive control automatically when the client connects")
       .option("--no-ensure", "fail instead of starting the Hub when inactive"),
   ).action(lazy(() => import("./commands/remote.js").then((m) => m.runRemoteUrl)));
 }

@@ -21,6 +21,7 @@ import {
   releaseStuckInput,
   startHumanTakeover,
   type HumanTakeoverHandle,
+  type X11DaemonPool,
   type X11DaemonRequest,
 } from "@pickforge/lab-desktop-linux";
 import { holdHumanLease, type SpawnWatchdogFn } from "../commands/takeover-hold.js";
@@ -58,6 +59,7 @@ export interface RemoteControlDeps {
   endTakeover?: typeof endHumanTakeover;
   ensureDaemon?: typeof ensureSessionX11Daemon;
   callDaemon?: typeof callSessionX11Daemon;
+  daemonPool?: X11DaemonPool;
   releaseStuck?: typeof releaseStuckInput;
   spawnWatchdog?: SpawnWatchdogFn;
   heartbeatTimeoutMs?: number;
@@ -68,7 +70,9 @@ export interface RemoteControlDeps {
 interface ActiveSlot {
   sessionId: string;
   env: EnvLike;
+  socketDir?: string;
   androidSerial?: string;
+  legacyPointerDowns: Map<number, { x: number; y: number }>;
   abortController: AbortController;
   generation: number;
   controllerId: string;
@@ -217,7 +221,7 @@ export class RemoteControlManager {
         };
       }
 
-      return this.activateSlot(params, handle);
+      return this.activateSlot(params, handle, undefined, daemonDir);
     });
   }
 
@@ -262,6 +266,7 @@ export class RemoteControlManager {
     },
     handle: HumanTakeoverHandle,
     androidSerial?: string,
+    socketDir?: string,
   ): { ok: true; generation: number; leaseExpiresInMs: number } {
     const now = this.deps.nowMs();
     const generation = (this.generations.get(params.sessionId) ?? 0) + 1;
@@ -302,7 +307,9 @@ export class RemoteControlManager {
     slot = {
       sessionId: params.sessionId,
       env: params.env,
+      ...(socketDir === undefined ? {} : { socketDir }),
       ...(androidSerial === undefined ? {} : { androidSerial }),
+      legacyPointerDowns: new Map(),
       abortController: new AbortController(),
       generation,
       controllerId: params.controllerId,
@@ -391,10 +398,60 @@ export class RemoteControlManager {
         signal: slot.abortController.signal,
       });
     }
-    // Timeout stays strictly below LEASE_SAFETY_MARGIN_MS (5 s) so an RPC cannot outlive the lease.
-    const callDaemon = this.deps.callDaemon ?? callSessionX11Daemon;
-    const res = await callDaemon(params.sessionId, slot.env, rpc, { timeoutMs: 4_000 });
+    return this.dispatchDesktopRpc(slot, rpc, now);
+  }
+
+  private sendDesktopRpc(slot: ActiveSlot, req: X11DaemonRequest, timeoutMs: number) {
+    const opts = { timeoutMs, signal: slot.abortController.signal };
+    if (this.deps.callDaemon === undefined && this.deps.daemonPool !== undefined && slot.socketDir !== undefined) {
+      return this.deps.daemonPool.call(slot.socketDir, req, opts);
+    }
+    return (this.deps.callDaemon ?? callSessionX11Daemon)(slot.sessionId, slot.env, req, opts);
+  }
+
+  private async tryLegacyPointerFallback(
+    slot: ActiveSlot,
+    rpc: X11DaemonRequest,
+    errText: string,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    if (!/unknown variant `(mouseDown|mouseUp)`/i.test(errText)) return false;
+    const button = rpc.op === "mouseDown" || rpc.op === "mouseUp" ? (rpc.button ?? 1) : 1;
+    if (rpc.op === "mouseDown") {
+      slot.legacyPointerDowns.set(button, { x: rpc.x, y: rpc.y });
+      return true;
+    }
+    if (rpc.op !== "mouseUp") return false;
+    const start = slot.legacyPointerDowns.get(button);
+    slot.legacyPointerDowns.delete(button);
+    if (start === undefined) return true;
+    const moved = Math.hypot(rpc.x - start.x, rpc.y - start.y) > 4;
+    const fallback: X11DaemonRequest = moved
+      ? { op: "drag", fromX: start.x, fromY: start.y, toX: rpc.x, toY: rpc.y, button, durationMs: 120 }
+      : { op: "click", x: rpc.x, y: rpc.y, button };
+    const fbRes = await this.sendDesktopRpc(slot, fallback, timeoutMs);
+    return fbRes.status === "ok" && fbRes.response.ok;
+  }
+
+  private async dispatchDesktopRpc(
+    slot: ActiveSlot,
+    rpc: X11DaemonRequest,
+    now: number,
+  ): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
+    const budgetMs = Math.min(4_000, Math.floor(slot.leaseExpiresAtMs - this.deps.leaseSafetyMarginMs - now));
+    if (budgetMs <= 0) {
+      await this.releaseSlotLocked(slot, "lease-lost");
+      return { ok: false, code: "LEASE_EXPIRING", error: "Autorização de controle expirando." };
+    }
+    const res = await this.sendDesktopRpc(slot, rpc, budgetMs);
     if (res.status === "ok" && res.response.ok) {
+      if (rpc.op === "releaseAll") slot.legacyPointerDowns.clear();
+      else if (rpc.op === "mouseUp") slot.legacyPointerDowns.delete(rpc.button ?? 1);
+      return { ok: true };
+    }
+    const errText = res.status === "ok" ? (res.response.error ?? "") : "";
+    const remaining = Math.min(4_000, Math.floor(slot.leaseExpiresAtMs - this.deps.leaseSafetyMarginMs - this.deps.nowMs()));
+    if (remaining > 0 && (await this.tryLegacyPointerFallback(slot, rpc, errText, remaining))) {
       return { ok: true };
     }
     return { ok: false, code: "INPUT_FAILED", error: "Falha ao aplicar entrada." };
@@ -505,7 +562,12 @@ function validButton(v: unknown): number | undefined {
   return n !== undefined && n >= 1 && n <= 5 ? n : undefined;
 }
 
-function buildPointerRpc(kind: "move" | "click" | "doubleClick", xRaw: unknown, yRaw: unknown, btnRaw?: unknown): X11DaemonRequest | undefined {
+function buildPointerRpc(
+  kind: "move" | "mouseDown" | "mouseUp" | "click" | "doubleClick",
+  xRaw: unknown,
+  yRaw: unknown,
+  btnRaw?: unknown,
+): X11DaemonRequest | undefined {
   const x = nonNegInt(xRaw);
   const y = nonNegInt(yRaw);
   if (x === undefined || y === undefined) return undefined;
@@ -657,27 +719,34 @@ async function runAndroidFallbackRpc(
   }
 }
 
+function buildTextRpc(raw: string, preserveTrailingNewline = false): X11DaemonRequest | undefined {
+  const text = validateRemoteText(raw, preserveTrailingNewline);
+  return text === undefined ? undefined : { op: "typeText", text };
+}
+
+function buildKeyRpc(key: unknown): X11DaemonRequest | undefined {
+  if (typeof key !== "string" || key.length === 0 || key.length > 64 || key.includes("\0")) return undefined;
+  return { op: "pressKey", key };
+}
+
 export function buildDaemonInputRpc(action: RemoteInputAction): X11DaemonRequest | undefined {
   switch (action.kind) {
     case "move":
-      return buildPointerRpc("move", action.x, action.y);
+    case "mouseDown":
+    case "mouseUp":
     case "click":
-      return buildPointerRpc("click", action.x, action.y, action.button);
     case "doubleClick":
-      return buildPointerRpc("doubleClick", action.x, action.y, action.button);
+      return buildPointerRpc(action.kind, action.x, action.y, "button" in action ? action.button : undefined);
     case "scroll":
       return buildScrollRpc(action);
     case "drag":
       return buildDragRpc(action);
     case "typeText":
-    case "paste": {
-      const text = validateRemoteText(action.text);
-      return text === undefined ? undefined : { op: "typeText", text };
-    }
+      return buildTextRpc(action.text);
+    case "paste":
+      return buildTextRpc(action.text, action.preserveTrailingNewline === true);
     case "pressKey":
-      return typeof action.key === "string" && action.key.length > 0 && action.key.length <= 64 && !action.key.includes("\0")
-        ? { op: "pressKey", key: action.key }
-        : undefined;
+      return buildKeyRpc(action.key);
     default:
       return undefined;
   }

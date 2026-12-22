@@ -98,12 +98,27 @@ describe("brontes-lab remote commands", () => {
 
   it("mints a launch URL for the hub or one session and validates input", async () => {
     const hub = await liveHub();
-    expect(await runRemoteUrl({ json: true }, env)).toBe(0);
+    const directEnv = { PICKFORGE_HOME: home };
+    expect(await runRemoteUrl({ json: true }, directEnv)).toBe(0);
     expect(last().url).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:${hub.port}/#code=`));
-    expect(await runRemoteUrl({ json: true, session: "brow-abc123" }, env)).toBe(0);
-    expect(last()).toMatchObject({ sessionId: "brow-abc123" });
+    expect(last().embed).toBe("direct");
+    expect(await runRemoteUrl({ json: true, session: "brow-abc123" }, directEnv)).toBe(0);
+    expect(last()).toMatchObject({ sessionId: "brow-abc123", embed: "direct", autoControl: false });
     expect(last().path).toMatch(/^\/s\/brow-abc123#code=/);
-    expect(await runRemoteUrl({ session: "../bad" }, env)).toBe(1);
+
+    // Auto-detects T3 Code env and supports explicit --embed / --control flags.
+    expect(await runRemoteUrl({ json: true, session: "brow-abc123" }, { ...directEnv, T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:3773/mcp" })).toBe(0);
+    expect(last()).toMatchObject({ embed: "t3", autoControl: false });
+    expect(last().path).toContain("&embed=t3");
+    expect(await runRemoteUrl({ json: true, session: "brow-abc123", embed: "direct", control: true }, { ...directEnv, T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:3773/mcp" })).toBe(0);
+    expect(last()).toMatchObject({ embed: "direct", autoControl: true });
+    expect(last().path).toContain("&embed=direct");
+    expect(last().path).toContain("&control=1");
+    expect(last().path).not.toContain("embed=t3");
+    expect(await runRemoteUrl({ embed: "bogus" }, directEnv)).toBe(1);
+    expect(err.at(-1)).toContain("Invalid --embed");
+
+    expect(await runRemoteUrl({ session: "../bad" }, directEnv)).toBe(1);
     expect(err.at(-1)).toContain("Invalid --session id");
   });
 
