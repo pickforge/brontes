@@ -171,7 +171,7 @@ function t3ThreadCanWake(thread: T3Thread): boolean {
 async function t3ThreadEnded(id: string, home: string | undefined, env: EnvLike, depth = 0): Promise<boolean> {
   if (!T3_THREAD_ID.test(id) || depth > 8) return false;
   const result = await runCommand("t3", [
-    "thread", "show", id, "--messages", "1", "--json", ...(home === undefined ? [] : ["--base-dir", home]),
+    "thread", "show", id, "--messages", "0", "--json", ...(home === undefined ? [] : ["--base-dir", home]),
   ], { env: { ...env }, timeoutMs: T3_QUERY_TIMEOUT_MS });
   if (result.code !== 0) return false;
   const thread = parseT3Thread(result.stdout);

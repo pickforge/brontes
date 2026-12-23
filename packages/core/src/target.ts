@@ -104,7 +104,8 @@ export async function resolveDesktopCapableSession(
   id: string | undefined,
   opts: ResolveDesktopCapableSessionOptions = {},
 ): Promise<SessionRecord> {
-  const record = await resolveRunnableSession("desktop", id, {
+  // Watching or probing a session does not make its caller an owner.
+  const record = await findRunnableSession("desktop", id, {
     env: opts.env,
     projectDir: opts.projectDir,
     consumerLabel: "watch",

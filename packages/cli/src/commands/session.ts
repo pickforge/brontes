@@ -20,6 +20,7 @@ import {
   getSession,
   isSessionInputClosed,
   listSessions,
+  loadAutoClosePolicy,
   loadConfig,
   loadGlobalConfig,
   localSessionStatusEntry,
@@ -231,6 +232,7 @@ function assertBrowserCreateFlags(opts: SessionCreateOptions): void {
 async function sessionCreateSettings(opts: SessionCreateOptions): Promise<{ projectDir: string; viewerMode: string }> {
   assertBrowserCreateFlags(opts);
   const projectDir = resolveProjectDir(opts);
+  await loadAutoClosePolicy();
   // Only the user-owned global config may enable automatic viewer launch (#370).
   const globalConfig = await loadGlobalConfig();
   const viewerMode = globalConfig.viewer?.mode ?? "manual";

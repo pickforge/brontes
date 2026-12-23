@@ -23,6 +23,7 @@ import {
   destroyLocalSessions,
   getSession,
   listSessions,
+  loadAutoClosePolicy,
   loadConfig,
   loadGlobalConfig,
   localSessionStatusEntry,
@@ -206,6 +207,7 @@ export async function createSessions(
     throw new Error("url requires type browser");
   }
   const title = args.title === undefined ? undefined : parseSessionTitle(args.title);
+  await loadAutoClosePolicy(ctx.env);
   await reapDeadRunningSessions(ctx.env, reaperRuntime(ctx));
   const sessions = await createLocalSessions(
     args.type ?? "desktop",
@@ -249,6 +251,9 @@ export async function sessionStatusEntry(
   }
   return entry;
 }
+
+export const KEEP_DESCRIPTION =
+  "Keep the session open until it is destroyed. By default it closes once your task has ended and it is idle.";
 
 const TITLE_DESCRIPTION =
   `Short activity title for the person watching, such as "Pickforge GitHub issues". ` +
@@ -299,9 +304,7 @@ function registerSessionCreateTool(
           .optional()
           .describe('Session type (default "desktop")'),
         title: z.string().optional().describe(TITLE_DESCRIPTION),
-        keep: z.boolean().optional().describe(
-          "Keep the session open until it is destroyed. By default it closes once your task has ended and it is idle.",
-        ),
+        keep: z.boolean().optional().describe(KEEP_DESCRIPTION),
         width: z
           .number()
           .int()

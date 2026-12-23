@@ -3,17 +3,20 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   appendAutoCloseEvent,
-  claimAutoCloseWatch,
   readAutoCloseState,
   type AutoCloseState,
 } from "./session-auto-close.js";
+import { readProcessIdentity } from "./proc.js";
 import type { EnvLike } from "./env-compat.js";
 import { listLearnSessions } from "./learn-store.js";
 import { getSession, sessionDataDir, type SessionRecord } from "./session.js";
 import { sessionOwnerEnded, type SessionOwner } from "./session-owner.js";
 import { AGENT_PERMITS_DIR, checkHumanLeaseBusy, closeUnusedSessionInput, hasLiveAgentPermit, isHumanLeaseStale, readHumanLeaseRaw } from "./takeover.js";
 
+/** Used only when the record cannot be watched. */
 const GONE_POLL_MS = 2_000;
+/** How long the starter can take to record this process. */
+const CLAIM_TIMEOUT_MS = 10_000;
 
 export interface SessionWatchRuntime {
   /** Runs the normal `session destroy`. Rejects when it fails. */
@@ -28,13 +31,24 @@ export type SessionWatchOutcome = "closed" | "gone" | "released";
 /** Waits until the record is replaced or removed, or for `ms`. */
 async function recordChange(id: string, env: EnvLike, ms: number): Promise<void> {
   const stop = new AbortController();
+  let waitMs = Math.min(ms, GONE_POLL_MS);
   try {
-    fs.watch(`${sessionDataDir(id, env)}.json`, { signal: stop.signal }, () => stop.abort()).on("error", () => {});
+    fs.watch(`${sessionDataDir(id, env)}.json`, { signal: stop.signal }, () => stop.abort()).on("error", () => stop.abort());
+    waitMs = ms;
   } catch {
-    // The record is gone or cannot be watched. The next check decides.
+    // The record is gone or this host has no watches left.
   }
-  await delay(ms, undefined, { signal: stop.signal }).catch(() => {});
+  // It can have gone just before the watch started.
+  if (await getSession(id, env) !== undefined) {
+    await delay(waitMs, undefined, { signal: stop.signal }).catch(() => {});
+  }
   stop.abort();
+}
+
+async function isRecordedWatcher(id: string, env: EnvLike): Promise<boolean> {
+  const self = readProcessIdentity(process.pid);
+  const state = await readAutoCloseState(id, env);
+  return self !== undefined && state?.watcher?.pid === self.pid && state.watcher.startTicks === self.startTicks;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -69,7 +83,7 @@ async function isDemonstrating(id: string, env: EnvLike): Promise<boolean> {
 
 /** A failed check counts as use. */
 async function isInUse(record: SessionRecord, runtime: SessionWatchRuntime, env: EnvLike): Promise<boolean> {
-  const checks = [hasLiveAgentPermit, humanMayControl, isDemonstrating, () => runtime.inUse(record)];
+  const checks = [hasLiveAgentPermit, humanMayControl, () => runtime.inUse(record)];
   try {
     for (const check of checks) {
       if (await check(record.id, env)) return true;
@@ -82,7 +96,9 @@ async function isInUse(record: SessionRecord, runtime: SessionWatchRuntime, env:
 
 async function allEnded(owners: SessionOwner[], runtime: SessionWatchRuntime, env: EnvLike): Promise<boolean> {
   const ended = runtime.ownerEnded ?? ((owner) => sessionOwnerEnded(owner, env));
-  for (const owner of owners) {
+  // A T3 Code query starts a process, so the owners that are free to check go first.
+  const cheapFirst = [...owners].sort((a, b) => Number(a.kind === "t3-thread") - Number(b.kind === "t3-thread"));
+  for (const owner of cheapFirst) {
     if (!await ended(owner)) return false;
   }
   return owners.length > 0;
@@ -99,7 +115,7 @@ async function closeIfStillIdle(
 ): Promise<boolean> {
   const { id } = record;
   const closed = await closeUnusedSessionInput(id, env, async () =>
-    !await isInUse(record, runtime, env) && lastUse(record, state, env) <= usedAt &&
+    !await isInUse(record, runtime, env) && !await isDemonstrating(id, env) && lastUse(record, state, env) <= usedAt &&
     JSON.stringify(await readAutoCloseState(id, env)) === JSON.stringify(state));
   if (!closed) return false;
   const idleMinutes = Math.round((Date.now() - usedAt) / 60_000);
@@ -126,7 +142,11 @@ async function closeIfStillIdle(
 export async function watchSession(
   id: string, runtime: SessionWatchRuntime, env: EnvLike = process.env,
 ): Promise<SessionWatchOutcome> {
-  const self = await claimAutoCloseWatch(id, env);
+  const claimBy = Date.now() + CLAIM_TIMEOUT_MS;
+  while (!await isRecordedWatcher(id, env)) {
+    if (Date.now() >= claimBy || await getSession(id, env) === undefined) return "released";
+    await delay(50);
+  }
   let lastBusyAt = 0;
   let endedAt: number | undefined;
   let nextOwnerCheckAt = 0;
@@ -134,9 +154,7 @@ export async function watchSession(
 
   const evaluate = async (record: SessionRecord): Promise<SessionWatchOutcome | undefined> => {
     const state = await readAutoCloseState(id, env);
-    if (state?.mode !== "auto" || state.watcher?.pid !== self.pid || state.watcher.startTicks !== self.startTicks) {
-      return "released";
-    }
+    if (state?.mode !== "auto" || !await isRecordedWatcher(id, env)) return "released";
     const { idleMs } = state;
     nextPollAt = Date.now() + clamp(idleMs / 60, 1_000, 30_000);
     if (await isInUse(record, runtime, env)) lastBusyAt = Date.now();
@@ -157,7 +175,10 @@ export async function watchSession(
       nextOwnerCheckAt = endedAt + clamp(idleMs / 6, 1_000, 600_000);
       return undefined;
     }
-    return await closeIfStillIdle(record, state, usedAt, runtime, env) ? "closed" : undefined;
+    if (await closeIfStillIdle(record, state, usedAt, runtime, env)) return "closed";
+    // Something claimed the session, so the idle time starts again.
+    lastBusyAt = Date.now();
+    return undefined;
   };
 
   for (;;) {
@@ -171,6 +192,6 @@ export async function watchSession(
       nextPollAt = Date.now() + 30_000;
       endedAt = undefined;
     }
-    await recordChange(id, env, Math.min(GONE_POLL_MS, Math.max(nextPollAt - Date.now(), 100)));
+    await recordChange(id, env, Math.max(nextPollAt - Date.now(), 100));
   }
 }

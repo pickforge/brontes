@@ -608,7 +608,8 @@ function registerAndroidSessionCommands(android: Command): void {
         .option(
           "--read-only",
           "share the AVD with another running emulator (emulator -read-only)",
-        ),
+        )
+        .option("--keep", "never close the session automatically"),
     ),
   ).action(async (opts) => {
     const { runSessionCreate } = await import("./commands/session.js");

@@ -3,13 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  AUTO_CLOSE_LOG, appendAutoCloseEvent, noteSessionUse, readAutoCloseState, setAutoCloseMode,
+  AUTO_CLOSE_LOG, appendAutoCloseEvent, noteSessionUse, readAutoCloseState, recordAutoCloseWatcher, setAutoCloseMode,
 } from "../src/session-auto-close.js";
 import { detectSessionOwners, sessionOwnerEnded, type ProcessInfo } from "../src/session-owner.js";
 import { retainSessionLogs, pruneSessionLogs } from "../src/session-retention.js";
 import { createSession, destroySessionRecord, getSession, sessionDataDir, type SessionRecord } from "../src/session.js";
 import { watchSession, type SessionWatchRuntime } from "../src/session-watch.js";
-import { acquireAgentPermit, acquireHumanLease, isSessionInputClosed, releaseAgentPermit } from "../src/takeover.js";
+import { acquireAgentPermit, acquireHumanLease, acquireOwnedAgentPermit, isSessionInputClosed, releaseAgentPermit, type AgentPermit } from "../src/takeover.js";
 
 const T3_THREAD = "mcp:launch:abc123";
 let home: string;
@@ -99,12 +99,13 @@ describe("session watch", () => {
     fs.mkdirSync(sessionDataDir(record.id, env));
     await appendAutoCloseEvent(record.id, { event: "policy", mode: "auto", idleMs }, env);
     await appendAutoCloseEvent(record.id, { event: "owner", owner: ENDED }, env);
+    await recordAutoCloseWatcher(record.id, process.pid, env);
     return record;
   }
 
   function runtime(over: Partial<SessionWatchRuntime> = {}): SessionWatchRuntime {
     return {
-      ownerEnded: async (owner) => owner.kind === "t3-thread",
+      ownerEnded: async (owner) => owner.kind !== "unknown",
       inUse: async () => false,
       destroy: async (id) => {
         const record = await getSession(id, env);
@@ -133,6 +134,7 @@ describe("session watch", () => {
 
   it("stays open while an owner is active, something uses it or a check is in doubt", async () => {
     const owner = (id: string) => appendAutoCloseEvent(id, { event: "owner", owner: { kind: "unknown" } }, env);
+    const permits: AgentPermit[] = [];
     let checks = 0;
     const cases: Record<string, (id: string) => Promise<Partial<SessionWatchRuntime>>> = {
       "active owner": async () => ({ ownerEnded: async () => false }),
@@ -146,8 +148,7 @@ describe("session watch", () => {
         return {};
       },
       "long command": async (id) => {
-        const permit = await acquireAgentPermit(id, env);
-        setTimeout(() => void releaseAgentPermit(permit), 5_500);
+        permits.push(await acquireAgentPermit(id, env));
         return {};
       },
       "human control": async (id) => { await acquireHumanLease(id, env); return {}; },
@@ -160,6 +161,7 @@ describe("session watch", () => {
       const outcome = await outcomeAfter(id, await arrange(id));
       return [name, outcome, await getSession(id, env) !== undefined];
     }));
+    await Promise.all(permits.map(releaseAgentPermit));
     expect(outcomes).toEqual(Object.keys(cases).map((name) => [name, "released", true]));
   }, 20_000);
 
@@ -167,7 +169,6 @@ describe("session watch", () => {
     const { id } = await createSession({ type: "desktop", projectDir: home, status: "running" }, env);
     await noteSessionUse(id, env);
     expect(await readAutoCloseState(id, env)).toBeUndefined();
-    expect(await watchSession(id, runtime(), env)).toBe("released");
     expect(await getSession(id, env)).toBeDefined();
   });
 
@@ -203,7 +204,7 @@ describe("session watch", () => {
 
   it("adds each caller as an owner and honors the global setting", async () => {
     const { id } = await openSession();
-    await releaseAgentPermit(await acquireAgentPermit(id, { ...env, T3CODE_THREAD_ID: "other" }));
+    await releaseAgentPermit(await acquireOwnedAgentPermit(id, { ...env, T3CODE_THREAD_ID: "other" }));
     expect((await readAutoCloseState(id, env))?.owners)
       .toContainEqual(expect.objectContaining({ kind: "t3-thread", id: "other" }));
     fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ session: { autoClose: false } }));

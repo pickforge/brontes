@@ -235,7 +235,8 @@ A session closes by itself after the agent that used it has finished, so a forgo
 or emulator does not keep running. It closes only when all of these are true:
 
 - Every owner has ended. The owner is the T3 Code thread that ran the command. Outside T3 Code
-  it is the agent process or the terminal shell. Each command adds its own owner.
+  it is the agent process or the terminal shell. Each command adds its own owner, but
+  `watch` and `takeover` do not.
 - Nothing has used the session for 60 minutes. A running command, a recording, a human
   takeover, a Learn demonstration, an open viewer or a VNC client counts as use.
 - Two checks of the owners agree, up to 10 minutes apart.
@@ -245,7 +246,7 @@ question, snooze or watched pull request. If an owner or its state is unknown, t
 stays open. Closing runs `session destroy`, so logs and evidence are kept. The reason is in
 `auto-close.log` in the session directory.
 
-Use `session create --keep` or `session keep <id>` to keep a session open until you destroy
+Use `session create --keep`, `android start --keep` or `session keep <id>` to keep a session open until you destroy
 it. `session keep <id> --off` allows closing again. `session status --json` shows the owners
 and the last use under `autoClose`. Sessions created by an earlier version or by the Remote
 Hub report `off` and never close automatically.

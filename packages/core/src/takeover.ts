@@ -1046,7 +1046,12 @@ export async function acquireAgentPermit(
   sessionId: string,
   env: EnvLike = process.env,
 ): Promise<AgentPermit> {
-  const permit = await acquirePermit(sessionId, env, "running");
+  return acquirePermit(sessionId, env, "running");
+}
+
+/** Acquires a permit whose caller must also end before the session closes by itself. */
+export async function acquireOwnedAgentPermit(sessionId: string, env: EnvLike = process.env): Promise<AgentPermit> {
+  const permit = await acquireAgentPermit(sessionId, env);
   try {
     await noteSessionUse(sessionId, env);
     return permit;
@@ -1275,7 +1280,7 @@ export async function withAgentPermit<T>(
   env: EnvLike,
   action: () => Promise<T>,
 ): Promise<T> {
-  return runWithPermit(await acquireAgentPermit(sessionId, env), env, action);
+  return runWithPermit(await acquireOwnedAgentPermit(sessionId, env), env, action);
 }
 
 async function runWithPermit<T>(permit: AgentPermit, env: EnvLike, action: () => Promise<T>): Promise<T> {

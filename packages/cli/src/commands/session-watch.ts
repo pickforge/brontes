@@ -7,6 +7,7 @@ import {
   findOnPath,
   listSessions,
   readAutoCloseState,
+  recordAutoCloseWatcher,
   runCommand,
   runtimeExecArgs,
   setAutoCloseMode,
@@ -37,14 +38,15 @@ function absoluteHome(env: EnvLike): EnvLike {
     env[name] ? [[name, path.resolve(env[name])]] : []));
 }
 
-function startWatcher(id: string, env: EnvLike): void {
+async function startWatcher(id: string, env: EnvLike): Promise<void> {
   const { binary, args } = cliCommand(env);
   const child = spawn(binary, [...args, "internal", "session-watch", "--session", id], {
     // Not the caller's directory, which can be a worktree that is deleted later.
-    cwd: "/", detached: true, env: { ...process.env, ...env, ...absoluteHome(env) }, stdio: "ignore",
+    cwd: "/", detached: true, env: { ...env, ...absoluteHome(env) }, stdio: "ignore",
   });
   child.on("error", () => {});
   child.unref();
+  if (child.pid !== undefined) await recordAutoCloseWatcher(id, child.pid, env);
 }
 
 /** Applies the mode to sessions, starts their watchers, and replaces any watcher that died. */
@@ -55,7 +57,7 @@ export async function applyAutoClose(
   for (const id of ids) applied = await setAutoCloseMode(id, mode, env);
   for (const { id } of await listSessions(env)) {
     const state = await readAutoCloseState(id, env).catch(() => undefined);
-    if (state?.mode === "auto" && !autoCloseWatcherAlive(state)) startWatcher(id, env);
+    if (state?.mode === "auto" && !autoCloseWatcherAlive(state)) await startWatcher(id, env);
   }
   return applied;
 }

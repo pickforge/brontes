@@ -17,7 +17,8 @@ export const AUTO_CLOSE_LOG = "auto-close.log";
 export const DEFAULT_SESSION_IDLE_MINUTES = 60;
 const NOTE_INTERVAL_MS = 15_000;
 const HOLD_INTERVAL_MS = 20_000;
-const WATCHER_EXIT_TIMEOUT_MS = 3_000;
+/** A watcher that is still booting on a busy host exits right after it starts. */
+const WATCHER_EXIT_TIMEOUT_MS = 10_000;
 
 export type AutoCloseMode = "auto" | "keep";
 
@@ -128,6 +129,7 @@ export async function touchSessionUse(id: string, env: EnvLike = process.env): P
  */
 export async function noteSessionUse(id: string, env: EnvLike = process.env): Promise<void> {
   if (Date.now() - (lastNoted.get(logPath(id, env)) ?? 0) < NOTE_INTERVAL_MS) return;
+  // The touch below also remembers that a session has no log.
   const state = await readAutoCloseState(id, env);
   if (state?.mode === "auto") await addOwners(id, state, env);
   await touchSessionUse(id, env);
@@ -146,8 +148,8 @@ async function addOwners(id: string, state: AutoCloseState | undefined, env: Env
   }
 }
 
-/** Only the user-owned global config decides, never a repository's. */
-async function configuredPolicy(env: EnvLike): Promise<{ enabled: boolean; idleMs: number }> {
+/** Only the user-owned global config decides, never a repository's. Rejects an invalid one. */
+export async function loadAutoClosePolicy(env: EnvLike): Promise<{ enabled: boolean; idleMs: number }> {
   const { autoClose, idleMinutes = DEFAULT_SESSION_IDLE_MINUTES } = (await loadGlobalConfig(env)).session ?? {};
   if (autoClose !== undefined && typeof autoClose !== "boolean") {
     throw new Error("Invalid session.autoClose: expected true or false");
@@ -162,8 +164,9 @@ async function configuredPolicy(env: EnvLike): Promise<{ enabled: boolean; idleM
 export async function setAutoCloseMode(
   id: string, mode: AutoCloseMode, env: EnvLike = process.env,
 ): Promise<AutoCloseMode | "off"> {
-  const { enabled, idleMs } = await configuredPolicy(env);
+  const { enabled, idleMs } = await loadAutoClosePolicy(env);
   if (mode === "auto" && !enabled) return "off";
+  lastNoted.delete(logPath(id, env));
   await fs.promises.mkdir(sessionDataDir(id, env), { recursive: true, mode: 0o700 });
   const state = await readAutoCloseState(id, env);
   // The owner goes first, so a watcher never sees an open session without one.
@@ -174,11 +177,13 @@ export async function setAutoCloseMode(
   return mode;
 }
 
-export async function claimAutoCloseWatch(id: string, env: EnvLike): Promise<ProcessIdentity> {
-  const self = readProcessIdentity(process.pid);
-  if (self === undefined) throw new Error("Cannot read this process's identity");
-  await appendAutoCloseEvent(id, { event: "watcher", ...self }, env);
-  return self;
+/**
+ * The starter records the watcher, so a destroy or another create that runs
+ * before the watcher has booted already knows it. The last recorded one watches.
+ */
+export async function recordAutoCloseWatcher(id: string, pid: number, env: EnvLike): Promise<void> {
+  const watcher = readProcessIdentity(pid);
+  if (watcher !== undefined) await appendAutoCloseEvent(id, { event: "watcher", ...watcher }, env);
 }
 
 export function autoCloseWatcherAlive(state: AutoCloseState): boolean {
