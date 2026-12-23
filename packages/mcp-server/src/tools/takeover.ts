@@ -6,6 +6,7 @@ import {
   captureRunArtifact,
   captureToTarget,
   checkHumanLeaseBusy,
+  findRunnableSession,
   getSession,
   getTakeoverStatus,
   loadGlobalConfig,
@@ -41,15 +42,15 @@ async function resolveTakeoverSession(
   if (sessionId !== undefined) {
     const direct = await getSession(sessionId, ctx.env);
     if (direct?.status === "running" && direct.type === "android") {
-      return resolveSessionRecord(ctx, "android", sessionId);
+      return resolveSessionRecord(ctx, "android", sessionId, findRunnableSession);
     }
-    return resolveSessionRecord(ctx, "desktop", sessionId);
+    return resolveSessionRecord(ctx, "desktop", sessionId, findRunnableSession);
   }
   try {
-    return await resolveSessionRecord(ctx, "desktop", undefined);
+    return await resolveSessionRecord(ctx, "desktop", undefined, findRunnableSession);
   } catch (desktopErr) {
     try {
-      return await resolveSessionRecord(ctx, "android", undefined);
+      return await resolveSessionRecord(ctx, "android", undefined, findRunnableSession);
     } catch {
       throw desktopErr;
     }

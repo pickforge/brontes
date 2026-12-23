@@ -320,8 +320,9 @@ export async function resolveSessionRecord(
   ctx: ServerContext,
   type: RunnableSessionType,
   id: string | undefined,
+  resolve: typeof resolveRunnableSession = resolveRunnableSession,
 ): Promise<SessionRecord> {
-  return resolveRunnableSession(type, id, {
+  return resolve(type, id, {
     env: ctx.env,
     projectDir: ctx.projectDir,
     consumerLabel: "tool",

@@ -48,7 +48,8 @@ export async function resolveRunnableSession(
   return record;
 }
 
-async function findRunnableSession(
+/** Finds a session without using it, to watch it or ask about its control. */
+export async function findRunnableSession(
   capability: SessionCapability,
   id: string | undefined,
   opts: ResolveRunnableSessionOptions,
@@ -104,7 +105,6 @@ export async function resolveDesktopCapableSession(
   id: string | undefined,
   opts: ResolveDesktopCapableSessionOptions = {},
 ): Promise<SessionRecord> {
-  // Watching or probing a session does not make its caller an owner.
   const record = await findRunnableSession("desktop", id, {
     env: opts.env,
     projectDir: opts.projectDir,

@@ -366,6 +366,7 @@ export {
   requireDisplay,
   resolveConfinedPath,
   resolveDesktopCapableSession,
+  findRunnableSession,
   resolveRunnableSession,
   resolveScreenshotTarget,
   sessionHasCapability,
