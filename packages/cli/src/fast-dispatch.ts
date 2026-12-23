@@ -43,6 +43,13 @@ async function dispatchBridge(rest: readonly string[]): Promise<number | undefin
   return runViewerBridge({ session });
 }
 
+async function dispatchSessionWatch(rest: readonly string[]): Promise<number | undefined> {
+  const session = parseFixedFlags(rest, ["--session"])?.["--session"];
+  if (typeof session !== "string") return undefined;
+  const { runSessionWatch } = await import("./commands/session-watch.js");
+  return runSessionWatch({ session });
+}
+
 async function dispatchHost(rest: readonly string[]): Promise<number | undefined> {
   const opts = parseFixedFlags(rest, ["--session", "--binary", "--viewer-version"], ["--control"]);
   const session = opts?.["--session"];
@@ -87,6 +94,7 @@ function dispatchInternal(args: readonly string[]): Promise<number | undefined> 
   if (sub === "viewer-bridge") return dispatchBridge(rest);
   if (sub === "viewer-host") return dispatchHost(rest);
   if (sub === "takeover-watchdog") return dispatchWatchdog(rest);
+  if (sub === "session-watch") return dispatchSessionWatch(rest);
   return Promise.resolve(undefined);
 }
 

@@ -4,6 +4,11 @@
 
 ## Changes
 
+- A new session closes by itself after its owner ends and it is idle for 60 minutes. The owner
+  is the T3 Code thread, agent process or terminal shell that used it. A session stays open
+  while anything uses it or when its owner is unknown. Use `session create --keep`, MCP `keep`
+  or `session keep <id>` to keep one open, or set `session.autoClose` to `false` in the global
+  config. Sessions created before this version never close automatically. (#689)
 - Dive plans, picks controls and reads screenshots through the signed-in `claude`
   CLI instead of local Ollama and llama.cpp models. If the network, the login or
   the included allowance fails, Dive warns you and does nothing. Remove the

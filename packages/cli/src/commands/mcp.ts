@@ -5,6 +5,7 @@ import {
 } from "@modelcontextprotocol/server/stdio";
 import { redactSecrets } from "@pickforge/lab-core";
 import { createMcpServer, type CreateMcpServerOptions } from "@pickforge/lab-mcp-server";
+import { applyAutoClose } from "./session-watch.js";
 
 const MAX_ERROR_CHARS = 2_048;
 const MAX_ERROR_REPORTS = 8;
@@ -82,7 +83,7 @@ export async function runMcpServe(options: CreateMcpServerOptions = {}): Promise
     for (const signal of SHUTDOWN_SIGNALS) process.on(signal, finish);
 
     try {
-      handle = serveStdio(() => createMcpServer(options), {
+      handle = serveStdio(() => createMcpServer({ autoClose: applyAutoClose, ...options }), {
         legacy: "serve",
         transport,
         onerror: reportError,

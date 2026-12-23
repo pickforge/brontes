@@ -13,6 +13,7 @@ import {
   type BrowserEngine,
 } from "@pickforge/lab-browser";
 import {
+  autoCloseStatus,
   createLocalSessions,
   destroyLocalSessions,
   getSession,
@@ -48,6 +49,7 @@ import {
   runReported,
   type BaseCliOptions,
 } from "./shared.js";
+import { applyAutoClose } from "./session-watch.js";
 import { watchDesktopSession } from "./watch.js";
 
 export interface SessionCreateOptions extends BaseCliOptions {
@@ -71,6 +73,7 @@ export interface SessionCreateOptions extends BaseCliOptions {
   readOnly?: boolean;
   viewer?: boolean;
   title?: string;
+  keep?: boolean;
 }
 
 function createRuntime(opts: SessionCreateOptions): LocalSessionCreateRuntime {
@@ -277,6 +280,10 @@ export async function runSessionCreate(
     const lines = sessions.map(describeCreated);
     const data: Record<string, unknown> = { sessions };
     const errors: string[] = [];
+    await applyAutoClose(sessions.map((created) => created.id), opts.keep === true ? "keep" : "auto")
+      .catch((error: unknown) => {
+        errors.push(`Automatic closing is off for this session: ${error instanceof Error ? error.message : String(error)}`);
+      });
     const watchable = sessions.find((session) => session.type !== "android");
     if (autoViewerSuppressed) {
       const reason =
@@ -343,6 +350,10 @@ function statusLine(entry: LocalSessionStatusEntry): string {
       `device=${android.deviceState ?? "unknown"}`,
     );
   }
+  const autoClose = entry.autoClose as { mode?: string; idleMinutes?: number } | undefined;
+  if (autoClose?.mode !== undefined) {
+    parts.push(`auto-close=${autoClose.idleMinutes === undefined ? autoClose.mode : `${autoClose.idleMinutes}m`}`);
+  }
   return parts.join("  ");
 }
 
@@ -363,7 +374,7 @@ export async function runSessionStatus(
     }
     const sessions: LocalSessionStatusEntry[] = [];
     for (const record of records) {
-      sessions.push(await localSessionStatusEntry(record, statusRuntime));
+      sessions.push({ ...await localSessionStatusEntry(record, statusRuntime), autoClose: await autoCloseStatus(record.id) });
     }
     return {
       data: { sessions },
@@ -391,6 +402,19 @@ export async function runSessionTitle(
     return {
       data: { sessionId: record.id, title: record.title ?? null },
       lines: [record.title === undefined ? `cleared title of session ${record.id}` : `session ${record.id} title: ${record.title}`],
+    };
+  });
+}
+
+/** Opts a running session out of automatic closing, or back in. */
+export async function runSessionKeep(id: string, opts: BaseCliOptions & { off?: boolean }): Promise<number> {
+  return runReported(opts, async () => {
+    if (await getSession(id) === undefined) throw new Error(`Session not found: ${id}`);
+    const mode = await applyAutoClose([id], opts.off === true ? "auto" : "keep");
+    if (opts.off === true && mode === "off") throw new Error("session.autoClose is false in the global config");
+    return {
+      data: { sessionId: id, autoClose: await autoCloseStatus(id) },
+      lines: [mode === "keep" ? `session ${id} stays open until it is destroyed` : `session ${id} can close automatically`],
     };
   });
 }

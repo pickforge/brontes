@@ -15,6 +15,7 @@ import {
   getSession,
   listSessions,
   readProcessIdentity,
+  touchSessionUse,
   type EnvLike,
   type SessionRecord,
 } from "@pickforge/lab-core";
@@ -442,6 +443,8 @@ class RemoteHubRuntime implements WsHubContext {
     params: { quality: number; maxWidth?: number; sinceDamageSeq?: number; chroma444?: boolean },
     sessionRecord?: SessionRecord,
   ): Promise<X11DaemonResponse | undefined> {
+    // Someone is watching remotely.
+    void touchSessionUse(sessionId, env);
     if (this.options.fetchFrameJpeg !== undefined) {
       return this.options.fetchFrameJpeg(sessionId, env, params);
     }

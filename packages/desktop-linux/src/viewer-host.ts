@@ -169,6 +169,13 @@ async function readNativeViewerHost(sessionId: string, env: EnvLike): Promise<Na
   });
 }
 
+/** Whether a viewer process is alive, even when it is too busy to answer. */
+export async function hasNativeViewerHost(sessionId: string, env: EnvLike = process.env): Promise<boolean> {
+  if (!fs.existsSync(path.join(sessionViewerDir(sessionId, env), "host.json"))) return false;
+  const host = await readNativeViewerHost(sessionId, env);
+  return host !== undefined && processIdentityMatches({ pid: host.viewerPid, startTicks: host.viewerStartTicks });
+}
+
 export async function findNativeViewerHost(sessionId: string, env: EnvLike = process.env): Promise<NativeViewerHostIdentity | undefined> {
   try {
     const host = await readNativeViewerHost(sessionId, env);

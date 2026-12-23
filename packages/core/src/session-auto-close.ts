@@ -1,0 +1,178 @@
+import fs from "node:fs";
+import path from "node:path";
+import { loadGlobalConfig } from "./config.js";
+import type { EnvLike } from "./env-compat.js";
+import { identityIsAlive, readProcessIdentity, stopPid, type ProcessIdentity } from "./proc.js";
+import { sessionDataDir } from "./session.js";
+import { detectSessionOwners, type SessionOwner } from "./session-owner.js";
+
+/**
+ * Append-only state of automatic closing. The `.log` name makes teardown keep it
+ * and `session prune` delete it, in every version. Its mtime is the last use.
+ * A session without this file is never closed automatically.
+ */
+export const AUTO_CLOSE_LOG = "auto-close.log";
+export const DEFAULT_SESSION_IDLE_MINUTES = 60;
+const NOTE_INTERVAL_MS = 30_000;
+
+export type AutoCloseMode = "auto" | "keep";
+
+export interface AutoCloseState {
+  mode: AutoCloseMode;
+  idleMs: number;
+  owners: SessionOwner[];
+  watcher?: ProcessIdentity;
+  lastUsedAt: number;
+}
+
+type AutoCloseEvent =
+  | { event: "policy"; mode: AutoCloseMode; idleMs: number }
+  | { event: "owner"; owner: SessionOwner }
+  | { event: "watcher"; pid: number; startTicks: number }
+  | { event: "closing" | "close-failed"; detail: string };
+
+function logPath(id: string, env: EnvLike): string {
+  return path.join(sessionDataDir(id, env), AUTO_CLOSE_LOG);
+}
+
+async function withLog<T>(
+  id: string, env: EnvLike, flags: number, action: (file: fs.promises.FileHandle) => Promise<T>,
+): Promise<T | undefined> {
+  let file: fs.promises.FileHandle;
+  try {
+    file = await fs.promises.open(logPath(id, env), flags | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    return await action(file);
+  } finally {
+    await file.close();
+  }
+}
+
+export async function appendAutoCloseEvent(id: string, event: AutoCloseEvent, env: EnvLike): Promise<void> {
+  const { O_WRONLY, O_APPEND, O_CREAT } = fs.constants;
+  const line = `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`;
+  await withLog(id, env, O_WRONLY | O_APPEND | (event.event === "policy" ? O_CREAT : 0), (file) => file.appendFile(line));
+}
+
+function applyEvent(state: AutoCloseState, event: AutoCloseEvent): void {
+  if (event.event === "policy") {
+    state.mode = event.mode;
+    state.idleMs = event.idleMs;
+  } else if (event.event === "owner") {
+    state.owners.push(event.owner);
+  } else if (event.event === "watcher") {
+    state.watcher = { pid: event.pid, startTicks: event.startTicks };
+  }
+}
+
+/** Undefined when the session does not take part. An unreadable line keeps the session open. */
+export async function readAutoCloseState(id: string, env: EnvLike = process.env): Promise<AutoCloseState | undefined> {
+  return withLog(id, env, fs.constants.O_RDONLY, async (file) => {
+    const { mtimeMs } = await file.stat();
+    const state: AutoCloseState = { mode: "keep", idleMs: 0, owners: [], lastUsedAt: mtimeMs };
+    for (const line of (await file.readFile("utf8")).split("\n").filter(Boolean)) {
+      try {
+        applyEvent(state, JSON.parse(line) as AutoCloseEvent);
+      } catch {
+        state.owners.push({ kind: "unknown" });
+      }
+    }
+    return state;
+  });
+}
+
+const lastNoted = new Map<string, number>();
+
+/** Records use without claiming ownership, for viewers and daemons. */
+export async function touchSessionUse(id: string, env: EnvLike = process.env): Promise<void> {
+  const file = logPath(id, env);
+  if (Date.now() - (lastNoted.get(file) ?? 0) < NOTE_INTERVAL_MS) return;
+  lastNoted.set(file, Date.now());
+  await withLog(id, env, fs.constants.O_WRONLY, async (log) => {
+    const now = new Date();
+    await log.utimes(now, now);
+  }).catch(() => {});
+}
+
+/** Records that this process uses the session, and that its owner must end before the session closes. */
+export async function noteSessionUse(id: string, env: EnvLike = process.env): Promise<void> {
+  if (Date.now() - (lastNoted.get(logPath(id, env)) ?? 0) < NOTE_INTERVAL_MS) return;
+  const state = await readAutoCloseState(id, env).catch(() => undefined);
+  if (state === undefined) return;
+  await touchSessionUse(id, env);
+  if (state.mode === "auto") await addOwners(id, state, env).catch(() => {});
+}
+
+async function addOwners(id: string, state: AutoCloseState | undefined, env: EnvLike): Promise<void> {
+  const known = new Set(state?.owners.map((owner) => JSON.stringify(owner)));
+  for (const owner of detectSessionOwners(env)) {
+    if (!known.has(JSON.stringify(owner))) await appendAutoCloseEvent(id, { event: "owner", owner }, env);
+  }
+}
+
+/** Only the user-owned global config decides, never a repository's. */
+async function configuredPolicy(env: EnvLike): Promise<{ enabled: boolean; idleMs: number }> {
+  const { autoClose, idleMinutes = DEFAULT_SESSION_IDLE_MINUTES } = (await loadGlobalConfig(env)).session ?? {};
+  if (autoClose !== undefined && typeof autoClose !== "boolean") {
+    throw new Error("Invalid session.autoClose: expected true or false");
+  }
+  if (!Number.isSafeInteger(idleMinutes) || idleMinutes < 1) {
+    throw new Error("Invalid session.idleMinutes: expected a positive integer");
+  }
+  return { enabled: autoClose !== false, idleMs: idleMinutes * 60_000 };
+}
+
+/** Sets the mode and, for "auto", claims ownership for the caller. Returns the mode in effect. */
+export async function setAutoCloseMode(
+  id: string, mode: AutoCloseMode, env: EnvLike = process.env,
+): Promise<AutoCloseMode | "off"> {
+  const { enabled, idleMs } = await configuredPolicy(env);
+  if (mode === "auto" && !enabled) return "off";
+  await fs.promises.mkdir(sessionDataDir(id, env), { recursive: true, mode: 0o700 });
+  const state = await readAutoCloseState(id, env);
+  // The owner goes first, so a watcher never sees an open session without one.
+  await appendAutoCloseEvent(id, { event: "policy", mode: "keep", idleMs }, env);
+  if (mode === "keep") return mode;
+  await addOwners(id, state, env);
+  await appendAutoCloseEvent(id, { event: "policy", mode, idleMs }, env);
+  return mode;
+}
+
+export async function claimAutoCloseWatch(id: string, env: EnvLike): Promise<ProcessIdentity> {
+  const self = readProcessIdentity(process.pid);
+  if (self === undefined) throw new Error("Cannot read this process's identity");
+  await appendAutoCloseEvent(id, { event: "watcher", ...self }, env);
+  return self;
+}
+
+export function autoCloseWatcherAlive(state: AutoCloseState): boolean {
+  return state.watcher !== undefined && identityIsAlive(state.watcher.pid, state.watcher.startTicks);
+}
+
+/** Ends the watcher of a destroyed session, unless the watcher itself runs the destroy. */
+export async function stopAutoCloseWatcher(id: string, env: EnvLike): Promise<void> {
+  const state = await readAutoCloseState(id, env);
+  const pid = state?.watcher?.pid;
+  if (state === undefined || pid === undefined || pid === process.ppid || !autoCloseWatcherAlive(state)) return;
+  // The log is a plain file, so confirm the process before signaling it.
+  const args = await fs.promises.readFile(`/proc/${pid}/cmdline`, "utf8");
+  if (args.includes(`\0session-watch\0--session\0${id}\0`)) await stopPid(pid);
+}
+
+/** What `session status` reports. A session without state is "off". */
+export async function autoCloseStatus(id: string, env: EnvLike = process.env): Promise<Record<string, unknown>> {
+  const state = await readAutoCloseState(id, env).catch(() => undefined);
+  if (state === undefined) return { mode: "off" };
+  if (state.mode === "keep") return { mode: "keep" };
+  return {
+    mode: state.mode,
+    idleMinutes: state.idleMs / 60_000,
+    lastUsedAt: new Date(state.lastUsedAt).toISOString(),
+    watching: autoCloseWatcherAlive(state),
+    owners: state.owners,
+  };
+}

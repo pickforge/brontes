@@ -139,6 +139,11 @@ async function readState(dir: string): Promise<RecordingState | undefined> {
   }
 }
 
+export async function isDesktopRecordingActive(sessionId: string, env: EnvLike = process.env): Promise<boolean> {
+  const state = await readState(recordingDir(sessionId, env));
+  return state !== undefined && processIdentityMatches({ pid: state.pid, startTicks: state.startTicks });
+}
+
 /** Stops the recorder when it still runs. True when this call stopped it. */
 async function stopRecorder(state: RecordingState): Promise<boolean> {
   if (!processIdentityMatches({ pid: state.pid, startTicks: state.startTicks })) return false;

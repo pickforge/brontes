@@ -4,6 +4,7 @@ import { isIPv4 } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentPermitUnavailableError, HumanControlActiveError, findOnPath, pickforgeHome, runCommand, withAgentPermit } from "@pickforge/lab-core";
+import { applyAutoClose } from "./session-watch.js";
 import { runReported, type BaseCliOptions } from "./shared.js";
 
 interface MacOptions extends BaseCliOptions {
@@ -196,6 +197,7 @@ async function openView(ssh: string, args: string[], simulator?: string) {
       await execApp({ ...isolation, command: python, args: ["-I", client, ssh, ...args],
         display: session.display, logDir: session.logDir, windowTimeoutMs: 120_000 });
     });
+    await applyAutoClose([session.id], "auto").catch(() => {});
     return { data: { sessionId: session.id }, lines: [session.id] };
   } catch (error) {
     await destroyDesktopSession(session.id);

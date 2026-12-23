@@ -8,6 +8,7 @@ import { appendAction, beginEvidenceRun } from "./evidence.js";
 import { ensureDir, type EnvLike } from "./paths.js";
 import { DirHandle, withDirHandle } from "./dir-handle.js";
 import { identityIsAlive, readProcessStartTicks } from "./proc.js";
+import { noteSessionUse } from "./session-auto-close.js";
 import { getSession, REAPER_CLEANUP_PENDING_META_KEY, sessionDataDir, sessionInputClosedName, takeoverIdentityName, updateSession } from "./session.js";
 
 // Keep the socket path short even for deeply nested lab homes.
@@ -1045,7 +1046,24 @@ export async function acquireAgentPermit(
   sessionId: string,
   env: EnvLike = process.env,
 ): Promise<AgentPermit> {
-  return acquirePermit(sessionId, env, "running");
+  const permit = await acquirePermit(sessionId, env, "running");
+  await noteSessionUse(sessionId, env);
+  return permit;
+}
+
+/** Whether an agent action is running. An unreadable permit counts as one. */
+export async function hasLiveAgentPermit(sessionId: string, env: EnvLike = process.env): Promise<boolean> {
+  assertSafeSessionId(sessionId);
+  return await withSessionDirectory(sessionId, env, false, async (_dir, permits) => {
+    for (const name of await permits?.readEntryNames() ?? []) {
+      if (!name.endsWith(".json")) continue;
+      const raw = await readTextIfPresent(permits!.resolve(name));
+      if (raw === undefined) continue;
+      const record = parseAgentPermitRecord(raw);
+      if (record === undefined || identityIsAlive(record.ownerPid, record.ownerStartTicks)) return true;
+    }
+    return false;
+  }) ?? false;
 }
 
 async function acquirePermit(sessionId: string, env: EnvLike, status: "running" | "starting"): Promise<AgentPermit> {

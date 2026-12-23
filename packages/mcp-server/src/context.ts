@@ -14,6 +14,7 @@ import {
   resolveConfinedPath,
   resolveRunnableSession,
   resolveScreenshotTarget as resolveTarget,
+  type AutoCloseMode,
   type EnvLike,
   type PngRaster,
   type RunnableSessionType,
@@ -39,16 +40,21 @@ export interface ViewerLauncher {
   launch(sessionId: string, env: EnvLike): Promise<import("@pickforge/lab-desktop-linux").NativeViewerHostIdentity | undefined>;
 }
 
+/** Lets sessions close after their owners end. The CLI supplies the watcher process. */
+export type AutoCloseStarter = (ids: readonly string[], mode: AutoCloseMode, env: EnvLike) => Promise<unknown>;
+
 export interface CreateMcpServerOptions {
   projectDir?: string;
   env?: EnvLike;
   viewerLauncher?: ViewerLauncher;
+  autoClose?: AutoCloseStarter;
 }
 
 export interface ServerContext {
   projectDir: string;
   env: EnvLike;
   viewerLauncher?: ViewerLauncher;
+  autoClose?: AutoCloseStarter;
 }
 
 export function resolveContext(
@@ -58,7 +64,7 @@ export function resolveContext(
   const projectDir = path.resolve(
     opts.projectDir ?? readPickforgeEnv(env, "PROJECT_DIR") ?? process.cwd(),
   );
-  return { projectDir, env, viewerLauncher: opts.viewerLauncher };
+  return { projectDir, env, viewerLauncher: opts.viewerLauncher, autoClose: opts.autoClose };
 }
 
 export interface ToolReport {
