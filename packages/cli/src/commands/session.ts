@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   createAndroidSession,
   destroyAndroidSession,
@@ -17,6 +18,7 @@ import {
   createLocalSessions,
   destroyLocalSessions,
   getSession,
+  isSessionInputClosed,
   listSessions,
   loadConfig,
   loadGlobalConfig,
@@ -328,6 +330,10 @@ function browserParts(browser: Record<string, unknown> | undefined): string[] {
   return parts;
 }
 
+function autoClosePart({ mode, idleMinutes }: { mode: string; idleMinutes?: number }): string {
+  return `auto-close=${idleMinutes === undefined ? mode : `${idleMinutes}m`}`;
+}
+
 function statusLine(entry: LocalSessionStatusEntry): string {
   const parts = [`${entry.id}  ${entry.type}  ${entry.status}`, ...titleParts(entry)];
   const desktop = entry.desktop as Record<string, unknown> | undefined;
@@ -350,10 +356,7 @@ function statusLine(entry: LocalSessionStatusEntry): string {
       `device=${android.deviceState ?? "unknown"}`,
     );
   }
-  const autoClose = entry.autoClose as { mode?: string; idleMinutes?: number } | undefined;
-  if (autoClose?.mode !== undefined) {
-    parts.push(`auto-close=${autoClose.idleMinutes === undefined ? autoClose.mode : `${autoClose.idleMinutes}m`}`);
-  }
+  parts.push(autoClosePart(entry.autoClose as { mode: string; idleMinutes?: number }));
   return parts.join("  ");
 }
 
@@ -406,11 +409,20 @@ export async function runSessionTitle(
   });
 }
 
+/** An automatic close that is still deciding sees the new mode and reopens the session. */
+async function assertStaysOpen(id: string): Promise<void> {
+  for (let attempt = 0; attempt < 50 && await isSessionInputClosed(id, process.env); attempt += 1) await delay(100);
+  if (await getSession(id) === undefined || await isSessionInputClosed(id, process.env)) {
+    throw new Error(`Session ${id} is already closing`);
+  }
+}
+
 /** Opts a running session out of automatic closing, or back in. */
 export async function runSessionKeep(id: string, opts: BaseCliOptions & { off?: boolean }): Promise<number> {
   return runReported(opts, async () => {
     if (await getSession(id) === undefined) throw new Error(`Session not found: ${id}`);
     const mode = await applyAutoClose([id], opts.off === true ? "auto" : "keep");
+    if (mode === "keep") await assertStaysOpen(id);
     if (opts.off === true && mode === "off") throw new Error("session.autoClose is false in the global config");
     return {
       data: { sessionId: id, autoClose: await autoCloseStatus(id) },

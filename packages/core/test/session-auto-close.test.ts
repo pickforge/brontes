@@ -9,7 +9,7 @@ import { detectSessionOwners, sessionOwnerEnded, type ProcessInfo } from "../src
 import { retainSessionLogs, pruneSessionLogs } from "../src/session-retention.js";
 import { createSession, destroySessionRecord, getSession, sessionDataDir, type SessionRecord } from "../src/session.js";
 import { watchSession, type SessionWatchRuntime } from "../src/session-watch.js";
-import { acquireAgentPermit, acquireHumanLease, releaseAgentPermit } from "../src/takeover.js";
+import { acquireAgentPermit, acquireHumanLease, isSessionInputClosed, releaseAgentPermit } from "../src/takeover.js";
 
 const T3_THREAD = "mcp:launch:abc123";
 let home: string;
@@ -43,6 +43,7 @@ describe("session owners", () => {
     ["a person in a terminal", chain("zsh", "alacritty"), ["zsh"]],
     ["a script a person runs, whose terminal stays open", chain("python3", "zsh", "tmux: server"), ["zsh"]],
     ["an agent inside an editor", chain(["bash", "-c", "x"], "claude", "code", "systemd"), ["code"]],
+    ["an agent that a command line started", chain("codex", ["bash", "-c", "codex; wait"], "tmux: server"), ["codex"]],
     ["a tool shell detached from its agent", chain(["bash", "-lc", "x"], "systemd"), ["unknown"]],
     ["an unreadable ancestor", chain("claude"), ["unknown"]],
   ])("finds the owner for %s", (_name, read, expected) => {
@@ -54,8 +55,8 @@ describe("session owners", () => {
     expect(ownerNames(detectSessionOwners(t3, 100, chain("claude", "t3", "systemd")))).toEqual(["t3-thread"]);
     // A tmux server that a finished thread started leaks the id to other agents.
     expect(ownerNames(detectSessionOwners(t3, 100, chain("claude", "zsh", "tmux: server")))).toEqual(["t3-thread", "claude"]);
-    // `nohup` in a thread's shell loses the agent, not the thread.
-    expect(ownerNames(detectSessionOwners(t3, 100, chain("systemd")))).toEqual(["t3-thread"]);
+    expect(ownerNames(detectSessionOwners(t3, 100, chain("codex", ["bash", "-c", "codex; wait"], "tmux: server"))))
+      .toEqual(["t3-thread", "codex"]);
     expect(ownerNames(detectSessionOwners({ T3CODE_THREAD_ID: "--help" }, 100, chain("t3", "systemd")))).toEqual(["unknown"]);
   });
 
@@ -140,6 +141,10 @@ describe("session watch", () => {
         fs.appendFileSync(path.join(sessionDataDir(id, env), AUTO_CLOSE_LOG), "{\n");
         return {};
       },
+      "policy without an idle time": async (id) => {
+        fs.appendFileSync(path.join(sessionDataDir(id, env), AUTO_CLOSE_LOG), '{"event":"policy","mode":"auto"}\n');
+        return {};
+      },
       "long command": async (id) => {
         const permit = await acquireAgentPermit(id, env);
         setTimeout(() => void releaseAgentPermit(permit), 5_500);
@@ -166,10 +171,41 @@ describe("session watch", () => {
     expect(await getSession(id, env)).toBeDefined();
   });
 
+  it("doubts a detached thread command until the same thread proves itself", async () => {
+    const { id } = await openSession();
+    const owner = { kind: "t3-thread", id: "bg" } as const;
+    await appendAutoCloseEvent(id, { event: "owner", owner: { ...owner, unverified: true } }, env);
+    expect((await readAutoCloseState(id, env))?.owners).toContainEqual({ ...owner, unverified: true });
+    expect(await sessionOwnerEnded({ ...owner, unverified: true }, env)).toBe(false);
+    await appendAutoCloseEvent(id, { event: "owner", owner }, env);
+    expect((await readAutoCloseState(id, env))?.owners).toEqual([ENDED, owner]);
+  });
+
+  it("reopens a session that someone claims while it is closing", async () => {
+    const { id } = await openSession();
+    let closed = false;
+    const claims: string[] = [];
+    // The last use check runs with input closed. Whoever claims first wins.
+    const outcome = await outcomeAfter(id, {
+      inUse: async () => {
+        if (closed || !await isSessionInputClosed(id, env)) return false;
+        closed = true;
+        await acquireAgentPermit(id, env).catch((error: Error) => claims.push(error.message));
+        await setAutoCloseMode(id, "keep", env);
+        return false;
+      },
+      destroy: async () => { throw new Error("must not run"); },
+    });
+    expect(claims).toEqual([expect.stringContaining("input is closed")]);
+    expect(outcome).toBe("released");
+    await releaseAgentPermit(await acquireAgentPermit(id, env));
+  }, 20_000);
+
   it("adds each caller as an owner and honors the global setting", async () => {
     const { id } = await openSession();
     await releaseAgentPermit(await acquireAgentPermit(id, { ...env, T3CODE_THREAD_ID: "other" }));
-    expect((await readAutoCloseState(id, env))?.owners).toContainEqual({ kind: "t3-thread", id: "other" });
+    expect((await readAutoCloseState(id, env))?.owners)
+      .toContainEqual(expect.objectContaining({ kind: "t3-thread", id: "other" }));
     fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ session: { autoClose: false } }));
     expect(await setAutoCloseMode(id, "auto", env)).toBe("off");
   });

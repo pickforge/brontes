@@ -5,7 +5,8 @@ import { identityIsAlive, parseProcStat, runCommand } from "./proc.js";
 
 /** Who drives a session. It can close by itself only after every owner has ended. */
 export type SessionOwner =
-  | { kind: "t3-thread"; id: string; home?: string }
+  /** `unverified`: the id was in the environment, but no T3 Code ancestor confirmed it. */
+  | { kind: "t3-thread"; id: string; home?: string; unverified?: true }
   | { kind: "process"; name: string; pid: number; startTicks: number; pidNamespace: string }
   /** Nothing proves when this owner ends, so its session never closes by itself. */
   | { kind: "unknown" };
@@ -51,9 +52,9 @@ function readProcess(pid: number): ProcessInfo | undefined {
     if (parsed === undefined) return undefined;
     const args = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").slice(0, -1);
     const comm = stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
-    const script = SCRIPT_RUNTIMES.has(comm) ? args.slice(1).find((arg) => !arg.startsWith("-")) : undefined;
-    const name = script === undefined ? comm : path.basename(script).replace(/\.[cm]?js$/, "");
-    return { name, args, ppid: parsed.ppid, startTicks: parsed.startTicks };
+    // Only a known agent name is taken from the arguments, which can hold inline code.
+    const script = SCRIPT_RUNTIMES.has(comm) ? path.basename(args[1] ?? "").replace(/\.[cm]?js$/, "") : "";
+    return { name: AGENTS.has(script) ? script : comm, args, ppid: parsed.ppid, startTicks: parsed.startTicks };
   } catch {
     return undefined;
   }
@@ -94,8 +95,10 @@ function owningProcess(chain: Ancestor[] | undefined): Ancestor | undefined {
   const program = [...chain].reverse().find((info) => !isInteractiveShell(info));
   // An agent that someone started from a terminal ends before that terminal.
   if (program !== undefined && AGENTS.has(program.name)) return program;
-  // A lone `sh -c` can end while the agent behind it is still working.
-  return SHELLS.has(top.name) && !isInteractiveShell(top) ? undefined : top;
+  if (isInteractiveShell(top) || !SHELLS.has(top.name)) return top;
+  // Below a `sh -c`, only a program is worth waiting for. A lone one is a tool
+  // call that can end while the agent behind it is still working.
+  return [...chain].reverse().find((info) => !SHELLS.has(info.name));
 }
 
 /** The owners of the command that this process runs. */
@@ -117,14 +120,13 @@ export function detectSessionOwners(
   if (threadId === undefined || threadId === "") return [processOwner];
   if (!T3_THREAD_ID.test(threadId)) return [{ kind: "unknown" }];
   const thread: SessionOwner = {
-    kind: "t3-thread", id: threadId, ...(env.T3CODE_HOME ? { home: env.T3CODE_HOME } : {}),
+    kind: "t3-thread", id: threadId, ...(env.T3CODE_HOME ? { home: path.resolve(env.T3CODE_HOME) } : {}),
   };
   // The thread id alone is proof only below a T3 Code process. A tmux server
   // started inside a thread passes the id to every later pane, so whatever runs
-  // there must end too. A detached command has no such process to name.
-  return owning === undefined || chain?.some((info) => T3_PROCESS.test(info.name)) === true
-    ? [thread]
-    : [thread, processOwner];
+  // there must end too.
+  if (chain?.some((info) => T3_PROCESS.test(info.name)) === true) return [thread];
+  return owning === undefined ? [{ ...thread, unverified: true }] : [thread, processOwner];
 }
 
 interface T3Thread {
@@ -139,20 +141,31 @@ interface T3Thread {
   pullRequests?: Array<{ watching?: boolean }>;
 }
 
+const T3_FIELDS: Record<Exclude<keyof T3Thread, "pullRequests">, string[]> = {
+  status: ["string"],
+  settled: ["boolean"],
+  archived: ["boolean"],
+  snoozed: ["boolean"],
+  activeRunId: ["string", "null"],
+  pendingRequestCount: ["number"],
+  parentThreadId: ["string", "null"],
+  relationshipToParent: ["string", "null"],
+};
+
+/** Undefined when this T3 Code version does not report a field the decision needs. */
 function parseT3Thread(stdout: string): T3Thread | undefined {
   const thread = (JSON.parse(stdout) as { thread?: Partial<T3Thread> | null }).thread;
   if (typeof thread !== "object" || thread === null) return undefined;
-  const complete = typeof thread.status === "string" && typeof thread.settled === "boolean" &&
-    typeof thread.archived === "boolean" && typeof thread.snoozed === "boolean" &&
-    thread.activeRunId !== undefined && typeof thread.pendingRequestCount === "number" &&
-    thread.parentThreadId !== undefined && thread.relationshipToParent !== undefined;
-  return complete ? thread as T3Thread : undefined;
+  return Object.entries(T3_FIELDS).every(([name, types]) => {
+    const value = thread[name as keyof T3Thread];
+    return types.includes(value === null ? "null" : typeof value);
+  }) ? thread as T3Thread : undefined;
 }
 
 function t3ThreadCanWake(thread: T3Thread): boolean {
-  return thread.activeRunId !== null || thread.pendingRequestCount !== 0 || thread.snoozed ||
-    !T3_FINISHED_STATUSES.has(thread.status) ||
-    thread.pullRequests?.some((pr) => pr.watching !== false) === true;
+  const waiting = thread.activeRunId !== null || thread.pendingRequestCount !== 0 || thread.snoozed;
+  const watching = thread.pullRequests?.some((pr) => pr.watching !== false) === true;
+  return waiting || watching || !T3_FINISHED_STATUSES.has(thread.status);
 }
 
 async function t3ThreadEnded(id: string, home: string | undefined, env: EnvLike, depth = 0): Promise<boolean> {
@@ -172,7 +185,7 @@ async function t3ThreadEnded(id: string, home: string | undefined, env: EnvLike,
 /** True only on proof. An error, an unknown state or an unreadable process is not proof. */
 export async function sessionOwnerEnded(owner: SessionOwner, env: EnvLike = process.env): Promise<boolean> {
   try {
-    if (owner.kind === "t3-thread") return await t3ThreadEnded(owner.id, owner.home, env);
+    if (owner.kind === "t3-thread") return owner.unverified !== true && await t3ThreadEnded(owner.id, owner.home, env);
     if (owner.kind !== "process") return false;
     return owner.pidNamespace === pidNamespace() && !identityIsAlive(owner.pid, owner.startTicks);
   } catch {

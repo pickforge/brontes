@@ -8,7 +8,7 @@ import { appendAction, beginEvidenceRun } from "./evidence.js";
 import { ensureDir, type EnvLike } from "./paths.js";
 import { DirHandle, withDirHandle } from "./dir-handle.js";
 import { identityIsAlive, readProcessStartTicks } from "./proc.js";
-import { noteSessionUse } from "./session-auto-close.js";
+import { autoCloseWatcherAlive, noteSessionUse, readAutoCloseState } from "./session-auto-close.js";
 import { getSession, REAPER_CLEANUP_PENDING_META_KEY, sessionDataDir, sessionInputClosedName, takeoverIdentityName, updateSession } from "./session.js";
 
 // Keep the socket path short even for deeply nested lab homes.
@@ -1047,8 +1047,13 @@ export async function acquireAgentPermit(
   env: EnvLike = process.env,
 ): Promise<AgentPermit> {
   const permit = await acquirePermit(sessionId, env, "running");
-  await noteSessionUse(sessionId, env);
-  return permit;
+  try {
+    await noteSessionUse(sessionId, env);
+    return permit;
+  } catch (error) {
+    await releaseAgentPermit(permit).catch(() => {});
+    throw agentPermitError(error);
+  }
 }
 
 /** Whether an agent action is running. An unreadable permit counts as one. */
@@ -1175,14 +1180,46 @@ export class SessionInputDrainTimeoutError extends Error {
   }
 }
 
-async function closeSessionInput(id: string, env: EnvLike): Promise<void> {
+/** Returns whether this call closed it. */
+async function closeSessionInput(id: string, env: EnvLike): Promise<boolean> {
   const root = path.dirname(sessionDataDir(id, env));
   await ensureDir(root);
-  await withDirHandle(DirHandle.open(root), async (dir) => {
+  return withDirHandle(DirHandle.open(root), async (dir) => {
     const marker = await dir.openFile(sessionInputClosedName(id), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600)
       .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
     await marker?.close();
+    return marker !== undefined;
   });
+}
+
+/**
+ * Closes input only if the session is still unused, and reports whether it is
+ * closed. Commands and human control publish their claim and then check the
+ * closure, so either they fail here or `isUnused` sees them.
+ */
+export async function closeUnusedSessionInput(
+  id: string, env: EnvLike, isUnused: () => Promise<boolean>,
+): Promise<boolean> {
+  if (!await closeSessionInput(id, env)) return true;
+  let unused = false;
+  try {
+    unused = await isUnused();
+  } finally {
+    if (!unused) await unlinkIfPresent(path.join(path.dirname(sessionDataDir(id, env)), sessionInputClosedName(id)));
+  }
+  return unused;
+}
+
+/** How long a live watcher can take to decide between closing input and reopening it. */
+const CLOSURE_DECISION_MS = 60_000;
+
+/** Whether an automatic close is still deciding, so the closure is not an interrupted teardown. */
+export async function isAutoCloseDeciding(id: string, env: EnvLike): Promise<boolean> {
+  const state = await readAutoCloseState(id, env).catch(() => undefined);
+  if (state === undefined || !autoCloseWatcherAlive(state)) return false;
+  const marker = path.join(path.dirname(sessionDataDir(id, env)), sessionInputClosedName(id));
+  const stat = await fs.promises.lstat(marker).catch(() => undefined);
+  return stat !== undefined && Date.now() - stat.mtimeMs < CLOSURE_DECISION_MS;
 }
 
 export async function stopSessionAgentInput(

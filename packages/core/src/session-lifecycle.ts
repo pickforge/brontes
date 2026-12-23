@@ -1,4 +1,4 @@
-import { isSessionInputClosed, markSessionCleanupPendingIfInputClosed } from "./takeover.js";
+import { isAutoCloseDeciding, isSessionInputClosed, markSessionCleanupPendingIfInputClosed } from "./takeover.js";
 import type { EnvLike } from "./paths.js";
 import {
   REAPER_CLEANUP_PENDING_META_KEY,
@@ -405,7 +405,7 @@ export async function reapDeadRunningSessions(
     // record. A completed rollback is an error record kept for inspection.
     const retryPending = record.status === "error"
       ? record.meta?.[REAPER_CLEANUP_PENDING_META_KEY] === true
-      : await isSessionInputClosed(record.id, env);
+      : await isSessionInputClosed(record.id, env) && !await isAutoCloseDeciding(record.id, env);
     if (record.status !== "running" && !retryPending) continue;
     if (!canTeardownLocalSession(record, runtime)) continue;
     if (!retryPending && (await isAlive(record))) continue;

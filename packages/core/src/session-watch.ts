@@ -11,7 +11,7 @@ import type { EnvLike } from "./env-compat.js";
 import { listLearnSessions } from "./learn-store.js";
 import { getSession, sessionDataDir, type SessionRecord } from "./session.js";
 import { sessionOwnerEnded, type SessionOwner } from "./session-owner.js";
-import { AGENT_PERMITS_DIR, checkHumanLeaseBusy, hasLiveAgentPermit, isHumanLeaseStale, readHumanLeaseRaw } from "./takeover.js";
+import { AGENT_PERMITS_DIR, checkHumanLeaseBusy, closeUnusedSessionInput, hasLiveAgentPermit, isHumanLeaseStale, readHumanLeaseRaw } from "./takeover.js";
 
 const GONE_POLL_MS = 2_000;
 
@@ -24,6 +24,18 @@ export interface SessionWatchRuntime {
 }
 
 export type SessionWatchOutcome = "closed" | "gone" | "released";
+
+/** Waits until the record is replaced or removed, or for `ms`. */
+async function recordChange(id: string, env: EnvLike, ms: number): Promise<void> {
+  const stop = new AbortController();
+  try {
+    fs.watch(`${sessionDataDir(id, env)}.json`, { signal: stop.signal }, () => stop.abort()).on("error", () => {});
+  } catch {
+    // The record is gone or cannot be watched. The next check decides.
+  }
+  await delay(ms, undefined, { signal: stop.signal }).catch(() => {});
+  stop.abort();
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
@@ -57,10 +69,12 @@ async function isDemonstrating(id: string, env: EnvLike): Promise<boolean> {
 
 /** A failed check counts as use. */
 async function isInUse(record: SessionRecord, runtime: SessionWatchRuntime, env: EnvLike): Promise<boolean> {
+  const checks = [hasLiveAgentPermit, humanMayControl, isDemonstrating, () => runtime.inUse(record)];
   try {
-    return record.status === "starting" || await hasLiveAgentPermit(record.id, env) ||
-      await humanMayControl(record.id, env) || await isDemonstrating(record.id, env) ||
-      await runtime.inUse(record);
+    for (const check of checks) {
+      if (await check(record.id, env)) return true;
+    }
+    return record.status === "starting";
   } catch {
     return true;
   }
@@ -84,9 +98,10 @@ async function closeIfStillIdle(
   record: SessionRecord, state: AutoCloseState, usedAt: number, runtime: SessionWatchRuntime, env: EnvLike,
 ): Promise<boolean> {
   const { id } = record;
-  if (await isInUse(record, runtime, env)) return false;
-  const current = await readAutoCloseState(id, env);
-  if (JSON.stringify(current) !== JSON.stringify(state) || lastUse(record, state, env) > usedAt) return false;
+  const closed = await closeUnusedSessionInput(id, env, async () =>
+    !await isInUse(record, runtime, env) && lastUse(record, state, env) <= usedAt &&
+    JSON.stringify(await readAutoCloseState(id, env)) === JSON.stringify(state));
+  if (!closed) return false;
   const idleMinutes = Math.round((Date.now() - usedAt) / 60_000);
   await appendAutoCloseEvent(id, {
     event: "closing", detail: `idle for ${idleMinutes} min; ended: ${state.owners.map(describeOwner).join(", ")}`,
@@ -156,7 +171,6 @@ export async function watchSession(
       nextPollAt = Date.now() + 30_000;
       endedAt = undefined;
     }
-    await delay(Math.min(GONE_POLL_MS, Math.max(nextPollAt - Date.now(), 100)));
+    await recordChange(id, env, Math.min(GONE_POLL_MS, Math.max(nextPollAt - Date.now(), 100)));
   }
 }
-

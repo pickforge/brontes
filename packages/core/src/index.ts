@@ -454,6 +454,7 @@ export {
   AUTO_CLOSE_LOG,
   autoCloseStatus,
   autoCloseWatcherAlive,
+  holdSessionUse,
   noteSessionUse,
   readAutoCloseState,
   setAutoCloseMode,

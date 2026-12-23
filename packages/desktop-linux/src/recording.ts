@@ -10,6 +10,7 @@ import {
   EVIDENCE_MAX_BYTES,
   EVIDENCE_MAX_LINE_BYTES,
   getSession,
+  identityIsAlive,
   isEvidenceEnabled,
   loadConfig,
   measureRunEvidenceUsage,
@@ -139,9 +140,12 @@ async function readState(dir: string): Promise<RecordingState | undefined> {
   }
 }
 
+/** Only a missing state file or a dead recorder proves that nothing records. */
 export async function isDesktopRecordingActive(sessionId: string, env: EnvLike = process.env): Promise<boolean> {
-  const state = await readState(recordingDir(sessionId, env));
-  return state !== undefined && processIdentityMatches({ pid: state.pid, startTicks: state.startTicks });
+  const dir = recordingDir(sessionId, env);
+  if (!fs.existsSync(path.join(dir, STATE_FILE))) return false;
+  const state = await readState(dir);
+  return state === undefined || identityIsAlive(state.pid, state.startTicks);
 }
 
 /** Stops the recorder when it still runs. True when this call stopped it. */

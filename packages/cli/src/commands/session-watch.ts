@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   autoCloseWatcherAlive,
@@ -30,11 +31,17 @@ function cliCommand(env: EnvLike): { binary: string; args: string[] } {
   return { binary: installed, args: [] };
 }
 
+/** A relative home override would mean another directory for the watcher. */
+function absoluteHome(env: EnvLike): EnvLike {
+  return Object.fromEntries(["BRONTES_HOME", "PICKFORGE_HOME", "PICKLAB_HOME"].flatMap((name) =>
+    env[name] ? [[name, path.resolve(env[name])]] : []));
+}
+
 function startWatcher(id: string, env: EnvLike): void {
   const { binary, args } = cliCommand(env);
   const child = spawn(binary, [...args, "internal", "session-watch", "--session", id], {
     // Not the caller's directory, which can be a worktree that is deleted later.
-    cwd: "/", detached: true, env: { ...process.env, ...env }, stdio: "ignore",
+    cwd: "/", detached: true, env: { ...process.env, ...env, ...absoluteHome(env) }, stdio: "ignore",
   });
   child.on("error", () => {});
   child.unref();

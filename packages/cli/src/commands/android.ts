@@ -8,6 +8,7 @@ import {
   back,
   clearLogcat,
   compactUiTree,
+  findOwnedAndroidSessionForSerial,
   DEFAULT_RAW_MAX_CHARS,
   DEVICE_POSTURES,
   DISPLAY_PRESETS,
@@ -43,7 +44,7 @@ import {
   type FoldAction,
   type RotationDegrees,
 } from "@pickforge/lab-android";
-import { listSessions, redactSecrets } from "@pickforge/lab-core";
+import { holdSessionUse, listSessions, redactSecrets } from "@pickforge/lab-core";
 import fs from "node:fs";
 import {
   captureToTarget,
@@ -84,6 +85,9 @@ async function resolveAndroidTarget(
     throw new Error("Pass either --session or --serial, not both");
   }
   if (opts.serial !== undefined) {
+    // An unclear alias never blocked a raw serial command, and still does not.
+    const owned = await findOwnedAndroidSessionForSerial(opts.serial).catch(() => undefined);
+    if (owned !== undefined) await holdSessionUse(owned.id);
     return { serial: opts.serial };
   }
   const record = await resolveSessionRecord("android", opts);
