@@ -1230,7 +1230,7 @@ export async function holdSessionUse(id: string, env: EnvLike = process.env): Pr
   await noteSessionUse(id, env);
   if (await readAutoCloseState(id, env) === undefined) return () => {};
   await assertInputNotClosed(id, path.dirname(sessionDataDir(id, env)));
-  const timer = setInterval(() => void touchSessionUse(id, env).catch(() => {}), NOTE_INTERVAL_MS).unref();
+  const timer = setInterval(() => void touchSessionUse(id, env).catch(() => {}), NOTE_INTERVAL_MS + 1_000).unref();
   return () => clearInterval(timer);
 }
 

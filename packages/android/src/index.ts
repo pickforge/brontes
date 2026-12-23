@@ -56,6 +56,7 @@ export {
   assertNoRunningAndroidHumanLease,
   endAndroidHumanTakeover,
   findOwnedAndroidSessionForSerial,
+  holdPossibleSession,
   startAndroidHumanTakeover,
   withAndroidAgentPermit,
   type AndroidHumanTakeoverHandle,

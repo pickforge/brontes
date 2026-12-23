@@ -120,7 +120,8 @@ async function closeIfStillIdle(
   const closed = await closeUnusedSessionInput(id, env, async () =>
     !await isInUse(record, runtime, env) && !await isDemonstrating(id, env) && lastUse(record, state, env) <= usedAt &&
     JSON.stringify(await readAutoCloseState(id, env)) === JSON.stringify(state));
-  if (!closed) return false;
+  // An explicit destroy can have finished while this waited for the lock.
+  if (!closed || await getSession(id, env) === undefined) return false;
   const idleMinutes = Math.round((Date.now() - usedAt) / 60_000);
   await appendAutoCloseEvent(id, {
     event: "closing", detail: `idle for ${idleMinutes} min; ended: ${state.owners.map(describeOwner).join(", ")}`,

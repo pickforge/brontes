@@ -25,17 +25,25 @@ export interface AndroidPermitTarget {
 /** Receives each session whose device could be the one behind a serial that cannot be verified. */
 export type OnPossibleSession = (session: SessionRecord) => Promise<void>;
 
+/**
+ * A possible session is only a guess, so one that is already closing must not
+ * fail a command that may target another device.
+ */
+export async function holdPossibleSession(id: string, env: EnvLike): Promise<() => void> {
+  return holdSessionUse(id, env).catch(() => () => {});
+}
+
 async function checkPossibleSessions(
   sessions: readonly SessionRecord[],
   env: EnvLike,
   onPossible: OnPossibleSession | undefined,
 ): Promise<void> {
+  for (const session of sessions) await onPossible?.(session);
   for (const session of sessions) {
     const busy = await checkHumanLeaseBusy(session.id, env);
     if (busy !== undefined) {
       throw new HumanControlActiveError(busy);
     }
-    await onPossible?.(session);
   }
 }
 
@@ -133,7 +141,7 @@ export async function withAndroidAgentPermit<T>(
   const releases: Array<() => void> = [];
   try {
     const owned = await findOwnedAndroidSessionForSerial(target.serial, env, async ({ id }) => {
-      releases.push(await holdSessionUse(id, env));
+      releases.push(await holdPossibleSession(id, env));
     });
     return await (owned === undefined ? fn() : withOwnedSession(owned, env, fn));
   } finally {
