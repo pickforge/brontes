@@ -89,12 +89,6 @@ function appliedLine(state: AutoCloseState, line: string): boolean {
   }
 }
 
-/** A detached command of a thread that already proved itself adds no doubt. */
-function withoutConfirmed(owners: SessionOwner[]): SessionOwner[] {
-  const confirmed = new Set(owners.flatMap((owner) => owner.kind === "t3-thread" && !owner.unverified ? [owner.id] : []));
-  return owners.filter((owner) => owner.kind !== "t3-thread" || !owner.unverified || !confirmed.has(owner.id));
-}
-
 /** Undefined when the session does not take part. An unreadable line keeps the session open. */
 export async function readAutoCloseState(id: string, env: EnvLike = process.env): Promise<AutoCloseState | undefined> {
   return withLog(id, env, fs.constants.O_RDONLY, async (file) => {
@@ -103,7 +97,6 @@ export async function readAutoCloseState(id: string, env: EnvLike = process.env)
     for (const line of (await file.readFile("utf8")).split("\n").filter(Boolean)) {
       if (!appliedLine(state, line)) state.owners.push({ kind: "unknown" });
     }
-    state.owners = withoutConfirmed(state.owners);
     return state;
   });
 }

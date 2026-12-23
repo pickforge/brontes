@@ -78,13 +78,11 @@ interface AndroidTarget {
   sessionId?: string;
 }
 
-/** An unclear alias can be any running device, so all of them count as used. */
+/** Marks the session behind a raw serial as used, or every one that could be behind it. */
 async function holdSerialUse(serial: string): Promise<void> {
-  const owned = await findOwnedAndroidSessionForSerial(serial).then(
-    (record) => record === undefined ? [] : [record],
-    async () => (await listSessions()).filter((record) => record.status === "running" && record.android !== undefined),
-  );
-  for (const { id } of owned) await holdSessionUse(id);
+  const hold = async ({ id }: { id: string }): Promise<void> => void await holdSessionUse(id);
+  const owned = await findOwnedAndroidSessionForSerial(serial, process.env, hold);
+  if (owned !== undefined) await hold(owned);
 }
 
 async function resolveAndroidTarget(

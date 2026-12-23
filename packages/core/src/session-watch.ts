@@ -38,11 +38,14 @@ async function recordChange(id: string, env: EnvLike, ms: number): Promise<void>
   } catch {
     // The record is gone or this host has no watches left.
   }
-  // It can have gone just before the watch started.
-  if (await getSession(id, env) !== undefined) {
-    await delay(waitMs, undefined, { signal: stop.signal }).catch(() => {});
+  try {
+    // It can have gone just before the watch started.
+    if (await getSession(id, env) !== undefined) {
+      await delay(waitMs, undefined, { signal: stop.signal }).catch(() => {});
+    }
+  } finally {
+    stop.abort();
   }
-  stop.abort();
 }
 
 async function isRecordedWatcher(id: string, env: EnvLike): Promise<boolean> {

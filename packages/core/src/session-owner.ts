@@ -5,8 +5,7 @@ import { identityIsAlive, parseProcStat, runCommand } from "./proc.js";
 
 /** Who drives a session. It can close by itself only after every owner has ended. */
 export type SessionOwner =
-  /** `unverified`: the id was in the environment, but no T3 Code ancestor confirmed it. */
-  | { kind: "t3-thread"; id: string; home?: string; unverified?: true }
+  | { kind: "t3-thread"; id: string; home?: string }
   | { kind: "process"; name: string; pid: number; startTicks: number; pidNamespace: string }
   /** Nothing proves when this owner ends, so its session never closes by itself. */
   | { kind: "unknown" };
@@ -119,26 +118,13 @@ export function detectSessionOwners(
   const threadId = env.T3CODE_THREAD_ID;
   if (threadId === undefined || threadId === "") return [processOwner];
   if (!T3_THREAD_ID.test(threadId)) return [{ kind: "unknown" }];
-  const thread: SessionOwner & { kind: "t3-thread" } = {
+  const thread: SessionOwner = {
     kind: "t3-thread", id: threadId, ...(env.T3CODE_HOME ? { home: path.resolve(env.T3CODE_HOME) } : {}),
   };
-  return withT3Provenance(thread, processOwner, chain, env);
-}
-
-/**
- * The thread id alone is proof only below a T3 Code process. A tmux server
- * started inside a thread passes the id to every later pane, so whatever runs
- * there must end too.
- */
-function withT3Provenance(
-  thread: SessionOwner & { kind: "t3-thread" }, processOwner: SessionOwner, chain: Ancestor[] | undefined, env: EnvLike,
-): SessionOwner[] {
-  if (chain?.some((info) => T3_PROCESS.test(info.name)) === true) return [thread];
-  // A detached command has no ancestor to name. Outside a multiplexer, and with
-  // every ancestor readable, the thread can still vouch for it later.
-  const inMultiplexer = Boolean(env.TMUX || env.STY || env.ZELLIJ);
-  const detached = chain !== undefined && processOwner.kind === "unknown" && !inMultiplexer;
-  return detached ? [{ ...thread, unverified: true }] : [thread, processOwner];
+  // The thread id alone is proof only below a T3 Code process. A tmux server or
+  // a job started inside a thread passes the id on after the thread ends, so
+  // whatever runs there must end too. A detached command stays unknown.
+  return chain?.some((info) => T3_PROCESS.test(info.name)) === true ? [thread] : [thread, processOwner];
 }
 
 interface T3Thread {
@@ -197,7 +183,7 @@ async function t3ThreadEnded(id: string, home: string | undefined, env: EnvLike,
 /** True only on proof. An error, an unknown state or an unreadable process is not proof. */
 export async function sessionOwnerEnded(owner: SessionOwner, env: EnvLike = process.env): Promise<boolean> {
   try {
-    if (owner.kind === "t3-thread") return owner.unverified !== true && await t3ThreadEnded(owner.id, owner.home, env);
+    if (owner.kind === "t3-thread") return await t3ThreadEnded(owner.id, owner.home, env);
     if (owner.kind !== "process") return false;
     return owner.pidNamespace === pidNamespace() && !identityIsAlive(owner.pid, owner.startTicks);
   } catch {

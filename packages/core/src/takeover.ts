@@ -1223,14 +1223,15 @@ export async function closeUnusedSessionInput(
 }
 
 /**
- * Notes use for as long as this process runs. Only for one-shot commands.
- * Rejects when the session is already closing.
+ * Notes use until the returned function runs or this process ends. Rejects when
+ * the session is already closing.
  */
-export async function holdSessionUse(id: string, env: EnvLike = process.env): Promise<void> {
+export async function holdSessionUse(id: string, env: EnvLike = process.env): Promise<() => void> {
   await noteSessionUse(id, env);
-  if (await readAutoCloseState(id, env) === undefined) return;
+  if (await readAutoCloseState(id, env) === undefined) return () => {};
   await assertInputNotClosed(id, path.dirname(sessionDataDir(id, env)));
-  setInterval(() => void touchSessionUse(id, env).catch(() => {}), NOTE_INTERVAL_MS).unref();
+  const timer = setInterval(() => void touchSessionUse(id, env).catch(() => {}), NOTE_INTERVAL_MS).unref();
+  return () => clearInterval(timer);
 }
 
 /** How long a live watcher can take to decide between closing input and reopening it. */

@@ -1,6 +1,7 @@
 import {
   acquireHumanLease,
   checkHumanLeaseBusy,
+  holdSessionUse,
   HumanControlActiveError,
   listSessions,
   releaseHumanLease,
@@ -21,15 +22,20 @@ export interface AndroidPermitTarget {
   sessionId?: string;
 }
 
-async function failIfAnyHumanLeaseBusy(
+/** Receives each session whose device could be the one behind a serial that cannot be verified. */
+export type OnPossibleSession = (session: SessionRecord) => Promise<void>;
+
+async function checkPossibleSessions(
   sessions: readonly SessionRecord[],
   env: EnvLike,
+  onPossible: OnPossibleSession | undefined,
 ): Promise<void> {
   for (const session of sessions) {
     const busy = await checkHumanLeaseBusy(session.id, env);
     if (busy !== undefined) {
       throw new HumanControlActiveError(busy);
     }
+    await onPossible?.(session);
   }
 }
 
@@ -37,11 +43,12 @@ async function matchSerialByHardwareId(
   serial: string,
   runningAndroid: readonly SessionRecord[],
   env: EnvLike,
+  onPossible: OnPossibleSession | undefined,
 ): Promise<SessionRecord | undefined> {
   const candidateId = await resolveCanonicalDeviceId({ serial, env, probeHardware: true });
   if (!candidateId.startsWith("hw:")) {
     // Fail closed when a TCP alias (incoming or owned) cannot be verified while a lease is active.
-    await failIfAnyHumanLeaseBusy(runningAndroid, env);
+    await checkPossibleSessions(runningAndroid, env, onPossible);
     return undefined;
   }
   const unverifiedOwned: SessionRecord[] = [];
@@ -58,9 +65,7 @@ async function matchSerialByHardwareId(
       unverifiedOwned.push(session);
     }
   }
-  if (unverifiedOwned.length > 0) {
-    await failIfAnyHumanLeaseBusy(unverifiedOwned, env);
-  }
+  await checkPossibleSessions(unverifiedOwned, env, onPossible);
   return undefined;
 }
 
@@ -73,6 +78,7 @@ async function matchSerialByHardwareId(
 export async function findOwnedAndroidSessionForSerial(
   serial: string,
   env: EnvLike = process.env,
+  onPossible?: OnPossibleSession,
 ): Promise<SessionRecord | undefined> {
   const sessions = await listSessions(env);
   const runningAndroid: SessionRecord[] = [];
@@ -89,7 +95,7 @@ export async function findOwnedAndroidSessionForSerial(
     isTcpSerial(serial) ||
     runningAndroid.some((s) => s.android?.serial !== undefined && isTcpSerial(s.android.serial));
   if (runningAndroid.length > 0 && hasTcpAliasCandidate) {
-    return matchSerialByHardwareId(serial, runningAndroid, env);
+    return matchSerialByHardwareId(serial, runningAndroid, env, onPossible);
   }
   return undefined;
 }
@@ -124,10 +130,18 @@ export async function withAndroidAgentPermit<T>(
   if (target.sessionId !== undefined) {
     return withAgentPermit(target.sessionId, env, fn);
   }
-  const owned = await findOwnedAndroidSessionForSerial(target.serial, env);
-  if (owned === undefined) {
-    return fn();
+  const releases: Array<() => void> = [];
+  try {
+    const owned = await findOwnedAndroidSessionForSerial(target.serial, env, async ({ id }) => {
+      releases.push(await holdSessionUse(id, env));
+    });
+    return await (owned === undefined ? fn() : withOwnedSession(owned, env, fn));
+  } finally {
+    for (const release of releases) release();
   }
+}
+
+async function withOwnedSession<T>(owned: SessionRecord, env: EnvLike, fn: () => Promise<T>): Promise<T> {
   const busy = await checkHumanLeaseBusy(owned.id, env);
   if (busy !== undefined) {
     throw new HumanControlActiveError(busy);

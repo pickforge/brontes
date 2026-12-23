@@ -57,9 +57,8 @@ describe("session owners", () => {
     expect(ownerNames(detectSessionOwners(t3, 100, chain("claude", "zsh", "tmux: server")))).toEqual(["t3-thread", "claude"]);
     expect(ownerNames(detectSessionOwners(t3, 100, chain("codex", ["bash", "-c", "codex; wait"], "tmux: server"))))
       .toEqual(["t3-thread", "codex"]);
-    // A detached command loses its ancestors. In a tmux pane its id proves nothing.
-    expect(detectSessionOwners(t3, 100, chain("systemd"))).toEqual([{ kind: "t3-thread", id: T3_THREAD, unverified: true }]);
-    expect(ownerNames(detectSessionOwners({ ...t3, TMUX: "x" }, 100, chain("systemd")))).toEqual(["t3-thread", "unknown"]);
+    // A detached command cannot show that the thread is really behind it.
+    expect(ownerNames(detectSessionOwners(t3, 100, chain("systemd")))).toEqual(["t3-thread", "unknown"]);
     expect(ownerNames(detectSessionOwners({ T3CODE_THREAD_ID: "--help" }, 100, chain("t3", "systemd")))).toEqual(["unknown"]);
   });
 
@@ -173,16 +172,6 @@ describe("session watch", () => {
     await noteSessionUse(id, env);
     expect(await readAutoCloseState(id, env)).toBeUndefined();
     expect(await getSession(id, env)).toBeDefined();
-  });
-
-  it("doubts a detached thread command until the same thread proves itself", async () => {
-    const { id } = await openSession();
-    const owner = { kind: "t3-thread", id: "bg" } as const;
-    await appendAutoCloseEvent(id, { event: "owner", owner: { ...owner, unverified: true } }, env);
-    expect((await readAutoCloseState(id, env))?.owners).toContainEqual({ ...owner, unverified: true });
-    expect(await sessionOwnerEnded({ ...owner, unverified: true }, env)).toBe(false);
-    await appendAutoCloseEvent(id, { event: "owner", owner }, env);
-    expect((await readAutoCloseState(id, env))?.owners).toEqual([ENDED, owner]);
   });
 
   it("reopens a session that someone claims while it is closing", async () => {
