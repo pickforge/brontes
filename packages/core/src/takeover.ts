@@ -8,7 +8,10 @@ import { appendAction, beginEvidenceRun } from "./evidence.js";
 import { ensureDir, type EnvLike } from "./paths.js";
 import { DirHandle, withDirHandle } from "./dir-handle.js";
 import { identityIsAlive, readProcessStartTicks } from "./proc.js";
-import { autoCloseWatcherAlive, noteSessionUse, readAutoCloseState } from "./session-auto-close.js";
+import {
+  autoCloseWatcherAlive, NOTE_INTERVAL_MS, noteSessionUse, readAutoCloseState, touchSessionUse,
+} from "./session-auto-close.js";
+import { withSessionVncLock } from "./session-lock.js";
 import { getSession, REAPER_CLEANUP_PENDING_META_KEY, sessionDataDir, sessionInputClosedName, takeoverIdentityName, updateSession } from "./session.js";
 
 // Keep the socket path short even for deeply nested lab homes.
@@ -1200,19 +1203,34 @@ async function closeSessionInput(id: string, env: EnvLike): Promise<boolean> {
 /**
  * Closes input only if the session is still unused, and reports whether it is
  * closed. Commands and human control publish their claim and then check the
- * closure, so either they fail here or `isUnused` sees them.
+ * closure, so either they fail here or `isUnused` sees them. Every teardown
+ * closes input under the same lock, so none can rely on a closure that this
+ * takes back.
  */
 export async function closeUnusedSessionInput(
   id: string, env: EnvLike, isUnused: () => Promise<boolean>,
 ): Promise<boolean> {
-  if (!await closeSessionInput(id, env)) return true;
-  let unused = false;
-  try {
-    unused = await isUnused();
-  } finally {
-    if (!unused) await unlinkIfPresent(path.join(path.dirname(sessionDataDir(id, env)), sessionInputClosedName(id)));
-  }
-  return unused;
+  return withSessionVncLock(id, env, async () => {
+    if (!await closeSessionInput(id, env)) return true;
+    let unused = false;
+    try {
+      unused = await isUnused();
+    } finally {
+      if (!unused) await unlinkIfPresent(path.join(path.dirname(sessionDataDir(id, env)), sessionInputClosedName(id)));
+    }
+    return unused;
+  });
+}
+
+/**
+ * Notes use for as long as this process runs. Only for one-shot commands.
+ * Rejects when the session is already closing.
+ */
+export async function holdSessionUse(id: string, env: EnvLike = process.env): Promise<void> {
+  await noteSessionUse(id, env);
+  if (await readAutoCloseState(id, env) === undefined) return;
+  await assertInputNotClosed(id, path.dirname(sessionDataDir(id, env)));
+  setInterval(() => void touchSessionUse(id, env).catch(() => {}), NOTE_INTERVAL_MS).unref();
 }
 
 /** How long a live watcher can take to decide between closing input and reopening it. */

@@ -394,6 +394,12 @@ export async function teardownLocalSession(
   );
 }
 
+/** Closed input means one, unless a watcher is deciding or has just taken the closure back. */
+async function isInterruptedTeardown(id: string, env: EnvLike): Promise<boolean> {
+  return await isSessionInputClosed(id, env) && !await isAutoCloseDeciding(id, env) &&
+    await isSessionInputClosed(id, env);
+}
+
 export async function reapDeadRunningSessions(
   env: EnvLike,
   runtime: LocalSessionTeardownRuntime,
@@ -405,7 +411,7 @@ export async function reapDeadRunningSessions(
     // record. A completed rollback is an error record kept for inspection.
     const retryPending = record.status === "error"
       ? record.meta?.[REAPER_CLEANUP_PENDING_META_KEY] === true
-      : await isSessionInputClosed(record.id, env) && !await isAutoCloseDeciding(record.id, env);
+      : await isInterruptedTeardown(record.id, env);
     if (record.status !== "running" && !retryPending) continue;
     if (!canTeardownLocalSession(record, runtime)) continue;
     if (!retryPending && (await isAlive(record))) continue;

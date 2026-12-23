@@ -15,8 +15,7 @@ import { detectSessionOwners, type SessionOwner } from "./session-owner.js";
  */
 export const AUTO_CLOSE_LOG = "auto-close.log";
 export const DEFAULT_SESSION_IDLE_MINUTES = 60;
-const NOTE_INTERVAL_MS = 15_000;
-const HOLD_INTERVAL_MS = 20_000;
+export const NOTE_INTERVAL_MS = 15_000;
 /** A watcher that is still booting on a busy host exits right after it starts. */
 const WATCHER_EXIT_TIMEOUT_MS = 10_000;
 
@@ -135,12 +134,6 @@ export async function noteSessionUse(id: string, env: EnvLike = process.env): Pr
   await touchSessionUse(id, env);
 }
 
-/** Notes use for as long as this process runs. Only for one-shot commands. */
-export async function holdSessionUse(id: string, env: EnvLike = process.env): Promise<void> {
-  await noteSessionUse(id, env);
-  setInterval(() => void touchSessionUse(id, env).catch(() => {}), HOLD_INTERVAL_MS).unref();
-}
-
 async function addOwners(id: string, state: AutoCloseState | undefined, env: EnvLike): Promise<void> {
   const known = new Set(state?.owners.map((owner) => JSON.stringify(owner)));
   for (const owner of detectSessionOwners(env)) {
@@ -149,7 +142,7 @@ async function addOwners(id: string, state: AutoCloseState | undefined, env: Env
 }
 
 /** Only the user-owned global config decides, never a repository's. Rejects an invalid one. */
-export async function loadAutoClosePolicy(env: EnvLike): Promise<{ enabled: boolean; idleMs: number }> {
+export async function loadAutoClosePolicy(env: EnvLike = process.env): Promise<{ enabled: boolean; idleMs: number }> {
   const { autoClose, idleMinutes = DEFAULT_SESSION_IDLE_MINUTES } = (await loadGlobalConfig(env)).session ?? {};
   if (autoClose !== undefined && typeof autoClose !== "boolean") {
     throw new Error("Invalid session.autoClose: expected true or false");

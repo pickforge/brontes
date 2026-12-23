@@ -30,7 +30,7 @@ import {
   type OwnedDaemonHandle,
 } from "@pickforge/lab-core";
 import { parseDisplayNumber } from "./display.js";
-import { findOnPath, sleep } from "./util.js";
+import { findOnPath, mayExist, sleep } from "./util.js";
 import { verifyOwnedDisplayTarget } from "./x11-target.js";
 
 const MIB = 1024 * 1024;
@@ -143,7 +143,7 @@ async function readState(dir: string): Promise<RecordingState | undefined> {
 /** Only a missing state file or a dead recorder proves that nothing records. */
 export async function isDesktopRecordingActive(sessionId: string, env: EnvLike = process.env): Promise<boolean> {
   const dir = recordingDir(sessionId, env);
-  if (!fs.existsSync(path.join(dir, STATE_FILE))) return false;
+  if (!mayExist(path.join(dir, STATE_FILE))) return false;
   const state = await readState(dir);
   return state === undefined || identityIsAlive(state.pid, state.startTicks);
 }

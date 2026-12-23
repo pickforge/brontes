@@ -78,6 +78,15 @@ interface AndroidTarget {
   sessionId?: string;
 }
 
+/** An unclear alias can be any running device, so all of them count as used. */
+async function holdSerialUse(serial: string): Promise<void> {
+  const owned = await findOwnedAndroidSessionForSerial(serial).then(
+    (record) => record === undefined ? [] : [record],
+    async () => (await listSessions()).filter((record) => record.status === "running" && record.android !== undefined),
+  );
+  for (const { id } of owned) await holdSessionUse(id);
+}
+
 async function resolveAndroidTarget(
   opts: AndroidTargetOptions,
 ): Promise<AndroidTarget> {
@@ -85,9 +94,7 @@ async function resolveAndroidTarget(
     throw new Error("Pass either --session or --serial, not both");
   }
   if (opts.serial !== undefined) {
-    // An unclear alias never blocked a raw serial command, and still does not.
-    const owned = await findOwnedAndroidSessionForSerial(opts.serial).catch(() => undefined);
-    if (owned !== undefined) await holdSessionUse(owned.id);
+    await holdSerialUse(opts.serial);
     return { serial: opts.serial };
   }
   const record = await resolveSessionRecord("android", opts);

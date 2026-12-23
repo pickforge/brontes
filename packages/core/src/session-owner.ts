@@ -119,14 +119,26 @@ export function detectSessionOwners(
   const threadId = env.T3CODE_THREAD_ID;
   if (threadId === undefined || threadId === "") return [processOwner];
   if (!T3_THREAD_ID.test(threadId)) return [{ kind: "unknown" }];
-  const thread: SessionOwner = {
+  const thread: SessionOwner & { kind: "t3-thread" } = {
     kind: "t3-thread", id: threadId, ...(env.T3CODE_HOME ? { home: path.resolve(env.T3CODE_HOME) } : {}),
   };
-  // The thread id alone is proof only below a T3 Code process. A tmux server
-  // started inside a thread passes the id to every later pane, so whatever runs
-  // there must end too.
+  return withT3Provenance(thread, processOwner, chain, env);
+}
+
+/**
+ * The thread id alone is proof only below a T3 Code process. A tmux server
+ * started inside a thread passes the id to every later pane, so whatever runs
+ * there must end too.
+ */
+function withT3Provenance(
+  thread: SessionOwner & { kind: "t3-thread" }, processOwner: SessionOwner, chain: Ancestor[] | undefined, env: EnvLike,
+): SessionOwner[] {
   if (chain?.some((info) => T3_PROCESS.test(info.name)) === true) return [thread];
-  return owning === undefined ? [{ ...thread, unverified: true }] : [thread, processOwner];
+  // A detached command has no ancestor to name. Outside a multiplexer, and with
+  // every ancestor readable, the thread can still vouch for it later.
+  const inMultiplexer = Boolean(env.TMUX || env.STY || env.ZELLIJ);
+  const detached = chain !== undefined && processOwner.kind === "unknown" && !inMultiplexer;
+  return detached ? [{ ...thread, unverified: true }] : [thread, processOwner];
 }
 
 interface T3Thread {

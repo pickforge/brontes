@@ -444,7 +444,7 @@ class RemoteHubRuntime implements WsHubContext {
     sessionRecord?: SessionRecord,
   ): Promise<X11DaemonResponse | undefined> {
     // Someone is watching remotely.
-    void touchSessionUse(sessionId, env);
+    void touchSessionUse(sessionId, env).catch(() => {});
     if (this.options.fetchFrameJpeg !== undefined) {
       return this.options.fetchFrameJpeg(sessionId, env, params);
     }

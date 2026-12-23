@@ -57,6 +57,9 @@ describe("session owners", () => {
     expect(ownerNames(detectSessionOwners(t3, 100, chain("claude", "zsh", "tmux: server")))).toEqual(["t3-thread", "claude"]);
     expect(ownerNames(detectSessionOwners(t3, 100, chain("codex", ["bash", "-c", "codex; wait"], "tmux: server"))))
       .toEqual(["t3-thread", "codex"]);
+    // A detached command loses its ancestors. In a tmux pane its id proves nothing.
+    expect(detectSessionOwners(t3, 100, chain("systemd"))).toEqual([{ kind: "t3-thread", id: T3_THREAD, unverified: true }]);
+    expect(ownerNames(detectSessionOwners({ ...t3, TMUX: "x" }, 100, chain("systemd")))).toEqual(["t3-thread", "unknown"]);
     expect(ownerNames(detectSessionOwners({ T3CODE_THREAD_ID: "--help" }, 100, chain("t3", "systemd")))).toEqual(["unknown"]);
   });
 

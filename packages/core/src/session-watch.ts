@@ -192,6 +192,6 @@ export async function watchSession(
       nextPollAt = Date.now() + 30_000;
       endedAt = undefined;
     }
-    await recordChange(id, env, Math.max(nextPollAt - Date.now(), 100));
+    await recordChange(id, env, Math.max(nextPollAt - Date.now(), 100)).catch(() => delay(GONE_POLL_MS));
   }
 }
