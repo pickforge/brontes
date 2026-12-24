@@ -4,6 +4,8 @@ paths:
   - "packages/core/src/proc.ts"
   - "packages/core/src/paths.ts"
   - "**/session*.ts"
+  - "**/takeover*.ts"
+  - "packages/core/src/target.ts"
   - "packages/browser/src/**"
   - "packages/desktop-linux/src/**"
   - "packages/cli/src/commands/android.ts"
@@ -38,3 +40,9 @@ paths:
   _Session review · 2026-12-21_ _Enforced:_ review
 - Match the core lease checks in each browser transport. A passive reservation must preserve evidence. A stale writable VNC session still blocks input.
   _Session review · 2026-12-21_ _Enforced:_ test
+- Decide an automatic teardown under `withSessionVncLock`: close input, check use again, and reopen it if anything claimed the session. A check before the closure loses the race with a takeover, `session keep` or a command.
+  [PR #691](https://github.com/pickforge/brontes/pull/691) _Enforced:_ test
+- Trust an inherited id such as `T3CODE_THREAD_ID` only when an ancestor process confirms it. A tmux server or detached job passes it on after its thread ends. Treat an unknown owner, a failed read and a permission error as still in use.
+  [PR #691](https://github.com/pickforge/brontes/pull/691) _Enforced:_ test
+- Read the human lease before slower work in takeover tools. Watching a session or asking for control must not claim it.
+  [PR #691](https://github.com/pickforge/brontes/pull/691) _Enforced:_ review
