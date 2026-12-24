@@ -18,10 +18,12 @@ import {
   teardownBrowserSession,
 } from "@pickforge/lab-browser";
 import {
+  autoCloseStatus,
   createLocalSessions,
   destroyLocalSessions,
   getSession,
   listSessions,
+  loadAutoClosePolicy,
   loadConfig,
   loadGlobalConfig,
   localSessionStatusEntry,
@@ -194,6 +196,7 @@ export async function createSessions(
     coldBoot?: boolean;
     readOnly?: boolean;
     title?: string;
+    keep?: boolean;
   },
   lifecycle: SessionLifecycle = {},
 ): Promise<LocalSessionSummary[]> {
@@ -204,12 +207,17 @@ export async function createSessions(
     throw new Error("url requires type browser");
   }
   const title = args.title === undefined ? undefined : parseSessionTitle(args.title);
+  await loadAutoClosePolicy(ctx.env);
   await reapDeadRunningSessions(ctx.env, reaperRuntime(ctx));
-  return createLocalSessions(
+  const sessions = await createLocalSessions(
     args.type ?? "desktop",
     createRuntime(ctx, args, lifecycle, title),
     lifecycle,
   );
+  // Without a watcher the session only stays open longer, so it is still usable.
+  await ctx.autoClose?.(sessions.map((session) => session.id), args.keep === true ? "keep" : "auto", ctx.env)
+    .catch(() => {});
+  return sessions;
 }
 
 export async function recordCreatedSessionsEvidence(
@@ -235,6 +243,7 @@ export async function sessionStatusEntry(
   record: SessionRecord,
 ): Promise<LocalSessionStatusEntry> {
   const entry = await localSessionStatusEntry(record, statusRuntime(ctx));
+  entry.autoClose = await autoCloseStatus(record.id, ctx.env);
   if (entry.viewer !== undefined) {
     const globalConfig = await loadGlobalConfig(ctx.env);
     entry.viewer.hostGuiLaunchSupported = globalConfig.viewer?.mode === "auto" &&
@@ -242,6 +251,9 @@ export async function sessionStatusEntry(
   }
   return entry;
 }
+
+export const KEEP_DESCRIPTION =
+  "Keep the session open until it is destroyed. By default it closes once your task has ended and it is idle.";
 
 const TITLE_DESCRIPTION =
   `Short activity title for the person watching, such as "Pickforge GitHub issues". ` +
@@ -292,6 +304,7 @@ function registerSessionCreateTool(
           .optional()
           .describe('Session type (default "desktop")'),
         title: z.string().optional().describe(TITLE_DESCRIPTION),
+        keep: z.boolean().optional().describe(KEEP_DESCRIPTION),
         width: z
           .number()
           .int()

@@ -1,5 +1,6 @@
 import path from "node:path";
 import {
+  holdSessionUse,
   resolveRunnableSession,
   sanitizeErrorText,
   resolveScreenshotTarget as resolveTarget,
@@ -85,13 +86,15 @@ export async function resolveSessionRecord(
   opts: { session?: string; projectDir?: string },
   env: EnvLike = process.env,
 ): Promise<SessionRecord> {
-  return resolveRunnableSession(type, opts.session, {
+  const record = await resolveRunnableSession(type, opts.session, {
     env,
     projectDir: resolveProjectDir(opts),
     consumerLabel: "command",
     createHint: `create one with: pickforge-lab session create --type ${type}`,
     selectHint: "pick one with --session <id>",
   });
+  await holdSessionUse(record.id, env);
+  return record;
 }
 
 export interface ScreenshotTargetOptions extends BaseCliOptions {

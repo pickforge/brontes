@@ -10,6 +10,7 @@ import {
   type AgentPermit, type DesktopSessionInfo, type DirHandle, type EnvLike, type HumanLease, type ProcessIdentity,
 } from "@pickforge/lab-core";
 import { withSessionVncLock, recoverStaleTakeoverLocked, SESSION_VNC_LOCK_TIMEOUT_MS } from "./session.js";
+import { mayExist } from "./util.js";
 import { verifyOwnedDisplayTarget, type OwnedDisplayIdentity } from "./x11-target.js";
 import {
   withViewerDir, readViewerPrivateFile, sessionViewerDir, readViewerLaunchRecord,
@@ -167,6 +168,13 @@ async function readNativeViewerHost(sessionId: string, env: EnvLike): Promise<Na
     const host: unknown = JSON.parse(json);
     return validNativeViewerHost(host, sessionId, env) ? host : undefined;
   });
+}
+
+/** Whether a viewer can be open, even one that is too busy to answer. An unreadable record counts. */
+export async function hasNativeViewerHost(sessionId: string, env: EnvLike = process.env): Promise<boolean> {
+  if (!mayExist(path.join(sessionViewerDir(sessionId, env), "host.json"))) return false;
+  const host = await readNativeViewerHost(sessionId, env);
+  return host === undefined || identityIsAlive(host.viewerPid, host.viewerStartTicks);
 }
 
 export async function findNativeViewerHost(sessionId: string, env: EnvLike = process.env): Promise<NativeViewerHostIdentity | undefined> {

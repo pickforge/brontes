@@ -366,6 +366,7 @@ export {
   requireDisplay,
   resolveConfinedPath,
   resolveDesktopCapableSession,
+  findRunnableSession,
   resolveRunnableSession,
   resolveScreenshotTarget,
   sessionHasCapability,
@@ -419,11 +420,14 @@ export {
   HumanLeaseHeldError,
   StaleHumanLeaseError,
   acquireAgentPermit,
+  acquireOwnedAgentPermit,
   acquireHumanLease,
   chromeTmpAlias,
   checkHumanLeaseBusy,
   clearStaleHumanLease,
   getTakeoverStatus,
+  hasLiveAgentPermit,
+  holdSessionUse,
   isHumanLeaseStale,
   readHumanLease,
   readHumanLeaseRaw,
@@ -448,6 +452,22 @@ export {
   type RecordTakeoverEvidenceOptions,
   type TakeoverStatusResult,
 } from "./takeover.js";
+
+export {
+  AUTO_CLOSE_LOG,
+  autoCloseStatus,
+  autoCloseWatcherAlive,
+  loadAutoClosePolicy,
+  recordAutoCloseWatcher,
+  noteSessionUse,
+  readAutoCloseState,
+  setAutoCloseMode,
+  touchSessionUse,
+  type AutoCloseMode,
+  type AutoCloseState,
+} from "./session-auto-close.js";
+export { detectSessionOwners, sessionOwnerEnded, type SessionOwner } from "./session-owner.js";
+export { watchSession, type SessionWatchOutcome, type SessionWatchRuntime } from "./session-watch.js";
 
 export { DirHandle } from "./dir-handle.js";
 export { MAX_BASELINE_BYTES, ObservationTimeoutError, observationBudget, readBaselineFile, readBoundedFileIn, readProjectFileBounded } from "./bounded-read.js";

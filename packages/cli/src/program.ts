@@ -164,6 +164,7 @@ function registerSessionCommands(program: Command): void {
         )
         .option("--offline", "sandbox: disable network access with --unshare-net (requires --isolation sandbox)")
         .option("--title <text>", "activity title that viewers show for the session")
+        .option("--keep", "never close the session automatically")
         .option("--width <pixels>", "desktop display width")
         .option("--height <pixels>", "desktop display height")
         .option("--inherit-home", "desktop: consent to caller HOME/XDG homes for this session (immutable); human takeover pauses agent actions")
@@ -205,6 +206,14 @@ function registerSessionCommands(program: Command): void {
       .argument("[title]", "short activity title")
       .option("--clear", "remove the title"),
   ).action(lazy(() => import("./commands/session.js").then((m) => m.runSessionTitle)));
+
+  withJson(
+    session
+      .command("keep")
+      .description("Keep a session open after its owner ends and it goes idle")
+      .argument("<id>", "session id")
+      .option("--off", "allow the session to close automatically"),
+  ).action(lazy(() => import("./commands/session.js").then((m) => m.runSessionKeep)));
 
   withJson(
     session
@@ -599,7 +608,8 @@ function registerAndroidSessionCommands(android: Command): void {
         .option(
           "--read-only",
           "share the AVD with another running emulator (emulator -read-only)",
-        ),
+        )
+        .option("--keep", "never close the session automatically"),
     ),
   ).action(async (opts) => {
     const { runSessionCreate } = await import("./commands/session.js");

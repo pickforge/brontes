@@ -41,6 +41,8 @@ export interface PickforgeConfig {
   viewer?: { mode?: ViewerMode; [key: string]: unknown };
   evidence?: { enabled?: boolean; androidTapCaptures?: boolean; [key: string]: unknown };
   storage?: StorageConfig;
+  /** Read from the global config only. */
+  session?: { autoClose?: boolean; idleMinutes?: number; [key: string]: unknown };
   [key: string]: unknown;
 }
 

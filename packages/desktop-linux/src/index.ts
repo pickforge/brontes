@@ -239,6 +239,7 @@ export {
 } from "./viewer-state.js";
 
 export * from "./viewer-host-protocol.js";
+export { isDesktopSessionObserved } from "./session-observed.js";
 export * from "./viewer-host.js";
 export { stopNativeViewerProcesses, type NativeViewerLaunchRecord } from "./viewer-state.js";
 

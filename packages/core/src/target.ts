@@ -2,6 +2,7 @@ import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
 import type { EnvLike } from "./paths.js";
 import { createRun, type RunHandle } from "./run.js";
+import { noteSessionUse } from "./session-auto-close.js";
 import { getSession, listSessions, type SessionRecord } from "./session.js";
 
 /**
@@ -36,7 +37,19 @@ export interface ResolveRunnableSessionOptions {
   selectHint: string;
 }
 
+/** Finds the session a command runs on, and records that its caller uses it. */
 export async function resolveRunnableSession(
+  capability: SessionCapability,
+  id: string | undefined,
+  opts: ResolveRunnableSessionOptions,
+): Promise<SessionRecord> {
+  const record = await findRunnableSession(capability, id, opts);
+  await noteSessionUse(record.id, opts.env);
+  return record;
+}
+
+/** Finds a session without using it, to watch it or ask about its control. */
+export async function findRunnableSession(
   capability: SessionCapability,
   id: string | undefined,
   opts: ResolveRunnableSessionOptions,
@@ -92,7 +105,7 @@ export async function resolveDesktopCapableSession(
   id: string | undefined,
   opts: ResolveDesktopCapableSessionOptions = {},
 ): Promise<SessionRecord> {
-  const record = await resolveRunnableSession("desktop", id, {
+  const record = await findRunnableSession("desktop", id, {
     env: opts.env,
     projectDir: opts.projectDir,
     consumerLabel: "watch",

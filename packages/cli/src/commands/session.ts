@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   createAndroidSession,
   destroyAndroidSession,
@@ -13,10 +14,13 @@ import {
   type BrowserEngine,
 } from "@pickforge/lab-browser";
 import {
+  autoCloseStatus,
   createLocalSessions,
   destroyLocalSessions,
   getSession,
+  isSessionInputClosed,
   listSessions,
+  loadAutoClosePolicy,
   loadConfig,
   loadGlobalConfig,
   localSessionStatusEntry,
@@ -48,6 +52,7 @@ import {
   runReported,
   type BaseCliOptions,
 } from "./shared.js";
+import { applyAutoClose } from "./session-watch.js";
 import { watchDesktopSession } from "./watch.js";
 
 export interface SessionCreateOptions extends BaseCliOptions {
@@ -71,6 +76,7 @@ export interface SessionCreateOptions extends BaseCliOptions {
   readOnly?: boolean;
   viewer?: boolean;
   title?: string;
+  keep?: boolean;
 }
 
 function createRuntime(opts: SessionCreateOptions): LocalSessionCreateRuntime {
@@ -226,6 +232,7 @@ function assertBrowserCreateFlags(opts: SessionCreateOptions): void {
 async function sessionCreateSettings(opts: SessionCreateOptions): Promise<{ projectDir: string; viewerMode: string }> {
   assertBrowserCreateFlags(opts);
   const projectDir = resolveProjectDir(opts);
+  await loadAutoClosePolicy();
   // Only the user-owned global config may enable automatic viewer launch (#370).
   const globalConfig = await loadGlobalConfig();
   const viewerMode = globalConfig.viewer?.mode ?? "manual";
@@ -277,6 +284,10 @@ export async function runSessionCreate(
     const lines = sessions.map(describeCreated);
     const data: Record<string, unknown> = { sessions };
     const errors: string[] = [];
+    await applyAutoClose(sessions.map((created) => created.id), opts.keep === true ? "keep" : "auto")
+      .catch((error: unknown) => {
+        errors.push(`Automatic closing is off for this session: ${error instanceof Error ? error.message : String(error)}`);
+      });
     const watchable = sessions.find((session) => session.type !== "android");
     if (autoViewerSuppressed) {
       const reason =
@@ -321,6 +332,10 @@ function browserParts(browser: Record<string, unknown> | undefined): string[] {
   return parts;
 }
 
+function autoClosePart({ mode, idleMinutes }: { mode: string; idleMinutes?: number }): string {
+  return `auto-close=${idleMinutes === undefined ? mode : `${idleMinutes}m`}`;
+}
+
 function statusLine(entry: LocalSessionStatusEntry): string {
   const parts = [`${entry.id}  ${entry.type}  ${entry.status}`, ...titleParts(entry)];
   const desktop = entry.desktop as Record<string, unknown> | undefined;
@@ -343,6 +358,7 @@ function statusLine(entry: LocalSessionStatusEntry): string {
       `device=${android.deviceState ?? "unknown"}`,
     );
   }
+  parts.push(autoClosePart(entry.autoClose as { mode: string; idleMinutes?: number }));
   return parts.join("  ");
 }
 
@@ -363,7 +379,7 @@ export async function runSessionStatus(
     }
     const sessions: LocalSessionStatusEntry[] = [];
     for (const record of records) {
-      sessions.push(await localSessionStatusEntry(record, statusRuntime));
+      sessions.push({ ...await localSessionStatusEntry(record, statusRuntime), autoClose: await autoCloseStatus(record.id) });
     }
     return {
       data: { sessions },
@@ -391,6 +407,28 @@ export async function runSessionTitle(
     return {
       data: { sessionId: record.id, title: record.title ?? null },
       lines: [record.title === undefined ? `cleared title of session ${record.id}` : `session ${record.id} title: ${record.title}`],
+    };
+  });
+}
+
+/** An automatic close that is still deciding sees the new mode and reopens the session. */
+async function assertStaysOpen(id: string): Promise<void> {
+  for (let attempt = 0; attempt < 50 && await isSessionInputClosed(id, process.env); attempt += 1) await delay(100);
+  if (await getSession(id) === undefined || await isSessionInputClosed(id, process.env)) {
+    throw new Error(`Session ${id} is already closing`);
+  }
+}
+
+/** Opts a running session out of automatic closing, or back in. */
+export async function runSessionKeep(id: string, opts: BaseCliOptions & { off?: boolean }): Promise<number> {
+  return runReported(opts, async () => {
+    if (await getSession(id) === undefined) throw new Error(`Session not found: ${id}`);
+    const mode = await applyAutoClose([id], opts.off === true ? "auto" : "keep");
+    if (mode === "keep") await assertStaysOpen(id);
+    if (opts.off === true && mode === "off") throw new Error("session.autoClose is false in the global config");
+    return {
+      data: { sessionId: id, autoClose: await autoCloseStatus(id) },
+      lines: [mode === "keep" ? `session ${id} stays open until it is destroyed` : `session ${id} can close automatically`],
     };
   });
 }

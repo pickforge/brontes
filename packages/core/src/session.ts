@@ -12,6 +12,7 @@ import {
   type EnvLike,
 } from "./paths.js";
 import { identityIsAlive, isPidAlive, processIdentityMatches } from "./proc.js";
+import { awaitAutoCloseWatcherExit } from "./session-auto-close.js";
 import type { ContainmentScope } from "./containment.js";
 
 export type SessionType = "desktop" | "android" | "desktop+android" | "browser";
@@ -421,4 +422,5 @@ export async function destroySessionRecord(
   for (const legacyPath of legacyPaths) {
     await fs.promises.rm(legacyPath, { force: true });
   }
+  await awaitAutoCloseWatcherExit(id, env).catch(() => {});
 }

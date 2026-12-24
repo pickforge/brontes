@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  acquireAgentPermit,
+  acquireOwnedAgentPermit,
   checkHumanLeaseBusy,
   getSession,
   isSessionInputClosed,
@@ -202,7 +202,7 @@ class PermitGate implements DevtoolsPermitGate {
     if (this.currentState() === "DRAINING") return TAKEOVER_BUSY_ERROR_CODE;
     let permit: AgentPermit;
     try {
-      permit = await acquireAgentPermit(this.sessionId, this.env);
+      permit = await acquireOwnedAgentPermit(this.sessionId, this.env);
     } catch {
       return this.refusalAfterPermitFailure();
     }

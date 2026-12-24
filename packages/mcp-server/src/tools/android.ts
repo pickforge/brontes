@@ -84,6 +84,7 @@ import {
 } from "../evidence.js";
 import {
   createSessions,
+  KEEP_DESCRIPTION,
   progressReporter,
   recordCreatedSessionsEvidence,
 } from "./session.js";
@@ -177,6 +178,7 @@ function registerAndroidTool1(server: McpServer, ctx: ServerContext): void {
           .describe(
             "Share the AVD with another running emulator (emulator -read-only)",
           ),
+        keep: z.boolean().optional().describe(KEEP_DESCRIPTION),
       },
     },
     (args, extra) =>
@@ -188,6 +190,7 @@ function registerAndroidTool1(server: McpServer, ctx: ServerContext): void {
             avdName: args.avdName,
             coldBoot: args.coldBoot,
             readOnly: args.readOnly,
+            keep: args.keep,
           },
           {
             onProgress: progressReporter(extra),

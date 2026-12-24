@@ -10,6 +10,7 @@ import {
   EVIDENCE_MAX_BYTES,
   EVIDENCE_MAX_LINE_BYTES,
   getSession,
+  identityIsAlive,
   isEvidenceEnabled,
   loadConfig,
   measureRunEvidenceUsage,
@@ -29,7 +30,7 @@ import {
   type OwnedDaemonHandle,
 } from "@pickforge/lab-core";
 import { parseDisplayNumber } from "./display.js";
-import { findOnPath, sleep } from "./util.js";
+import { findOnPath, mayExist, sleep } from "./util.js";
 import { verifyOwnedDisplayTarget } from "./x11-target.js";
 
 const MIB = 1024 * 1024;
@@ -137,6 +138,14 @@ async function readState(dir: string): Promise<RecordingState | undefined> {
   } catch {
     return undefined;
   }
+}
+
+/** Only a missing state file or a dead recorder proves that nothing records. */
+export async function isDesktopRecordingActive(sessionId: string, env: EnvLike = process.env): Promise<boolean> {
+  const dir = recordingDir(sessionId, env);
+  if (!mayExist(path.join(dir, STATE_FILE))) return false;
+  const state = await readState(dir);
+  return state === undefined || identityIsAlive(state.pid, state.startTicks);
 }
 
 /** Stops the recorder when it still runs. True when this call stopped it. */

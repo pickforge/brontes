@@ -229,6 +229,35 @@ surviving it.
 
 A takeover stops the recording before the person gets control. Stop it to store the video, then start a new recording explicitly. Video cannot be redacted, so never record a screen that shows secrets.
 
+### Automatic closing
+
+A session closes by itself after the agent that used it has finished, so a forgotten browser
+or emulator does not keep running. It closes only when all of these are true:
+
+- Every owner has ended. The owner is the T3 Code thread that ran the command. Outside T3 Code
+  it is the agent process or the terminal shell. Each command adds its own owner, but
+  `watch` and `takeover` do not.
+- Nothing has used the session for 60 minutes. A running command, a recording, a human
+  takeover, a Learn demonstration, an open viewer or a VNC client counts as use.
+- Two checks of the owners agree, up to 10 minutes apart.
+
+A T3 Code thread has ended when it is settled or archived, with no active run, pending
+question, snooze or watched pull request. If an owner or its state is unknown, the session
+stays open. Closing runs `session destroy`, so logs and evidence are kept. The reason is in
+`auto-close.log` in the session directory.
+
+Use `session create --keep`, `android start --keep` or `session keep <id>` to keep a session open until you destroy
+it. `session keep <id> --off` allows closing again. `session status --json` shows the owners
+and the last use under `autoClose`. Sessions created by an earlier version or by the Remote
+Hub report `off` and never close automatically.
+
+To change the idle time or turn this off, edit the global `config.json`. A project config
+cannot change it.
+
+```json
+{ "session": { "autoClose": true, "idleMinutes": 60 } }
+```
+
 ### Session logs
 
 Desktop, browser, and Android logs remain in the session directory after teardown while
@@ -898,7 +927,7 @@ pickforge-lab agents add --name my-agent --mcp-command "pickforge-lab mcp serve"
 | Group | Commands |
 | --- | --- |
 | Setup | `doctor`, `init`, `setup lab-user`, `setup android` |
-| Sessions | `session create [--title <text>]`, `session status [id]`, `session title <id> <text\|--clear>`, `session destroy <id\|--all>`, `session prune --older-than <duration>\|--all-stopped` |
+| Sessions | `session create [--title <text>] [--keep]`, `session status [id]`, `session title <id> <text\|--clear>`, `session keep <id> [--off]`, `session destroy <id\|--all>`, `session prune --older-than <duration>\|--all-stopped` |
 | Watch | `watch [--session <id>]` prefers matching native viewer; `--control` starts with control and falls back to external VNC |
 | Takeover | `takeover status [--session <id>]`, `takeover wait [--session <id>] [--timeout <ms>]` |
 | Desktop | `desktop windows`, `desktop focus --id <id>` / `--name <name>`, `desktop launch <cmd>`, `desktop exec <cmd>`, `desktop env`, `desktop screenshot`, `desktop wait`, `desktop click <x> <y>`, `desktop move <x> <y>`, `desktop scroll <deltaX> <deltaY>`, `desktop drag <fromX> <fromY> <toX> <toY>`, `desktop double-click <x> <y>`, `desktop type <text>`, `desktop key <keys>` |

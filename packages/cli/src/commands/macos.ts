@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { isIPv4 } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AgentPermitUnavailableError, HumanControlActiveError, findOnPath, pickforgeHome, runCommand, withAgentPermit } from "@pickforge/lab-core";
+import { AgentPermitUnavailableError, HumanControlActiveError, findOnPath, loadAutoClosePolicy, pickforgeHome, runCommand, withAgentPermit } from "@pickforge/lab-core";
+import { applyAutoClose } from "./session-watch.js";
 import { runReported, type BaseCliOptions } from "./shared.js";
 
 interface MacOptions extends BaseCliOptions {
@@ -186,6 +187,7 @@ async function openView(ssh: string, args: string[], simulator?: string) {
   }
   const { createDesktopSession, destroyDesktopSession, ensureDesktopSessionIsolation, execApp } =
     await import("@pickforge/lab-desktop-linux");
+  await loadAutoClosePolicy();
   const session = await createDesktopSession({ projectDir: process.cwd(), width: 1280, height: 800,
     title: simulator ? "Mac · iOS Simulator" : "Mac · Desktop" });
   try {
@@ -196,6 +198,7 @@ async function openView(ssh: string, args: string[], simulator?: string) {
       await execApp({ ...isolation, command: python, args: ["-I", client, ssh, ...args],
         display: session.display, logDir: session.logDir, windowTimeoutMs: 120_000 });
     });
+    await applyAutoClose([session.id], "auto").catch(() => {});
     return { data: { sessionId: session.id }, lines: [session.id] };
   } catch (error) {
     await destroyDesktopSession(session.id);

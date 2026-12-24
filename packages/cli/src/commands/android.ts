@@ -8,6 +8,8 @@ import {
   back,
   clearLogcat,
   compactUiTree,
+  findOwnedAndroidSessionForSerial,
+  holdPossibleSession,
   DEFAULT_RAW_MAX_CHARS,
   DEVICE_POSTURES,
   DISPLAY_PRESETS,
@@ -43,7 +45,7 @@ import {
   type FoldAction,
   type RotationDegrees,
 } from "@pickforge/lab-android";
-import { listSessions, redactSecrets } from "@pickforge/lab-core";
+import { HumanControlActiveError, holdSessionUse, listSessions, redactSecrets } from "@pickforge/lab-core";
 import fs from "node:fs";
 import {
   captureToTarget,
@@ -77,6 +79,18 @@ interface AndroidTarget {
   sessionId?: string;
 }
 
+/** Marks the session behind a raw serial as used, or every one that could be behind it. */
+async function holdSerialUse(serial: string): Promise<void> {
+  const owned = await findOwnedAndroidSessionForSerial(serial, process.env, async ({ id }) => {
+    await holdPossibleSession(id, process.env);
+  }).catch((error: unknown) => {
+    // Human control never blocked a raw serial here, and it is in use anyway.
+    if (!(error instanceof HumanControlActiveError)) throw error;
+    return undefined;
+  });
+  if (owned !== undefined) await holdSessionUse(owned.id);
+}
+
 async function resolveAndroidTarget(
   opts: AndroidTargetOptions,
 ): Promise<AndroidTarget> {
@@ -84,6 +98,7 @@ async function resolveAndroidTarget(
     throw new Error("Pass either --session or --serial, not both");
   }
   if (opts.serial !== undefined) {
+    await holdSerialUse(opts.serial);
     return { serial: opts.serial };
   }
   const record = await resolveSessionRecord("android", opts);
