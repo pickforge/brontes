@@ -200,7 +200,8 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
         await releaseHumanLease(sessionId, lease.leaseId, env);
       }
       expect((await call("take_snapshot")).result.structuredContent.snapshot).toContain("Saved");
-      expect((await call("list_network_requests")).result.structuredContent.total).toBe(0);
+      expect((await call("list_network_requests")).result.structuredContent)
+        .toEqual({ networkRequests: [], total: 0 });
       expect((await call("list_console_messages")).result.structuredContent.total).toBe(0);
       const first = (await call("get_tab_id")).result.structuredContent.pageId;
       const other = (await call("new_page", { url: url + "/other" })).result.structuredContent.pageId;

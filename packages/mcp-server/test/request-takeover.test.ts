@@ -5,13 +5,18 @@ import { once } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
-  acquireHumanLease, releaseHumanLease, readHumanLease, readActions, readProcessIdentity,
+  acquireHumanLease, checkHumanLeaseBusy, releaseHumanLease, readHumanLease, readActions, readProcessIdentity,
   globalConfigPath, projectConfigPath, resolveRunStorage, type EnvLike,
 } from "@pickforge/lab-core";
 import { withViewerDir, writeViewerPrivateFile, lstatViewerSocket, viewerSocketIdentity, type NativeViewerHostIdentity, type ViewerControlEvent } from "@pickforge/lab-desktop-linux";
 import { registerTakeoverTools } from "../src/tools/takeover.js";
 import type { ViewerLauncher } from "../src/context.js";
 import { connectLab, makeLabDirs, MINI_PNG, parseToolJson, writeDesktopSessionRecord, writeScript, type ConnectedLab, type LabDirs } from "./helpers.js";
+
+vi.mock("@pickforge/lab-core", async (importOriginal) => {
+  const core = await importOriginal<typeof import("@pickforge/lab-core")>();
+  return { ...core, checkHumanLeaseBusy: vi.fn(core.checkHumanLeaseBusy) };
+});
 
 let dirs: LabDirs;
 let env: EnvLike;
@@ -21,6 +26,7 @@ let captureLog: string;
 let fake: Awaited<ReturnType<typeof openFakeHost>> | undefined;
 
 beforeEach(() => {
+  vi.mocked(checkHumanLeaseBusy).mockClear();
   dirs = makeLabDirs();
   env = { PICKFORGE_HOME: dirs.home, PICKFORGE_STORAGE_MODE: "project-local", PATH: dirs.binDir };
   const fixture = path.join(dirs.root, "fresh.png");
@@ -109,6 +115,12 @@ async function connect(viewerLauncher?: ViewerLauncher): Promise<ConnectedLab> {
   return lab = await connectLab({ projectDir: dirs.projectDir, env, viewerLauncher });
 }
 
+/** The request saw the lease. A lease released before that would look like no lease at all. */
+async function waitForLeaseCheck(): Promise<void> {
+  await expect.poll(() => vi.mocked(checkHumanLeaseBusy).mock.settledResults
+    .some((result) => result.type === "fulfilled" && result.value !== undefined), { timeout: 5_000 }).toBe(true);
+}
+
 async function waitForSubscription(): Promise<void> {
   await expect.poll(() => fake!.calls.some((call) => call.op === "subscribe" && call.requestId === "request-1")).toBe(true);
 }
@@ -170,7 +182,7 @@ describe("request_takeover", () => {
     const launcher = { available: vi.fn(), launch: vi.fn() };
     const { client } = await connect(launcher);
     const pending = client.callTool({ name: "request_takeover", arguments: { message: "Help" } });
-    await new Promise((resolve) => setTimeout(resolve, 70));
+    await waitForLeaseCheck();
     expect(fs.existsSync(captureLog)).toBe(false);
     await releaseHumanLease(id, lease.leaseId, env);
     const result = parseToolJson(await pending);
@@ -184,7 +196,7 @@ describe("request_takeover", () => {
     const lease = await acquireHumanLease(id, env);
     const { client } = await connect({ available: vi.fn(), launch: vi.fn() });
     const pending = client.callTool({ name: "request_takeover", arguments: { message: "Sign in" } });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await waitForLeaseCheck();
     await releaseHumanLease(id, lease.leaseId, env);
     const returned = parseToolJson(await pending);
     expect(returned).toMatchObject({ ok: true, outcome: "returned" });
