@@ -32,6 +32,8 @@
   on the dock never reach the session. The protocol and shortcuts do not change. (#668)
 - `session create --type browser --url <url>` and MCP `session_create` `url` open that page
   instead of `about:blank`. MCP used to drop an unknown `url` without an error.
+- Lab browsers no longer load a hidden Google Search page. Its requests appeared in
+  `list_network_requests` as traffic of the current tab, even right after human control. (#692)
 - `takeover wait` blocks until a person returns control, and busy errors now tell agents
   to wait instead of ending the task.
 

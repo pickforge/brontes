@@ -32,7 +32,7 @@ describe("buildChromeArgs", () => {
       expect(args).toContain(flag);
     }
     expect(args.filter((arg) => arg.startsWith("--disable-features="))).toEqual([
-      "--disable-features=Translate,MediaRouter,AutofillServerCommunication,OptimizationHints,OptimizationTargetPrediction,OptimizationGuideModelExecution,NetworkTimeServiceQuerying,SafeBrowsingHashPrefixRealTimeLookups,AimEnabled,PreconnectToSearch",
+      "--disable-features=Translate,MediaRouter,AutofillServerCommunication,OptimizationHints,OptimizationTargetPrediction,OptimizationGuideModelExecution,NetworkTimeServiceQuerying,SafeBrowsingHashPrefixRealTimeLookups,AimEnabled,PreconnectToSearch,Prewarm",
     ]);
     expect(args).not.toContain("--remote-debugging-pipe");
     expect(args).not.toContain("--no-sandbox");

@@ -2,7 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -159,7 +161,8 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
 
     let sessionId;
     try {
-      sessionId = (await createBrowserSession({ projectDir, registryEnv: env })).id;
+      const session = await createBrowserSession({ projectDir, registryEnv: env });
+      sessionId = session.id;
       expect((await call("new_page", { url: "file:///private" })).result.isError).toBe(true);
       expect((await call("fill_form", { elements: [{ uid: "1_1", value: false }] })).error.code).toBe(-32602);
       expect((await call("navigate_page", { url: url + "/?token=" + QUERY_TOKEN })).result.structuredContent.url).toBe(url + "/");
@@ -199,6 +202,11 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       } finally {
         await releaseHumanLease(sessionId, lease.leaseId, env);
       }
+      // Using the address bar makes Chrome load a hidden search page in this tab (#692).
+      execFileSync("xdotool", ["mousemove", "300", "73", "click", "1", "type", "a"], {
+        env: { ...process.env, DISPLAY: session.display },
+      });
+      await delay(500);
       expect((await call("take_snapshot")).result.structuredContent.snapshot).toContain("Saved");
       expect((await call("list_network_requests")).result.structuredContent)
         .toEqual({ networkRequests: [], total: 0 });

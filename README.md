@@ -735,7 +735,8 @@ Default Chrome flags cut vendor background traffic:
   `AutofillServerCommunication`, `OptimizationHints`, `OptimizationTargetPrediction`,
   `OptimizationGuideModelExecution`, `NetworkTimeServiceQuerying`,
   `SafeBrowsingHashPrefixRealTimeLookups`, `AimEnabled` (omnibox AI Mode eligibility
-  check), and `PreconnectToSearch` (startup search preconnect)
+  check), `PreconnectToSearch` (startup search preconnect), and `Prewarm` (a hidden Google
+  Search page that the network list reported as traffic of the current tab, see #692)
 
 These defaults are for automation, not a hardened personal browser: Safe Browsing
 protection and component updates are reduced, and notification or push journeys cannot be
