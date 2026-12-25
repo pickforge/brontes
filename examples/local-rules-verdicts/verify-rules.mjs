@@ -125,14 +125,27 @@ function sanitizeVersionValue(raw) {
   return { value, altered: value !== raw };
 }
 
-const HTML_COMMENT_RE = /<!--[\s\S]*?(?:-->|$)/g;
-const FENCE_RE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
-const RULE_HEADING_RE = /^ {0,3}##(?:[ \t]+(.*?))??(?:[ \t]+#+)?[ \t]*$/;
-const VERSION_RE = /^ {0,3}Version:[ \t]*(.+?)[ \t]*$/;
-const UNDERLINE_RE = /^ {0,3}-+[ \t]*$/;
-const HTML_TAG_LINE_RE = /^ {0,3}<\/?[a-z][a-z0-9-]*(?:[\s/>]|$)/i;
+const FENCE_RE = /^(`{3,}(?=[^`]*$)|~{3,})/;
+const RULE_HEADING_RE = /^##(?:[ \t]+(.*?))??(?:[ \t]+#+)?[ \t]*$/s;
+const VERSION_RE = /^ {0,3}Version:[ \t]*(.+?)[ \t]*$/s;
+const UNDERLINE_RE = /^ {0,3}(?:-+|=+)[ \t]*$/;
+const HTML_RE = /<!--|^ {0,3}<(?:[!?]|\/?[a-z][a-z0-9-]*(?:[\s/>]|$))/i;
+/** A fence or rule heading that is indented, or inside a list or quote. */
+const NESTED_RE = /^(?:[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t])+(?:`{3}|~{3}|##(?:[ \t]|$))/;
 const OTHER_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const INDENTED_CODE_RE = /^(?: {4}| {0,3}\t)/;
+
+/** Name the syntax on this line that the scanner cannot read with certainty. */
+function unsupportedSyntax(line, state) {
+  if (NESTED_RE.test(line)) return "an indented or nested code fence or rule heading";
+  if (state.fence !== null) return null;
+  if (HTML_RE.test(line)) return "an HTML block or comment";
+  if (state.afterText && UNDERLINE_RE.test(line)) return "an underlined heading";
+  if (state.rawSections.length === 0 && VERSION_RE.test(line) && (state.afterText || line.startsWith(" "))) {
+    return 'a "Version:" line that is indented or inside a paragraph';
+  }
+  return null;
+}
 
 /** Consume a line that opens, continues or closes a fenced code block. */
 function stepFence(line, state) {
@@ -140,7 +153,7 @@ function stepFence(line, state) {
   if (state.fence === null) {
     if (marker === undefined) return false;
     state.fence = marker;
-  } else if (marker?.startsWith(state.fence) && line.trim() === marker) {
+  } else if (marker?.startsWith(state.fence) && line.replace(/[ \t]+$/, "") === marker) {
     state.fence = null;
   }
   state.rawSections.at(-1)?.bodyLines.push(line);
@@ -149,7 +162,7 @@ function stepFence(line, state) {
 }
 
 function stepText(line, state) {
-  const isBlank = line.trim() === "";
+  const isBlank = /^[ \t]*$/.test(line);
   const isIndentedCode = !state.afterText && !isBlank && INDENTED_CODE_RE.test(line);
   const section = state.rawSections.at(-1);
   if (section !== undefined) {
@@ -164,18 +177,19 @@ function stepText(line, state) {
 
 /**
  * Split a rules file into its "Version:" lines and "## <id>: <title>" sections.
- * Fenced and indented code never starts a rule or sets the version. Underlined
- * headings and HTML blocks are rejected, so no rule is skipped silently.
+ * Only unindented code fences can hide a heading. Syntax that needs a full
+ * Markdown parser is rejected, so no rule is skipped silently.
  */
 function scanRulesDocument(content, rulesPath) {
   const state = { versions: [], rawSections: [], fence: null, afterText: false };
-  for (const line of content.replace(HTML_COMMENT_RE, "").split("\n")) {
-    if (stepFence(line, state)) continue;
-    if (HTML_TAG_LINE_RE.test(line) || (state.afterText && UNDERLINE_RE.test(line))) {
+  for (const [index, line] of content.split("\n").entries()) {
+    const unsupported = unsupportedSyntax(line, state);
+    if (unsupported !== null) {
       throw new Error(
-        `Rules file ${rulesPath} uses an HTML block or underlined heading; write each rule as "## <id>: <title>"`,
+        `Rules file ${rulesPath} line ${index + 1} has ${unsupported}; write each rule as an unindented "## <id>: <title>"`,
       );
     }
+    if (stepFence(line, state)) continue;
     const heading = RULE_HEADING_RE.exec(line);
     if (heading) {
       state.rawSections.push({ rawHeading: heading[1] ?? "", bodyLines: [], hasCodeBlock: false });
@@ -183,6 +197,9 @@ function scanRulesDocument(content, rulesPath) {
     } else {
       stepText(line, state);
     }
+  }
+  if (state.fence !== null) {
+    throw new Error(`Rules file ${rulesPath} has a code fence that is never closed`);
   }
   return state;
 }
@@ -241,7 +258,7 @@ function parseSections(rawSections, rulesPath) {
     );
   }
   const parsed = rawSections.map((entry) => {
-    const named = /^([^:]*):(?:[ \t]+(.*)|[ \t]*)$/.exec(entry.rawHeading);
+    const named = /^([^:]*):(?:[ \t]+(.*)|[ \t]*)$/s.exec(entry.rawHeading);
     return {
       entry,
       explicitId: named ? named[1].replace(/^ +| +$/g, "") : null,

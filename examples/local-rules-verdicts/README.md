@@ -13,8 +13,10 @@ Pickforge evidence recording (`pickforge evidence record`).
   - `R-PRIV-LOGCAT-CANARY`: synthetic patient identifiers never reach logcat (`log-search`)
   - `R-A11Y-CONTRAST`: body text contrast ratio is at least 4.5:1 (`uncheckable` -> always `unverified`)
 
-  Write each rule as `## <id>: <title>`. Underlined headings and HTML blocks are
-  rejected.
+  Write each rule as an unindented `## <id>: <title>`, and `Version:` as its own
+  paragraph. The script stops with an error on underlined headings, HTML blocks,
+  `<!--`, unclosed code fences, and fences or rule headings that are indented or
+  inside a list or quote.
 - [`settings.gradle.kts`](./settings.gradle.kts), [`build.gradle.kts`](./build.gradle.kts),
   [`gradle.properties`](./gradle.properties), and [`app/`](./app) — minimal
   buildable Android intake app (`dev.pickforge.examples.intake`,

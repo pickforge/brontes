@@ -450,3 +450,33 @@ it("reads and renders schema v4 ruleResults with missing-artifact checks and log
     c.ruleResults[0].evidence = [{ phase: "before", artifactIndex: 99, label: treeArt.label, path: treeArt.path, status: "captured" }];
   });
 });
+
+it("never drops a rule from a rules file it cannot read with certainty", async () => {
+  const example = fileURLToPath(new URL("../../../examples/local-rules-verdicts/", import.meta.url));
+  // Import a copy that loads package sources, because CI tests run without a build.
+  const script = path.join(project, "verify-rules.mjs");
+  fs.writeFileSync(script, fs.readFileSync(path.join(example, "verify-rules.mjs"), "utf8")
+    .replace(/"\.\.\/\.\.\/packages\/(\w+)\/dist\/index\.js"/g, '"@pickforge/lab-$1"'));
+  const { parseMarkdownRules } = await import(script);
+  const shipped = fs.readFileSync(path.join(example, "rules.md"), "utf8");
+  const parse = (extra: string) => {
+    const file = path.join(project, "rules.md");
+    fs.writeFileSync(file, `${shipped}\n${extra}\n`);
+    return parseMarkdownRules(file).extraRules.map((rule: { id: string }) => rule.id);
+  };
+  const rule = "## R-EXTRA: Extra";
+  expect(parse(`\`\`\`md\n<!--\n## R-SAMPLE: Sample\n\`\`\`\n\n${rule}`)).toEqual(["R-EXTRA"]);
+  for (const extra of [
+    `Write \`<!--\` first.\n\n${rule}`,
+    `<!-- open\n\n${rule}`,
+    `\`\`\`\ncode\n\n${rule}`,
+    `\`\`\`\ncode\n\`\`\`\u00a0\n\n${rule}`,
+    `- item\n\n  \`\`\`\n  code\n    \`\`\`\n\n${rule}`,
+    `- \`\`\`\n  code\n  \`\`\`\n\n${rule}\n\n\`\`\`\ncode\n\`\`\``,
+    `> ${rule}`,
+    `R-EXTRA: Extra\n\u00a0\n---`,
+  ]) {
+    expect(() => parse(extra), extra).toThrow(/Rules file .* has a/);
+  }
+  expect(parse("## R-EXTRA: Extra\u2028title")).toEqual(["R-EXTRA"]);
+});
