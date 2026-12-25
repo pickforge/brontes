@@ -1,0 +1,7 @@
+{
+  "platform": "de6515ae390f88021d3136a5f30310d479be7fc1",
+  "paths": ["packages/**", "crates/**", "dive/**"],
+  "ignore": [
+    { "path": "packages/*/test/**", "reason": "Test fixtures, not interface" }
+  ]
+}

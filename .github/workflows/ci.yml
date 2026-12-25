@@ -57,6 +57,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check for design drift
+        run: sh scripts/design-check.sh
+
       - name: Install PickCheck
         run: |
           archive="pickcheck-x86_64-unknown-linux-gnu.tar.xz"

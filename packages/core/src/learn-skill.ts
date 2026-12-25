@@ -346,28 +346,117 @@ export function parsePortableSkillMarkdown(markdown: string): ParsedPortableSkil
   };
 }
 
-const PREVIEW_STYLES = `:root { color-scheme: dark; --color-ground: #222225; --color-surface-1: #352c29; --color-surface-2: #353538; --color-ink: #f2f2f3; --color-muted: #bdb6b1; --color-hairline: rgba(255,255,255,0.12); --color-marble: #e9e6df; --color-on-marble: #0a0a0b; --color-ember: #ff7a1a; --ease-forge: cubic-bezier(0.16, 1, 0.3, 1); }
+const PREVIEW_STYLES = `/* pickforge tokens: start. Written by design-check --write. */
+:root {
+  color-scheme: dark;
+  --color-brand-black: #0a0a0b;
+  --color-ground: #222225;
+  --color-surface: var(--color-ground);
+  --color-surface-1: #352c29;
+  --color-surface-2: #353538;
+  --color-group: #47403e;
+  --color-field: #47423f;
+  --color-selection: #51423b;
+  --color-ink: #f2f2f3;
+  --color-text: var(--color-ink);
+  --color-body: color-mix(in srgb, var(--color-ink) 65%, var(--color-muted));
+  --color-muted: #bdb6b1;
+  --color-hairline: rgba(255, 255, 255, 0.10);
+  --color-marble: #e9e6df;
+  --color-on-marble: #0a0a0b;
+  --color-ember: #ff7a1a;
+  --color-on-ember: #0a0a0b;
+  --color-error: #f3787b;
+  --color-done: #5db8a6;
+  --color-link: #6aa8ff;
+  --color-model: #a78cfa;
+  --color-scrim: color-mix(in srgb, var(--color-brand-black) 64%, transparent);
+  --font-display: "GFS Didot", "Bodoni Moda", Georgia, "Times New Roman", serif;
+  --font-sans: "Geist Variable", "Geist", "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --tracking-display: -0.012em;
+  --tracking-section: 0.08em;
+  --tracking-widest: var(--tracking-section);
+  --radius-pill: 999px;
+  --radius-composer: 28px;
+  --radius-tile: 24px;
+  --radius-card: 22px;
+  --radius-bubble: 20px;
+  --radius-bubble-tail: 6px;
+  --radius-command: 14px;
+  --radius-media: 14px;
+  --radius-app-icon: 12px;
+  --radius-focus: 6px;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-inset: 18px;
+  --space-xl: 24px;
+  --space-xxl: 32px;
+  --space-xxxl: 48px;
+  --edge: clamp(22px, 5.4vw, 100px);
+  --mast: clamp(84px, 7.4vw, 114px);
+  --touch-min: 48px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-bust-floor: radial-gradient(closest-side, rgba(0, 0, 0, 0.9), transparent);
+  --ease-forge: cubic-bezier(0.28, 0.76, 0.24, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --duration-press: 190ms;
+  --dur-press: var(--duration-press);
+  --duration-exit: 140ms;
+  --duration-state: 360ms;
+  --dur-state: var(--duration-state);
+  --duration-panel: 560ms;
+  --dur-glide: var(--duration-panel);
+  --duration-compact: 220ms;
+  --duration-media: 460ms;
+  --duration-reveal: 720ms;
+  --dur-reveal: var(--duration-reveal);
+  --duration-hero: 820ms;
+  --dur-hero: var(--duration-hero);
+  --stagger-step: 90ms;
+  --duration-copy-feedback: 1400ms;
+  --bust-fps: 8;
+  --bust-body-tau: 110ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-press: 0ms;
+    --duration-exit: 0ms;
+    --duration-state: 0ms;
+    --duration-panel: 0ms;
+    --duration-compact: 0ms;
+    --duration-media: 0ms;
+    --duration-reveal: 0ms;
+    --duration-hero: 0ms;
+    --stagger-step: 0ms;
+  }
+}
+/* pickforge tokens: end */
 * { box-sizing: border-box; }
-body { margin: 0; padding: 24px; background: var(--color-ground); color: var(--color-ink); font: 400 14px/1.55 "Geist", "Inter", system-ui, sans-serif; }
+body { margin: 0; padding: 24px; background: var(--color-ground); color: var(--color-ink); font: 400 14px/1.55 var(--font-sans); }
 main { max-width: 980px; margin: 0 auto; display: grid; gap: 16px; }
-.card { background: var(--color-surface-1); border: 1px solid var(--color-hairline); border-radius: 18px; padding: 16px 18px; transition: transform 220ms var(--ease-forge); }
+.card { background: var(--color-surface-1); border: 1px solid var(--color-hairline); border-radius: 18px; padding: 16px 18px; transition: transform var(--duration-state) var(--ease-forge); }
 .step-card { background: var(--color-surface-2); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font: 500 11px/1.2 "Geist Mono", ui-monospace, monospace; text-transform: uppercase; letter-spacing: 0.08em; background: var(--color-surface-2); border: 1px solid var(--color-hairline); }
+.pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font: 500 11px/1.2 var(--font-sans); font-variant-numeric: tabular-nums; text-transform: uppercase; letter-spacing: 0.08em; background: var(--color-surface-2); border: 1px solid var(--color-hairline); }
 .pill.ember { background: var(--color-ember); color: var(--color-on-marble); border-color: transparent; }
 .pill.marble { background: var(--color-marble); color: var(--color-on-marble); border-color: transparent; }
-.mono { font-family: "Geist Mono", ui-monospace, monospace; }
+.mono { font-variant-numeric: tabular-nums; }
 .muted { color: var(--color-muted); }
 .small { font-size: 12px; }
 h1, h2 { margin: 0 0 8px; font-weight: 600; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--color-hairline); }
-pre { margin: 0; padding: 14px; border-radius: 12px; background: #141416; overflow-x: auto; font: 400 12px/1.5 "Geist Mono", ui-monospace, monospace; white-space: pre-wrap; }
+pre { margin: 0; padding: 14px; border-radius: 12px; background: var(--color-brand-black); overflow-x: auto; font: 400 12px/1.5 var(--font-mono); white-space: pre-wrap; }
 @media (prefers-reduced-motion: reduce) { .card { transition: none; } }`;
 
 /**
  * Render a local, self-contained HTML preview of the learned draft using
- * Pickforge Design System v3.3 Warm Bronze tokens and calm motion.
+ * the shared Pickforge tokens.
  */
 export function renderLearnPreviewHtml(
   session: LearnSessionRecord,
