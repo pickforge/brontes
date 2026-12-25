@@ -8,7 +8,9 @@ paths:
   - "packages/core/src/target.ts"
   - "packages/browser/src/**"
   - "packages/desktop-linux/src/**"
+  - "packages/android/src/redroid.ts"
   - "packages/cli/src/commands/android.ts"
+  - "crates/pickforge-cli/src/project.rs"
   - "crates/pickforge-cli/assets/skills/pickforge-flutter/**"
 ---
 
@@ -27,9 +29,11 @@ paths:
 - Keep browser runtime directories private with mode 0700. Check each path component with `isProfileConfined` before removing an ephemeral profile. A symlink can redirect a child path.
   [PR #28](https://github.com/pickforge/brontes/pull/28#discussion_r3567234033) _Enforced:_ review
 - Find a session's containers by its label, never by a name prefix. Pin the Docker daemon at creation and run cleanup against it with a clean env; `DOCKER_HOST` wins over `DOCKER_CONTEXT`.
-  [PR #623](https://github.com/pickforge/brontes/pull/623) _Enforced:_ review
+  [PR #623](https://github.com/pickforge/brontes/pull/623) [PR #663](https://github.com/pickforge/brontes/pull/663) _Enforced:_ review, container-by-name, docker-unpinned-daemon
 - Run browser containers with `--log-driver=none` when stdout carries DevTools. Treat only "no such image" as missing; any other inspect failure must fail instead of starting a build.
   [PR #623](https://github.com/pickforge/brontes/pull/623) _Enforced:_ review
+- Open project files and session records with `O_NONBLOCK`, then check that the opened file is regular before reading. In `project.rs` use `open_regular_nonblocking`. A FIFO at the path otherwise blocks the command forever.
+  [Issue #410](https://github.com/pickforge/brontes/issues/410) [Issue #357](https://github.com/pickforge/brontes/issues/357) _Enforced:_ review, blocking-project-open
 - Write files into a session home through pinned `DirHandle`s and create them with `O_EXCL | O_NOFOLLOW` after removing the old entry. Setup such as the VNC start reruns on a live session, where an app can plant a symlink or hardlink.
   _Session review · 2026-12-18_ _Enforced:_ test
 - Give a daemon wait enough socket time to return its final sample. Reject late changes against the observation deadline. Check the abort signal before falling back to another capture after takeover.
