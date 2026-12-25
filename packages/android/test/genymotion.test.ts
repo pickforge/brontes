@@ -15,7 +15,6 @@ import {
   createAndroidSession,
   destroyAndroidSession,
   findGenymotionPlayer,
-  findGenymotionPlayerPid,
   genymotionReservationPath,
   GenymotionStartError,
   parseAndroidBackend,
@@ -425,9 +424,9 @@ describe("Genymotion device lifecycle", () => {
     write("43", "/opt/genymotion/player", ["/opt/genymotion/player", "--vm-name=Alpha"]);
     fs.mkdirSync(path.join(procRoot, "self"), { recursive: true });
     expect(findGenymotionPlayer({ name: "Beta", uuid: "u-1" }, procRoot, matcher)).toEqual({ pid: 42, startTicks: 4200 });
-    expect(findGenymotionPlayerPid({ name: "Alpha" }, procRoot, matcher)).toBe(43);
-    expect(findGenymotionPlayerPid({ name: "Gamma" }, procRoot, matcher)).toBeUndefined();
-    expect(findGenymotionPlayerPid({ name: "Gamma" }, path.join(tmpRoot, "missing"), matcher)).toBeUndefined();
+    expect(findGenymotionPlayer({ name: "Alpha" }, procRoot, matcher)?.pid).toBe(43);
+    expect(findGenymotionPlayer({ name: "Gamma" }, procRoot, matcher)).toBeUndefined();
+    expect(findGenymotionPlayer({ name: "Gamma" }, path.join(tmpRoot, "missing"), matcher)).toBeUndefined();
   });
 
   it("does not start a device after cancellation or once it is no longer stopped", async () => {

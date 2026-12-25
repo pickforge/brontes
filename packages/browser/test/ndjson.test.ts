@@ -1,30 +1,10 @@
-import { Readable, Writable } from "node:stream";
+import { Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
   createDeferred,
-  createJsonRpcWriteQueue,
   JsonRpcNdjsonBuffer,
-  pumpJsonRpcNdjson,
-  type JsonRpcMessage,
+  writeWithBackpressure,
 } from "../src/index.js";
-
-function collectingWritable(
-  chunks: Buffer[],
-  write?: (chunk: Buffer) => Promise<void>,
-): Writable {
-  return new Writable({
-    highWaterMark: 1,
-    write(chunk: Buffer, _encoding, callback) {
-      const bytes = Buffer.from(chunk);
-      chunks.push(bytes);
-      if (write === undefined) {
-        callback();
-        return;
-      }
-      void write(bytes).then(() => callback(), callback);
-    },
-  });
-}
 
 describe("JsonRpcNdjsonBuffer", () => {
   it("buffers fragmented, coalesced, CRLF, and split multibyte records", () => {
@@ -59,130 +39,25 @@ describe("JsonRpcNdjsonBuffer", () => {
   });
 });
 
-describe("pumpJsonRpcNdjson", () => {
-  it("preserves exact bytes, IDs, cancellation, and out-of-order responses", async () => {
-    const raw = [
-      '{ "jsonrpc":"2.0", "id":1, "method":"tools/call" }\r\n',
-      '{"jsonrpc":"2.0","id":"two","method":"tools/call"}\n',
-      '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}\n',
-      '{"jsonrpc":"2.0","id":"two","result":{"ok":true}}\n',
-      '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n',
-    ].join("");
-    const output: Buffer[] = [];
-    await pumpJsonRpcNdjson(
-      Readable.from([Buffer.from(raw).subarray(0, 31), Buffer.from(raw).subarray(31)]),
-      collectingWritable(output),
-    );
-    expect(Buffer.concat(output).toString()).toBe(raw);
-  });
-
-  it("waits for destination backpressure before forwarding the next record", async () => {
-    const writes: string[] = [];
-    const firstWriteStarted = createDeferred<void>();
-    const releaseFirstWrite = createDeferred<void>();
-    let writeCount = 0;
-    const destination = collectingWritable([], async (chunk) => {
-      writeCount += 1;
-      if (writeCount === 1) {
-        firstWriteStarted.resolve();
-        await releaseFirstWrite.promise;
-      }
-      writes.push(chunk.toString());
-    });
-    const pumping = pumpJsonRpcNdjson(
-      Readable.from([
-        '{"jsonrpc":"2.0","id":1,"method":"one"}\n' +
-          '{"jsonrpc":"2.0","id":2,"method":"two"}\n',
-      ]),
-      destination,
-    );
-    await firstWriteStarted.promise;
-    expect(writeCount).toBe(1);
-    expect(writes).toEqual([]);
-    releaseFirstWrite.resolve();
-    await pumping;
-    expect(writeCount).toBe(2);
-    expect(writes).toEqual([
-      '{"jsonrpc":"2.0","id":1,"method":"one"}\n',
-      '{"jsonrpc":"2.0","id":2,"method":"two"}\n',
-    ]);
-  });
-
-  it("diverts an intercepted record to interceptDestination instead of forwarding or hooking", async () => {
-    const raw =
-      '{"jsonrpc":"2.0","id":1,"method":"tools/call"}\n' +
-      '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n';
-    const forwarded: Buffer[] = [];
-    const intercepted: Buffer[] = [];
-    let hookCalls = 0;
-    await pumpJsonRpcNdjson(Readable.from([raw]), collectingWritable(forwarded), {
-      hook: () => {
-        hookCalls += 1;
-        return undefined;
+describe("writeWithBackpressure", () => {
+  it("stays pending until the destination finishes the write", async () => {
+    const writeStarted = createDeferred<void>();
+    const releaseWrite = createDeferred<void>();
+    const destination = new Writable({
+      highWaterMark: 1,
+      write(_chunk, _encoding, callback) {
+        writeStarted.resolve();
+        void releaseWrite.promise.then(() => callback(), callback);
       },
-      intercept: (message) =>
-        message.method === "tools/call"
-          ? { jsonrpc: "2.0", id: message.id as string | number, error: { code: -32050, message: "busy" } }
-          : undefined,
-      interceptDestination: collectingWritable(intercepted),
     });
-    expect(Buffer.concat(intercepted).toString()).toBe(
-      '{"jsonrpc":"2.0","id":1,"error":{"code":-32050,"message":"busy"}}\n',
-    );
-    expect(Buffer.concat(forwarded).toString()).toBe(
-      '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n',
-    );
-    // The hook only ever sees the record that fell through interception.
-    expect(hookCalls).toBe(1);
-  });
-
-  it("interleaving a busy rejection with an in-flight child response never produces a torn frame", async () => {
-    // Mirrors the DevTools relay's wiring: two independent pumps writing to
-    // the same client-facing stream through one shared write queue — the
-    // intercept path (busy rejection) and the normal forward path (child
-    // response), racing for real.
-    const output: Buffer[] = [];
-    const slowFirstWrite = collectingWritable(output, async () => {
-      // Only the *first* physical write to land is slowed, so the second
-      // writer's attempt genuinely overlaps in wall-clock time with the
-      // first's in-flight write — the scenario the queue must serialize.
-      if (output.length === 1) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
+    let settled = false;
+    const writing = writeWithBackpressure(destination, Buffer.from("record\n")).then(() => {
+      settled = true;
     });
-    const queue = createJsonRpcWriteQueue();
-
-    const childResponsePump = pumpJsonRpcNdjson(
-      Readable.from(['{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n']),
-      slowFirstWrite,
-      { writeSerializer: queue },
-    );
-    const busyRejectionPump = pumpJsonRpcNdjson(
-      Readable.from(['{"jsonrpc":"2.0","id":2,"method":"tools/call"}\n']),
-      new Writable({ write: (_c, _e, cb) => cb() }), // never forwarded (intercepted)
-      {
-        intercept: (message) => ({
-          jsonrpc: "2.0",
-          id: message.id as number,
-          error: { code: -32050, message: "busy" },
-        }),
-        interceptDestination: slowFirstWrite,
-        interceptWriteSerializer: queue,
-      },
-    );
-
-    await Promise.all([childResponsePump, busyRejectionPump]);
-
-    // Both writes landed as two complete, well-formed, individually parsed
-    // lines — never merged, torn, or interleaved mid-frame.
-    expect(output).toHaveLength(2);
-    const lines = output.map((chunk) => JSON.parse(chunk.toString()) as JsonRpcMessage);
-    const byId = new Map(lines.map((line) => [line.id, line]));
-    expect(byId.get(1)).toEqual({ jsonrpc: "2.0", id: 1, result: { ok: true } });
-    expect(byId.get(2)).toEqual({
-      jsonrpc: "2.0",
-      id: 2,
-      error: { code: -32050, message: "busy" },
-    });
+    await writeStarted.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    releaseWrite.resolve();
+    await writing;
   });
 });

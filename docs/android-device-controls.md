@@ -63,7 +63,6 @@ or `reset: true`. Calling it with no mutation fields returns the observed displa
 - **Partial-mutation rollback:** multi-field updates (such as `{ displayPreset, fold }`)
   roll back earlier steps if a later step fails.
 - **Session teardown reset:** the first mutation in a session records pre-mutation defaults
-  in session metadata. `android_device_state` with `reset: true` (`--reset`),
-  `withDeviceState` in `@pickforge/lab-android`, and `destroyAndroidSession` restore those
-  defaults before `adb emu kill` writes the quickboot snapshot so state never leaks across
-  runs.
+  in session metadata. `android_device_state` with `reset: true` (`--reset`)
+  and `destroyAndroidSession` restore those defaults before `adb emu kill` writes the
+  quickboot snapshot so state never leaks across runs.

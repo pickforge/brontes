@@ -459,10 +459,6 @@ class SessionMemory:
             self._pending_steers.clear()
             return out
 
-    def has_pending_steer(self) -> bool:
-        with self._lock:
-            return bool(self._pending_steers)
-
     # ------------------------------------------------------------------
     # Turn History & Follow-up Resolution
     # ------------------------------------------------------------------

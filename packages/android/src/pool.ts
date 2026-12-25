@@ -9,10 +9,9 @@ import {
   writeFileAtomic,
   type EnvLike,
 } from "@pickforge/lab-core";
-import { assertPackageName, assertSerial, resolveAdb, runAdb } from "./adb.js";
+import { resolveAdb } from "./adb.js";
 import { detectHostGpuAvailable, startEmulator, stopEmulator, waitForBoot } from "./emulator.js";
 import {
-  assertGenymotionDeviceName,
   detectGenymotion,
   GenymotionStartError,
   reserveGenymotionDevice,
@@ -524,44 +523,4 @@ export async function stopAndroidPool(
     await saveAndroidPoolSlots(remaining, env);
     return { stopped, remaining };
   });
-}
-
-/** Build `gmtool admin clone` argv array for Tier 3 Genymotion parallel worker templates. */
-export function buildGenymotionCloneArgs(sourceTemplate: string, cloneName: string): string[] {
-  assertGenymotionDeviceName(sourceTemplate);
-  assertGenymotionDeviceName(cloneName);
-  return ["admin", "clone", sourceTemplate, cloneName];
-}
-
-/**
- * Fast warm-slot recycle (<250 ms): stops and clears app state between
- * parallel runs without rebooting the Android instance.
- */
-export async function recycleAndroidSlot(opts: {
-  serial: string;
-  packageName: string;
-  sdk?: string | null;
-  env?: EnvLike;
-}): Promise<{ ok: boolean; durationMs: number }> {
-  assertSerial(opts.serial);
-  assertPackageName(opts.packageName);
-  const started = Date.now();
-  const stopRes = await runAdb({
-    serial: opts.serial,
-    args: ["shell", "am", "force-stop", opts.packageName],
-    sdk: opts.sdk,
-    env: opts.env,
-    timeoutMs: 5_000,
-  });
-  const clearRes = await runAdb({
-    serial: opts.serial,
-    args: ["shell", "pm", "clear", opts.packageName],
-    sdk: opts.sdk,
-    env: opts.env,
-    timeoutMs: 10_000,
-  });
-  return {
-    ok: stopRes.ok && clearRes.ok,
-    durationMs: Date.now() - started,
-  };
 }

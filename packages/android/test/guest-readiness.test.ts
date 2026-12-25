@@ -5,7 +5,6 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
   GUEST_ABORTED,
   GuestReadinessError,
-  isGuestReadinessError,
   parseLmkQuietSeconds,
   waitForGuestReady,
 } from "../src/index.js";
@@ -119,7 +118,7 @@ describe("waitForGuestReady", () => {
     } catch (caught) {
       error = caught;
     }
-    expect(isGuestReadinessError(error)).toBe(true);
+    expect(error).toBeInstanceOf(GuestReadinessError);
     const readiness = error as GuestReadinessError;
     expect(readiness.kind).toBe("guest-not-ready");
     expect(readiness.probe.probeError).toBe("guest clock unreadable");
@@ -142,7 +141,7 @@ describe("waitForGuestReady", () => {
     } catch (caught) {
       error = caught;
     }
-    expect(isGuestReadinessError(error)).toBe(true);
+    expect(error).toBeInstanceOf(GuestReadinessError);
     const readiness = error as GuestReadinessError;
     expect(readiness.kind).toBe("guest-not-ready");
     expect(readiness.probe.probeError).toBe("adb not found");
@@ -168,7 +167,7 @@ describe("waitForGuestReady", () => {
       error = caught;
     }
     const elapsed = Date.now() - startedAt;
-    expect(isGuestReadinessError(error)).toBe(true);
+    expect(error).toBeInstanceOf(GuestReadinessError);
     const readiness = error as GuestReadinessError;
     expect(readiness.kind).toBe("guest-not-ready");
     expect(readiness.probe.waitedMs).toBeLessThanOrEqual(readiness.probe.boundMs);
@@ -192,7 +191,7 @@ describe("waitForGuestReady", () => {
     } catch (caught) {
       error = caught;
     }
-    expect(isGuestReadinessError(error)).toBe(true);
+    expect(error).toBeInstanceOf(GuestReadinessError);
     const readiness = error as GuestReadinessError;
     expect(readiness.kind).toBe(GUEST_ABORTED);
     expect(readiness.message).toContain("[aborted]");

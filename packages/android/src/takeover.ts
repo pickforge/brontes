@@ -1,14 +1,10 @@
 import {
-  acquireHumanLease,
   checkHumanLeaseBusy,
   holdSessionUse,
   HumanControlActiveError,
   listSessions,
-  releaseHumanLease,
   withAgentPermit,
-  type AcquireHumanLeaseOptions,
   type EnvLike,
-  type HumanLease,
   type SessionRecord,
 } from "@pickforge/lab-core";
 import {
@@ -155,31 +151,4 @@ async function withOwnedSession<T>(owned: SessionRecord, env: EnvLike, fn: () =>
     throw new HumanControlActiveError(busy);
   }
   return withAgentPermit(owned.id, env, fn);
-}
-
-export interface AndroidHumanTakeoverHandle {
-  sessionId: string;
-  lease: HumanLease;
-}
-
-/** Acquire exclusive human control over an Android session (viewer or Remote Hub). */
-export async function startAndroidHumanTakeover(
-  sessionId: string,
-  env: EnvLike = process.env,
-  opts: AcquireHumanLeaseOptions = {},
-): Promise<AndroidHumanTakeoverHandle> {
-  const lease = await acquireHumanLease(sessionId, env, {
-    inputTransport: opts.inputTransport ?? "viewer",
-    ...(opts.ttlMs === undefined ? {} : { ttlMs: opts.ttlMs }),
-    ...(opts.drainTimeoutMs === undefined ? {} : { drainTimeoutMs: opts.drainTimeoutMs }),
-  });
-  return { sessionId, lease };
-}
-
-/** Release exclusive human control over an Android session. */
-export async function endAndroidHumanTakeover(
-  handle: AndroidHumanTakeoverHandle,
-  env: EnvLike = process.env,
-): Promise<void> {
-  await releaseHumanLease(handle.sessionId, handle.lease.leaseId, env);
 }
