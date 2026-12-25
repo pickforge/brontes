@@ -242,15 +242,6 @@ export async function callSessionAndroidDaemon(
   return callAndroidDaemonSocket(socketDir, request, opts);
 }
 
-/** Request graceful shutdown of a session's Android daemon socket, if active. */
-export async function stopSessionAndroidDaemon(
-  sessionId: string,
-  env: EnvLike,
-): Promise<void> {
-  const socketDir = sessionDataDir(sessionId, env);
-  await callAndroidDaemonSocket(socketDir, { op: "shutdown" }, { timeoutMs: 2_000 }).catch(() => {});
-}
-
 export interface InProcessAndroidDaemonOptions {
   serial: string;
   socketDir: string;

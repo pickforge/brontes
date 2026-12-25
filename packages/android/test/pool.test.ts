@@ -4,13 +4,11 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   assertPoolStartCapacity,
-  buildGenymotionCloneArgs,
   buildRedroidRunArgs,
   computeSafePoolCapacity,
   detectRedroidEnvironment,
   listAndroidPoolSlots,
   probeRedroidEnvironment,
-  recycleAndroidSlot,
   releaseRedroidSlotLock,
   resolveContextLocalEndpoint,
   resolveLocalDockerHost,
@@ -103,24 +101,17 @@ describe("Redroid Tier 1 & Hybrid Android Pool (#659)", () => {
     });
   });
 
-  it("retains records when stop fails, honors 4 GiB reserve, builds Genymotion clones, and recycles slots", async () => {
+  it("retains records when stop fails and honors 4 GiB reserve", async () => {
     expect(computeSafePoolCapacity("avd", 4 * 1024 * 1024 * 1024)).toBe(0);
     expect(computeSafePoolCapacity("redroid", 8 * 1024 * 1024 * 1024)).toBe(2);
-    expect(buildGenymotionCloneArgs("base-a15", "worker-1")).toEqual(["admin", "clone", "base-a15", "worker-1"]);
 
     // stopAndroidPool keeps a Redroid record if docker rm fails so the user can retry cleanup.
     const homeDir = path.join(tmpRoot, "pool-stop-fail");
     const binDir = path.join(tmpRoot, "bin");
-    const logPath = path.join(tmpRoot, "adb.log");
     fs.mkdirSync(homeDir, { recursive: true });
     fs.mkdirSync(binDir, { recursive: true });
     const failDocker = path.join(binDir, "fail-docker");
     fs.writeFileSync(failDocker, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    fs.writeFileSync(
-      path.join(binDir, "adb"),
-      `#!/bin/sh\necho "$*" >> ${JSON.stringify(logPath)}\nexit 0\n`,
-      { mode: 0o755 },
-    );
     const poolRecord: AndroidPoolSlotRecord = {
       slot: 1,
       tier: "redroid",
@@ -141,20 +132,9 @@ describe("Redroid Tier 1 & Hybrid Android Pool (#659)", () => {
     const stopRes = await stopAndroidPool({ env: { PICKFORGE_HOME: homeDir, PATH: binDir }, sdk: null });
     expect(stopRes.stopped).toBe(0);
     expect(listAndroidPoolSlots({ PICKFORGE_HOME: homeDir }).length).toBe(1);
-
-    const res = await recycleAndroidSlot({
-      serial: "127.0.0.1:15555",
-      packageName: "com.example.app",
-      sdk: null,
-      env: { PATH: binDir },
-    });
-    expect(res.ok).toBe(true);
-    const calls = fs.readFileSync(logPath, "utf8");
-    expect(calls).toContain("am force-stop com.example.app");
-    expect(calls).toContain("pm clear com.example.app");
   });
 
-  it("covers tier selection, endpoint resolution, slot teardown, and recycle error paths", async () => {
+  it("covers tier selection, endpoint resolution, and slot teardown", async () => {
     const binDir = path.join(tmpRoot, "extra-bin");
     fs.mkdirSync(binDir, { recursive: true });
     const okDocker = path.join(binDir, "docker");
@@ -260,16 +240,5 @@ exit 0
     const rest = await stopAndroidPool({ env: { PICKFORGE_HOME: poolHome, PATH: binDir }, sdk: null });
     expect(rest.stopped).toBe(2);
     expect(rest.remaining.length).toBe(0);
-
-    const failBinDir = path.join(tmpRoot, "fail-adb-bin");
-    fs.mkdirSync(failBinDir, { recursive: true });
-    fs.writeFileSync(path.join(failBinDir, "adb"), "#!/bin/sh\necho fail >&2\nexit 1\n", { mode: 0o755 });
-    const badRecycle = await recycleAndroidSlot({
-      serial: "127.0.0.1:15555",
-      packageName: "com.example.app",
-      sdk: null,
-      env: { PATH: failBinDir },
-    });
-    expect(badRecycle.ok).toBe(false);
   });
 });

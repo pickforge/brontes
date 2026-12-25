@@ -32,9 +32,7 @@ import {
   recordAndroidSessionDeviceDefaults,
   resetAndroidSessionDeviceState,
   resetDeviceState,
-  rotationStepsClockwise,
   UnsupportedDeviceControlError,
-  withDeviceState,
 } from "../src/index.js";
 import { createSession, getSession } from "@pickforge/lab-core";
 
@@ -388,7 +386,6 @@ describe("android device-controls unit builders and parsers (#355)", () => {
     expect(
       inferResizablePreset({ width: 1080, height: 2400, density: 420 }, dupPresets),
     ).toBeNull();
-    expect(rotationStepsClockwise(90, 0)).toBe(3);
 
     // First fold baseline wins as a single hinge unit over later posture reads.
     expect(
@@ -526,42 +523,6 @@ describe("android device-controls live fake-adb behavior (#355)", () => {
     });
     expect(afterFailure.displayPreset).toBe("phone");
     expect(afterFailure.width).toBe(1080);
-  });
-
-  it("resets device state in withDeviceState even when the check throws", async () => {
-    const fake = makeFakeSdk({
-      profile: "foldable",
-      width: 2208,
-      height: 1840,
-      density: 420,
-      rotation: 0,
-      deviceState: "OPENED",
-      formDraft: "draft",
-      history: [],
-    });
-
-    await expect(
-      withDeviceState(
-        {
-          serial: "emulator-5554",
-          sdk: fake.sdk,
-          change: { fold: "folded", rotation: 90 },
-          settleTimeoutMs: 50,
-        },
-        async (applied) => {
-          expect(applied.after.deviceState).toBe("CLOSED");
-          expect(applied.after.rotation).toBe(90);
-          throw new Error("assertion failed while folded");
-        },
-      ),
-    ).rejects.toThrow("assertion failed while folded");
-
-    const after = await getDeviceDisplayState({
-      serial: "emulator-5554",
-      sdk: fake.sdk,
-    });
-    expect(after.deviceState).toBe("OPENED");
-    expect(after.rotation).toBe(0);
   });
 
   it("resets recorded session device defaults before emulator kill on destroyAndroidSession", async () => {

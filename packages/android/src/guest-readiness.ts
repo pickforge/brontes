@@ -66,12 +66,6 @@ export class GuestReadinessError extends Error {
   }
 }
 
-export function isGuestReadinessError(
-  error: unknown,
-): error is GuestReadinessError {
-  return error instanceof GuestReadinessError;
-}
-
 export function parseGuestNowSeconds(output: string): number | undefined {
   const value = Number.parseInt(output.trim(), 10);
   return Number.isFinite(value) ? value : undefined;

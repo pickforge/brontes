@@ -461,13 +461,6 @@ export function inferResizablePreset(
   return uniqueMatchingPreset(effective, shortSide, longSide, state.density);
 }
 
-export function rotationStepsClockwise(
-  from: RotationDegrees,
-  to: RotationDegrees,
-): number {
-  return ((to - from + 360) % 360) / 90;
-}
-
 export function hasDeviceStateDefaults(
   defaults: DeviceStateDefaults | undefined,
 ): boolean {
@@ -1106,36 +1099,4 @@ export async function resetDeviceState(
           timing.pollIntervalMs,
         );
   return { restored, state };
-}
-
-export async function withDeviceState<T>(
-  opts: ApplyDeviceStateOptions,
-  run: (applied: ApplyDeviceStateResult) => Promise<T>,
-): Promise<T> {
-  const applied = await applyDeviceStateChange(opts);
-  let result!: T;
-  let runError: unknown;
-  let failed = false;
-  try {
-    result = await run(applied);
-  } catch (error) {
-    failed = true;
-    runError = error;
-  }
-  try {
-    await resetDeviceState({
-      serial: opts.serial,
-      avdName: opts.avdName,
-      sdk: opts.sdk,
-      env: opts.env,
-      timeoutMs: opts.timeoutMs,
-      settleTimeoutMs: opts.settleTimeoutMs,
-      pollIntervalMs: opts.pollIntervalMs,
-      defaults: applied.defaults,
-    });
-  } catch (resetError) {
-    if (!failed) throw resetError;
-  }
-  if (failed) throw runError;
-  return result;
 }
