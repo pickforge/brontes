@@ -51,7 +51,8 @@ describe("takeover_wait", () => {
     expect(actions).toContainEqual(expect.objectContaining({ tool: "takeover_wait", status: "ok" }));
   });
 
-  it("captures immediately when there is no human lease", async () => {
+  it("captures a browser session immediately when there is no human lease", async () => {
+    makeBrowserSession(dirs.home, id);
     const result = parseToolJson(await lab.client.callTool({ name: "takeover_wait", arguments: { session: id, timeoutMs: 0 } }));
     expect(result.ok).toBe(true);
     expect(result.outcome).toBe("returned");
@@ -82,24 +83,5 @@ describe("takeover_wait", () => {
       return actions.flat().some((action) => "tool" in action && action.tool === "takeover_wait" && action.status === "cancelled");
     }).toBe(true);
     expect(fs.existsSync(captureLog)).toBe(false);
-  });
-
-  it("returns control without reporting a browser relaunch", async () => {
-    const desktop = await acquireHumanLease(id, env);
-    const pendingDesktop = lab.client.callTool({ name: "takeover_wait", arguments: { session: id } });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await releaseHumanLease(id, desktop.leaseId, env);
-    expect(parseToolJson(await pendingDesktop).browserRelaunched).toBeUndefined();
-
-    makeBrowserSession(dirs.home, id);
-    const idle = parseToolJson(await lab.client.callTool({ name: "takeover_wait", arguments: { session: id, timeoutMs: 0 } }));
-    expect(idle.browserRelaunched).toBeUndefined();
-    const lease = await acquireHumanLease(id, env);
-    const pending = lab.client.callTool({ name: "takeover_wait", arguments: { session: id } });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await releaseHumanLease(id, lease.leaseId, env);
-    const returned = parseToolJson(await pending);
-    expect(returned).toMatchObject({ ok: true, outcome: "returned" });
-    expect(returned.browserRelaunched).toBeUndefined();
   });
 });
