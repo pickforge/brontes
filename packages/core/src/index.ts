@@ -28,12 +28,6 @@ export {
 } from "./flutter-vm.js";
 
 export {
-  BRONTES_SRC_ATTRIBUTE,
-  formatBrontesSourceAttr,
-  parseBrontesSourceAttr,
-} from "./react-source.js";
-
-export {
   DEFAULT_EXPORT_FRAME_MS,
   exportEvidenceRun,
   exportFrameMilliseconds,

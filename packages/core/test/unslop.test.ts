@@ -1,12 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  BRONTES_SRC_ATTRIBUTE,
   DEFAULT_UNSLOP_MATRIX,
   detectDeadControl,
   evaluateUnslopSnapshot,
-  formatBrontesSourceAttr,
   measureContrastFromRgba,
-  parseBrontesSourceAttr,
   parseFlutterRuntimeError,
   parseFlutterSummaryTree,
   type LosslessRgbaFrame,
@@ -119,7 +116,7 @@ describe("Brontes Unslop engine (#660)", () => {
     ).toBeNull();
   });
 
-  it("extracts descendant Flutter labels, sanitizes external paths, and supports Next.js React paths", () => {
+  it("extracts descendant Flutter labels and sanitizes external paths", () => {
     const nodes = parseFlutterSummaryTree(
       {
         valueId: "btn-1",
@@ -175,12 +172,5 @@ describe("Brontes Unslop engine (#660)", () => {
     const colonMsgErr = parseFlutterRuntimeError("Error at file:///home/dev/private/lib/main.dart: error", "/workspace/app");
     expect(colonMsgErr.message).toBe("Error at <external-path>: error");
     expect(colonMsgErr.source).toBeUndefined();
-
-    expect(BRONTES_SRC_ATTRIBUTE).toBe("data-brontes-src");
-    const nextAttr = formatBrontesSourceAttr("app/(auth)/[slug]/page.tsx", 12, 4);
-    expect(nextAttr).toBe("app/(auth)/[slug]/page.tsx:12:4");
-    expect(parseBrontesSourceAttr(nextAttr)?.file).toBe("app/(auth)/[slug]/page.tsx");
-    expect(formatBrontesSourceAttr("src/../../other.tsx", 12)).toBeUndefined();
-    expect(formatBrontesSourceAttr("/etc/passwd", 1, undefined, "/workspace/app")).toBeUndefined();
   });
 });
