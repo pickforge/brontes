@@ -26,6 +26,8 @@ concurrency:
 jobs:
   save:
     name: Cache ${{ matrix.rust-target }}
+    # A manual run on another branch would save a cache only that branch can use.
+    if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
