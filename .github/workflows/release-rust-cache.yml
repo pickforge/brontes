@@ -1,0 +1,61 @@
+name: Release Rust cache
+
+# Pull requests and releases only restore the release-target Rust caches. This
+# workflow is their only writer, and it runs only on reviewed commits on main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/release-rust-cache.yml"
+      # Only files in the cache key. Other changes would restore an exact hit.
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "rust-toolchain*"
+  # A new stable Rust or an evicted cache needs a new copy without a push.
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-rust-cache
+
+jobs:
+  save:
+    name: Cache ${{ matrix.rust-target }}
+    # A manual run on another branch would save a cache only that branch can use.
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep the runners, targets, shared-key and build commands the same as
+        # in the rust-binaries job of candidate-artifacts.yml.
+        include:
+          - os: ubuntu-24.04
+            rust-target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            rust-target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-target }}
+
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          shared-key: release-${{ matrix.rust-target }}
+
+      # An exact hit is never saved again, so there is nothing to build for.
+      - name: Build Rust binary
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo build --release --locked --target "${{ matrix.rust-target }}" -p pickforge-brontes
+
+      - name: Build Linux native viewer
+        if: runner.os == 'Linux' && steps.cache.outputs.cache-hit != 'true'
+        run: cargo build --release --locked --target x86_64-unknown-linux-gnu -p pickforge-brontes-viewer
