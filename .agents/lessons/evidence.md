@@ -14,7 +14,7 @@ paths:
 # Evidence
 
 - Redact decoded labels before quoting or truncating them. Cover complete authorization values across schemes, escaped quotes and angle brackets. Cutting first can expose a prefix.
-  [PR #2](https://github.com/pickforge/brontes/pull/2#discussion_r3493102627) [PR #1](https://github.com/pickforge/brontes/pull/1#discussion_r3482783172) _Session review · 2026-10-28_ _Enforced:_ review
+  [PR #2](https://github.com/pickforge/brontes/pull/2#discussion_r3493102627) [PR #1](https://github.com/pickforge/brontes/pull/1#discussion_r3482783172) _Session review · 2026-10-28_ [PR #686](https://github.com/pickforge/brontes/pull/686) _Enforced:_ review, cut-before-redact
 - Check nested JSON in prefixed logs as well as standalone files. Keep unrelated number literals, XML structure and boolean UI flags intact. Parse the stored result in tests.
   _Session review · 2026-10-28_ _Enforced:_ review
 - Enforce `MAX_TEXT_ARTIFACT_BYTES` on input and stored text. Redaction can expand short values beyond the limit.
