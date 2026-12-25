@@ -10,7 +10,12 @@ function publicUrl(value) {
 function registerDiagnostics() {
   const requests = [];
   const errors = [];
-  const pending = new Set();
+  // A request keeps the class it got when it started, through every redirect: true is recorded,
+  // false belongs to a human or to the time before the last handoff.
+  const live = new Map();
+  // Uncommitted navigations per frame, true when a human started them. Chrome can continue one under
+  // a new request ID, for example when a service worker answers with a redirect.
+  const navigations = new Map();
   let nextRequest = 1;
   let nextError = 1;
   let collectingSince = Infinity;
@@ -18,9 +23,11 @@ function registerDiagnostics() {
     if (active) {
       collectingSince = Infinity;
       requests.length = errors.length = 0;
-      pending.clear();
+      for (const id of live.keys()) live.set(id, false);
+      for (const frame of navigations.keys()) navigations.set(frame, true);
     } else if (collectingSince === Infinity) {
-      collectingSince = Date.now();
+      // Date.now() drops the fraction that event times keep.
+      collectingSince = Date.now() + 1;
     }
   };
 
@@ -34,10 +41,18 @@ function registerDiagnostics() {
     });
     if (errors.length > 100) errors.shift();
   });
+  const frameKey = ({ tabId, frameId }) => `${tabId}:${frameId}`;
+  function remember(map, key, value) {
+    map.delete(key); // The newest entry goes last, and the oldest one is dropped first.
+    map.set(key, value);
+    if (map.size > 4096) map.delete(map.keys().next().value);
+  }
   function recordRequest(event) {
-    if (!pending.delete(event.requestId)) return;
+    const collected = live.get(event.requestId);
+    live.delete(event.requestId);
+    if (!collected) return;
     const url = publicUrl(event.url);
-    if (!url || event.tabId < 0) return;
+    if (!url) return;
     requests.push({
       reqid: nextRequest++, tabId: event.tabId, method: event.method,
       url: url.origin + url.pathname, status: event.statusCode ?? "failed", resourceType: event.type,
@@ -46,14 +61,25 @@ function registerDiagnostics() {
   }
   const filter = { urls: ["http://*/*", "https://*/*"] };
   chrome.webRequest.onBeforeRequest.addListener((event) => {
-    if (event.tabId >= 0 && event.timeStamp >= collectingSince) {
-      pending.add(event.requestId);
-      if (pending.size > 4096) pending.delete(pending.values().next().value);
-    }
+    if (event.tabId < 0 || live.has(event.requestId)) return;
+    const human = ["main_frame", "sub_frame"].includes(event.type) && navigations.get(frameKey(event));
+    remember(live, event.requestId, !human && event.timeStamp >= collectingSince);
+  }, filter);
+  chrome.webRequest.onBeforeRedirect.addListener((event) => {
+    // A redirect away from HTTP ends the request with no other event.
+    if (!/^https?:/i.test(event.redirectUrl)) live.delete(event.requestId);
+    else if (event.tabId >= 0) remember(live, event.requestId, live.get(event.requestId) ?? false);
   }, filter);
   chrome.webRequest.onCompleted.addListener(recordRequest, filter);
   chrome.webRequest.onErrorOccurred.addListener(recordRequest, filter);
+  chrome.webNavigation.onBeforeNavigate.addListener((event) => {
+    remember(navigations, frameKey(event), !(event.timeStamp >= collectingSince));
+  });
+  for (const end of [chrome.webNavigation.onCommitted, chrome.webNavigation.onErrorOccurred]) {
+    end.addListener((event) => navigations.delete(frameKey(event)));
+  }
   chrome.tabs.onRemoved.addListener((id) => {
+    for (const frame of navigations.keys()) if (frame.startsWith(`${id}:`)) navigations.delete(frame);
     for (const buffer of [requests, errors]) {
       for (let i = buffer.length - 1; i >= 0; i--) if (buffer[i].tabId === id) buffer.splice(i, 1);
     }

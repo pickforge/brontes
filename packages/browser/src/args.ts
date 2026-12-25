@@ -130,7 +130,9 @@ export function buildChromeArgs(opts: BuildChromeArgsOptions): string[] {
     "--disable-client-side-phishing-detection",
     // Background networking is not a firewall. Disable independent vendor services
     // explicitly; see README's browser lab section for Chromium switch sources.
-    "--disable-features=Translate,MediaRouter,AutofillServerCommunication,OptimizationHints,OptimizationTargetPrediction,OptimizationGuideModelExecution,NetworkTimeServiceQuerying,SafeBrowsingHashPrefixRealTimeLookups,AimEnabled,PreconnectToSearch",
+    // Prewarm loads Google Search in a hidden page of the current tab, so the
+    // extension would report it as traffic of the page. See #692.
+    "--disable-features=Translate,MediaRouter,AutofillServerCommunication,OptimizationHints,OptimizationTargetPrediction,OptimizationGuideModelExecution,NetworkTimeServiceQuerying,SafeBrowsingHashPrefixRealTimeLookups,AimEnabled,PreconnectToSearch,Prewarm",
     // Xvfb has no hardware GLX, so the default GL path gives no WebGL. ANGLE on
     // EGL uses the host GPU's render node, or llvmpipe when none is visible.
     "--use-gl=angle",
