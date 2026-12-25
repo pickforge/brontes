@@ -102,7 +102,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.rust-target }}
+          # Only release-rust-cache.yml writes this cache, from main.
+          shared-key: release-${{ matrix.rust-target }}
+          save-if: false
 
       - name: Build Rust binary
         run: cargo build --release --locked --target "${{ matrix.rust-target }}" -p pickforge-brontes
