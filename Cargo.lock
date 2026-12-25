@@ -1434,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "pickforge-brontes"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -1458,7 +1458,7 @@ dependencies = [
 
 [[package]]
 name = "pickforge-brontes-viewer"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "fontdb",
  "image",
