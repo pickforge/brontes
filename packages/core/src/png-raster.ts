@@ -98,23 +98,37 @@ function unfilterPaeth(
   }
 }
 
+/**
+ * Undo the PNG filter of one scanline in place. `row` is the offset of its first
+ * sample, right after the filter byte. Returns false for an unknown filter.
+ */
+export function unfilterPngRow(
+  raw: Buffer,
+  row: number,
+  stride: number,
+  channels: number,
+  hasPrev: boolean,
+): boolean {
+  const prev = hasPrev ? row - stride - 1 : -1;
+  const filter = raw[row - 1]!;
+  if (filter === 0) return true;
+  if (filter === 1) {
+    unfilterSub(raw, row, stride, channels);
+  } else if (filter === 2) {
+    if (hasPrev) unfilterUp(raw, row, prev, stride);
+  } else if (filter === 3) {
+    unfilterAverage(raw, row, prev, stride, channels);
+  } else if (filter === 4) {
+    unfilterPaeth(raw, row, prev, stride, channels);
+  } else {
+    return false;
+  }
+  return true;
+}
+
 function unfilter(raw: Buffer, stride: number, height: number, channels: number): Buffer {
-  const rowBytes = stride + 1;
   for (let y = 0; y < height; y += 1) {
-    const input = y * rowBytes;
-    const row = input + 1;
-    const prev = y > 0 ? row - rowBytes : -1;
-    const filter = raw[input]!;
-    if (filter === 0) continue;
-    if (filter === 1) {
-      unfilterSub(raw, row, stride, channels);
-    } else if (filter === 2) {
-      if (prev >= 0) unfilterUp(raw, row, prev, stride);
-    } else if (filter === 3) {
-      unfilterAverage(raw, row, prev, stride, channels);
-    } else if (filter === 4) {
-      unfilterPaeth(raw, row, prev, stride, channels);
-    } else {
+    if (!unfilterPngRow(raw, y * (stride + 1) + 1, stride, channels, y > 0)) {
       throw new Error("Unsupported PNG row filter");
     }
   }

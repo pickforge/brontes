@@ -47,7 +47,7 @@ export {
 
 export { readPickforgeEnv, type EnvLike } from "./env-compat.js";
 export { runtimeExecArgs } from "./runtime-args.js";
-export { decodePng, encodePng, type PngRaster } from "./png-raster.js";
+export { decodePng, encodePng, unfilterPngRow, type PngRaster } from "./png-raster.js";
 export {
   clearPathLookupCache,
   findOnPath,
