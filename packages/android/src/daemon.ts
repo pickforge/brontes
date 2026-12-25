@@ -3,6 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   checkHumanLeaseBusy,
@@ -672,13 +673,14 @@ export async function startAndroidDaemonServer(
   await fs.promises.rm(socketPath, { force: true }).catch(() => {});
   const state = new AndroidDaemonState(opts);
   const server = net.createServer((socket) => {
+    const decoder = new StringDecoder("utf8");
     let raw = "";
     let handled = false;
     const controller = new AbortController();
     socket.once("close", () => controller.abort());
     socket.on("data", (chunk: Buffer) => {
       if (handled) return;
-      raw += chunk.toString("utf8");
+      raw += decoder.write(chunk);
       if (raw.length > MAX_REQUEST_BYTES) {
         handled = true;
         socket.pause();
