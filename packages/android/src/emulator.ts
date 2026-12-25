@@ -2,9 +2,11 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import {
+  identityIsAlive,
   isPidAlive,
   pickforgeHome,
   readPickforgeEnv,
+  readProcessStartTicks,
   runCommand,
   startDaemon,
   stopPid,
@@ -113,12 +115,15 @@ export interface StartEmulatorOptions {
   bootTimeoutMs?: number;
   bootPollIntervalMs?: number;
   portRange?: ConsolePortRange;
+  /** Awaited after each spawn, before the boot wait. A failure stops the emulator. */
+  onSpawn?: (emulator: Pick<EmulatorHandle, "pid" | "startTicks" | "consolePort">) => Promise<void>;
   onProgress?: (message: string) => void;
   signal?: AbortSignal;
 }
 
 export interface EmulatorHandle {
   pid: number;
+  startTicks?: number;
   serial: string;
   consolePort: number;
   logPath: string;
@@ -141,6 +146,8 @@ export interface WaitForBootOptions {
 export interface StopEmulatorOptions {
   serial?: string;
   pid?: number;
+  /** Start time of `pid`. When it no longer matches, the emulator is already gone. */
+  startTicks?: number;
   sdk?: string | null;
   env?: EnvLike;
   registryEnv?: EnvLike;
@@ -468,6 +475,13 @@ export function releaseConsolePort(
   }
 }
 
+/** Releases the port of an emulator that exited. Another session may have reserved it since. */
+function releaseOwnedConsolePort(port: number, ownerPid: number, registryEnv: EnvLike): void {
+  if (readLockOwnerPid(consolePortLockPath(port, registryEnv)) === ownerPid) {
+    releaseConsolePort(port, registryEnv);
+  }
+}
+
 function claimConsolePort(
   port: number,
   ownerPid: number,
@@ -682,6 +696,7 @@ async function launchOnPort(
   ctx: StartContext,
   opts: StartEmulatorOptions,
   port: number,
+  launch: { pid?: number },
 ): Promise<EmulatorHandle> {
   const args = buildEmulatorArgs({
     avdName: ctx.avdName,
@@ -709,28 +724,40 @@ async function launchOnPort(
     name: "emulator",
     env: { ...sdkEnv, ...avdToolEnv(ctx.env), ...opts.env },
   });
+  launch.pid = daemon.pid;
   claimConsolePort(port, daemon.pid, ctx.registryEnv);
+  const startTicks = readProcessStartTicks(daemon.pid);
 
   try {
+    // Without a start time the emulator already exited, which the boot wait reports.
+    if (startTicks !== undefined) {
+      await opts.onSpawn?.({ pid: daemon.pid, startTicks, consolePort: port });
+    }
     await waitForBoot({
       serial,
       adbPath: ctx.adbPath,
       env: opts.env,
       timeoutMs: opts.bootTimeoutMs,
       pollIntervalMs: opts.bootPollIntervalMs,
-      isEmulatorAlive: () => isPidAlive(daemon.pid),
+      isEmulatorAlive: () => identityIsAlive(daemon.pid, startTicks),
       logPath: daemon.logPath,
       avdName: ctx.avdName,
       onProgress: opts.onProgress,
       signal: opts.signal,
     });
   } catch (error) {
-    await stopPid(daemon.pid).catch(() => {});
+    if (identityIsAlive(daemon.pid, startTicks)) {
+      await stopPid(daemon.pid).catch(() => {});
+    }
+    if (!identityIsAlive(daemon.pid, startTicks)) {
+      releaseOwnedConsolePort(port, daemon.pid, ctx.registryEnv);
+    }
     throw error;
   }
 
   return {
     pid: daemon.pid,
+    startTicks,
     serial,
     consolePort: port,
     logPath: daemon.logPath,
@@ -762,10 +789,12 @@ export async function startEmulator(
   let retries = 0;
   for (;;) {
     const port = await acquireConsolePort(ctx, opts, collided);
+    const launch: { pid?: number } = {};
     try {
-      return await launchOnPort(ctx, opts, port);
+      return await launchOnPort(ctx, opts, port, launch);
     } catch (error) {
-      releaseConsolePort(port, ctx.registryEnv);
+      // After the spawn, launchOnPort releases the port itself once the emulator is gone.
+      if (launch.pid === undefined) releaseConsolePort(port, ctx.registryEnv);
       if (!isRetryablePortCollision(error, opts, retries)) {
         throw error;
       }
@@ -785,8 +814,11 @@ export async function stopEmulator(
   const stopped = await stopEmulatorProcess(opts);
   if (stopped && opts.serial !== undefined) {
     const port = consolePortFromSerial(opts.serial);
-    if (port !== undefined) {
-      releaseConsolePort(port, opts.registryEnv ?? process.env);
+    const registryEnv = opts.registryEnv ?? process.env;
+    if (port !== undefined && opts.pid !== undefined) {
+      releaseOwnedConsolePort(port, opts.pid, registryEnv);
+    } else if (port !== undefined) {
+      releaseConsolePort(port, registryEnv);
     }
   }
   return stopped;
@@ -808,9 +840,9 @@ async function sendEmuKill(
   return killResult !== null && killResult.ok;
 }
 
-async function waitForPidExit(pid: number, timeoutMs: number): Promise<void> {
+async function waitForPidExit(pid: number, startTicks: number | undefined, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline && isPidAlive(pid)) {
+  while (Date.now() < deadline && identityIsAlive(pid, startTicks)) {
     await sleep(EMU_KILL_POLL_INTERVAL_MS);
   }
 }
@@ -838,7 +870,7 @@ async function stopEmulatorProcess(
   opts: StopEmulatorOptions,
 ): Promise<boolean> {
   const timeoutMs = opts.timeoutMs ?? EMU_KILL_TIMEOUT_MS;
-  if (opts.pid !== undefined && !isPidAlive(opts.pid)) {
+  if (opts.pid !== undefined && !identityIsAlive(opts.pid, opts.startTicks)) {
     return true;
   }
   let adbPath: string | null = null;
@@ -852,9 +884,9 @@ async function stopEmulatorProcess(
 
   if (opts.pid !== undefined) {
     if (sentEmuKill) {
-      await waitForPidExit(opts.pid, timeoutMs);
+      await waitForPidExit(opts.pid, opts.startTicks, timeoutMs);
     }
-    return isPidAlive(opts.pid) ? stopPid(opts.pid) : true;
+    return identityIsAlive(opts.pid, opts.startTicks) ? stopPid(opts.pid) : true;
   }
 
   if (opts.serial !== undefined && adbPath !== null) {

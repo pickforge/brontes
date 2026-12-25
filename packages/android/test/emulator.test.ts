@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { runCommand, type EnvLike } from "@pickforge/lab-core";
+import { isPidAlive, readProcessStartTicks, runCommand, type EnvLike } from "@pickforge/lab-core";
 import {
   AVD_SHARING_POLICY,
   avdLockPath,
@@ -768,6 +768,26 @@ describe("stopEmulator confirmation", () => {
     ).toBe(true);
     expect(fs.existsSync(marker)).toBe(false);
     expect(fs.existsSync(consolePortLockPath(5568, registryEnv))).toBe(false);
+  });
+
+  it("leaves a reused pid and another session's port alone", async () => {
+    const marker = path.join(tmpRoot, `adb-kill-${sdkCounter + 1}.txt`);
+    const sdk = makeFakeSdk(`printf '%s\\n' "$*" >> ${JSON.stringify(marker)}`);
+    const registryEnv = makeRegistryEnv();
+    const other = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      const pid = other.pid!;
+      expect(tryReserveConsolePort(5568, registryEnv, process.pid)).toBe(true);
+      const startTicks = readProcessStartTicks(pid)! - 1;
+      expect(
+        await stopEmulator({ serial: "emulator-5568", pid, startTicks, sdk, env: toolEnv, registryEnv, timeoutMs: 300 }),
+      ).toBe(true);
+      expect(isPidAlive(pid)).toBe(true);
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(fs.existsSync(consolePortLockPath(5568, registryEnv))).toBe(true);
+    } finally {
+      other.kill("SIGKILL");
+    }
   });
 
   it("returns false when adb devices cannot confirm the shutdown", async () => {

@@ -42,7 +42,7 @@ import {
   type DeviceStateDefaults,
   type ResetDeviceStateResult,
 } from "./device-controls.js";
-import { startEmulator, stopEmulator, waitForBoot } from "./emulator.js";
+import { emulatorSerial, startEmulator, stopEmulator, waitForBoot, type StartEmulatorOptions } from "./emulator.js";
 import {
   GenymotionStartError,
   startGenymotionDevice,
@@ -143,6 +143,7 @@ interface LeftoverDevice {
 async function leftoverDevice(
   avdName: string,
   started: StartedDevice | undefined,
+  spawned: AndroidSessionInfo | undefined,
   error: unknown,
 ): Promise<LeftoverDevice> {
   if (started !== undefined) {
@@ -157,6 +158,10 @@ async function leftoverDevice(
       },
       ...(started.uuid === undefined ? {} : { uuid: started.uuid }),
     };
+  }
+  if (spawned?.emulatorPid !== undefined) {
+    // The emulator start already tried to stop it.
+    return { gone: !identityIsAlive(spawned.emulatorPid, spawned.emulatorStartTimeTicks), info: spawned };
   }
   // The Genymotion start already tried its rollback; keep what it still owns.
   const owned: GenymotionPartialOwnership | undefined =
@@ -178,10 +183,11 @@ async function recordStartFailure(
   record: SessionRecord,
   avdName: string,
   started: StartedDevice | undefined,
+  spawned: AndroidSessionInfo | undefined,
   error: unknown,
   registryEnv: EnvLike,
 ): Promise<void> {
-  const leftover = await leftoverDevice(avdName, started, error);
+  const leftover = await leftoverDevice(avdName, started, spawned, error);
   const meta: Record<string, unknown> = { ...record.meta };
   delete meta[REAPER_CLEANUP_PENDING_META_KEY];
   const failure = startFailureRecord(error);
@@ -193,6 +199,9 @@ async function recordStartFailure(
     meta[REAPER_CLEANUP_PENDING_META_KEY] = true;
     if (leftover.info !== undefined) patch.android = leftover.info;
     if (leftover.uuid !== undefined) meta[GENYMOTION_UUID_META_KEY] = leftover.uuid;
+  } else {
+    // Drop the identity recorded at spawn; its PID may be reused.
+    patch.android = { avdName };
   }
   await updateSession(record.id, patch, registryEnv).catch(() => {});
 }
@@ -207,6 +216,7 @@ async function startAvdDevice(
   logDir: string,
   opts: CreateAndroidSessionOptions,
   registryEnv: EnvLike,
+  onSpawn: StartEmulatorOptions["onSpawn"],
 ): Promise<StartedDevice> {
   const emulator = await startEmulator({
     avdName,
@@ -220,6 +230,7 @@ async function startAvdDevice(
     registryEnv,
     bootTimeoutMs: opts.bootTimeoutMs,
     bootPollIntervalMs: opts.bootPollIntervalMs,
+    onSpawn,
     onProgress: opts.onProgress,
     signal: opts.signal,
   });
@@ -228,6 +239,7 @@ async function startAvdDevice(
     deviceName: avdName,
     serial: emulator.serial,
     pid: emulator.pid,
+    ...(emulator.startTicks === undefined ? {} : { startTicks: emulator.startTicks }),
     consolePort: emulator.consolePort,
     logPath: emulator.logPath,
     bootMode: emulator.bootMode,
@@ -236,6 +248,7 @@ async function startAvdDevice(
       stopEmulator({
         serial: emulator.serial,
         pid: emulator.pid,
+        startTicks: emulator.startTicks,
         sdk: opts.sdk,
         env: opts.env,
         registryEnv,
@@ -396,28 +409,47 @@ async function createWithBackend(
   const logDir = androidSessionLogDir(record.id, registryEnv);
 
   let started: StartedDevice | undefined;
+  let spawned: AndroidSessionInfo | undefined;
   try {
     if (choice.backend === "genymotion") {
       started = await startGenymotionBackend(choice.deviceName, choice.gmtool, logDir, opts);
       await waitForGenymotionBoot(started, opts);
     } else {
-      started = await startAvdDevice(avdName, logDir, opts, registryEnv);
+      // Recorded before the boot wait, so destroy can stop the emulator of a killed create.
+      // The serial waits for the boot: commands accept any session that has one.
+      started = await startAvdDevice(avdName, logDir, opts, registryEnv, async ({ pid, startTicks, consolePort }) => {
+        spawned = {
+          avdName,
+          emulatorPid: pid,
+          emulatorStartTimeTicks: startTicks,
+          consolePort,
+          readOnly: opts.readOnly === true,
+        };
+        await updateSession(record.id, { android: spawned }, registryEnv);
+      });
     }
     const meta =
       started.uuid === undefined ? {} : { meta: { ...record.meta, [GENYMOTION_UUID_META_KEY]: started.uuid } };
-    await updateSession(record.id, { status: "running", android: sessionInfo(started), ...meta }, registryEnv);
-    await startSessionAndroidDaemon({
-      sessionId: record.id,
-      serial: started.serial,
-      env: opts.env,
-      registryEnv,
-      sdk: opts.sdk,
-      ownerPid: started.pid,
-      ownerStartTicks: started.startTicks,
-    }).catch(() => {});
-    return sessionHandle(record.id, logDir, started);
+    const device = started;
+    // Teardown holds this lock, so a session it stopped cannot become running again.
+    await withSessionVncLock(record.id, registryEnv, async () => {
+      if ((await getSession(record.id, registryEnv))?.status !== "starting") {
+        throw new Error(`Session ${record.id} was stopped while it was starting`);
+      }
+      await updateSession(record.id, { status: "running", android: sessionInfo(device), ...meta }, registryEnv);
+      await startSessionAndroidDaemon({
+        sessionId: record.id,
+        serial: device.serial,
+        env: opts.env,
+        registryEnv,
+        sdk: opts.sdk,
+        ownerPid: device.pid,
+        ownerStartTicks: device.startTicks,
+      }).catch(() => {});
+    });
+    return sessionHandle(record.id, logDir, device);
   } catch (error) {
-    await recordStartFailure(record, avdName, started, error, registryEnv);
+    await recordStartFailure(record, avdName, started, spawned, error, registryEnv);
     throw error;
   }
 }
@@ -443,6 +475,7 @@ function stopRecordedDevice(
   const target = {
     serial: android?.serial,
     pid: android?.emulatorPid,
+    startTicks: android?.emulatorStartTimeTicks,
     sdk: opts.sdk,
     env: opts.env,
     timeoutMs: opts.timeoutMs,
@@ -452,11 +485,13 @@ function stopRecordedDevice(
     return stopGenymotionDevice({
       ...target,
       deviceName: android?.avdName,
-      startTicks: android?.emulatorStartTimeTicks,
       uuid: typeof uuid === "string" ? uuid : undefined,
     });
   }
-  return stopEmulator({ ...target, registryEnv });
+  // A session that is still starting has only the console port.
+  const serial =
+    android?.serial ?? (android?.consolePort === undefined ? undefined : emulatorSerial(android.consolePort));
+  return stopEmulator({ ...target, serial, registryEnv });
 }
 
 /** Whether the record points at a device that teardown must stop. */
@@ -653,7 +688,10 @@ function pendingResetTarget(record: SessionRecord):
   const raw = record.meta?.[ANDROID_DEVICE_DEFAULTS_META_KEY];
   if (!isDeviceStateDefaults(raw) || !hasDeviceStateDefaults(raw)) return undefined;
   // A dead emulator cannot save a quickboot snapshot, so skip reset.
-  if (android?.emulatorPid !== undefined && !isPidAlive(android.emulatorPid)) {
+  if (
+    android?.emulatorPid !== undefined &&
+    !identityIsAlive(android.emulatorPid, android.emulatorStartTimeTicks)
+  ) {
     return undefined;
   }
   return {
