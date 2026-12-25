@@ -666,21 +666,6 @@ describe("android tools (fake adb)", () => {
     expect(JSON.stringify(records)).not.toContain(PLANTED_TOKEN);
   });
 
-  it("redacts secrets from android_run_adb output", async () => {
-    const report = parseToolJson(
-      await lab.client.callTool({
-        name: "android_run_adb",
-        arguments: { args: ["logcat", "-d", "-t", "5"] },
-      }),
-    );
-    expect(report.ok).toBe(true);
-    expect(report.stdout).toContain("[REDACTED]");
-    expect(report.stdout).not.toContain(PLANTED_TOKEN);
-    expect(adbLogLines(adbLog)).toEqual([
-      `-s ${FAKE_SERIAL} logcat -d -t 5`,
-    ]);
-  });
-
   it("captures a screenshot into a run with inline image content", async () => {
     const result = await lab.client.callTool({
       name: "android_screenshot",

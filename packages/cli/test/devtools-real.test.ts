@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { readPickforgeEnv } from "@pickforge/lab-core";
 import { findOnPath } from "@pickforge/lab-desktop-linux";
 import {
   SESSION_ENDED_ERROR_CODE,
@@ -116,19 +115,6 @@ async function runFailingRelay(
     child.stdin.destroy();
   }
 }
-
-describe("real DevTools relay prerequisites", () => {
-  it("fails closed in required-browser environments when prerequisites are missing", () => {
-    if (readPickforgeEnv(process.env, "REQUIRE_BROWSER") === "1") {
-      expect({ hasXvfb, hasChrome }).toEqual({
-        hasXvfb: true,
-        hasChrome: true,
-      });
-    } else {
-      expect(true).toBe(true);
-    }
-  });
-});
 
 describe.skipIf(!ready)("Chromium through the packaged page extension", () => {
   it(

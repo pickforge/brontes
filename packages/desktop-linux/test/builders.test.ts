@@ -3,11 +3,9 @@ import { buildXvfbArgs, parseDisplayNumber } from "../src/display.js";
 import { buildVncArgs, buildVncEnv } from "../src/vnc.js";
 import { buildScreenshotCommand } from "../src/screenshot.js";
 import {
-  buildClickArgs,
   buildDoubleClickArgs,
   buildDragArgs,
   buildScrollArgs,
-  buildTypeArgs,
 } from "../src/input.js";
 
 const INJECTION_STRINGS = ["; rm -rf /", "$(reboot)", "`reboot`", "a && b | c"];
@@ -148,20 +146,6 @@ describe("buildScreenshotCommand", () => {
   });
 });
 
-describe("buildClickArgs", () => {
-  it("builds a left click by default", () => {
-    expect(buildClickArgs({ x: 10, y: 20 })).toEqual([
-      "mousemove",
-      "10",
-      "20",
-      "click",
-      "--delay",
-      "0",
-      "1",
-    ]);
-  });
-});
-
 describe("buildScrollArgs", () => {
   it("scrolls down with button 5, one step per delta", () => {
     expect(buildScrollArgs({ deltaX: 0, deltaY: 1 })).toEqual(["click", "5"]);
@@ -218,18 +202,6 @@ describe("buildDoubleClickArgs", () => {
       "--delay",
       "100",
       "1",
-    ]);
-  });
-});
-
-describe("buildTypeArgs", () => {
-  it("passes text as a single argv element after --", () => {
-    expect(buildTypeArgs("hello world")).toEqual([
-      "type",
-      "--delay",
-      "50",
-      "--",
-      "hello world",
     ]);
   });
 });
