@@ -475,6 +475,13 @@ export function releaseConsolePort(
   }
 }
 
+/** Releases the port of an emulator that exited. Another session may have reserved it since. */
+function releaseOwnedConsolePort(port: number, ownerPid: number, registryEnv: EnvLike): void {
+  if (readLockOwnerPid(consolePortLockPath(port, registryEnv)) === ownerPid) {
+    releaseConsolePort(port, registryEnv);
+  }
+}
+
 function claimConsolePort(
   port: number,
   ownerPid: number,
@@ -689,6 +696,7 @@ async function launchOnPort(
   ctx: StartContext,
   opts: StartEmulatorOptions,
   port: number,
+  launch: { pid?: number },
 ): Promise<EmulatorHandle> {
   const args = buildEmulatorArgs({
     avdName: ctx.avdName,
@@ -716,6 +724,7 @@ async function launchOnPort(
     name: "emulator",
     env: { ...sdkEnv, ...avdToolEnv(ctx.env), ...opts.env },
   });
+  launch.pid = daemon.pid;
   claimConsolePort(port, daemon.pid, ctx.registryEnv);
   const startTicks = readProcessStartTicks(daemon.pid);
 
@@ -739,6 +748,9 @@ async function launchOnPort(
   } catch (error) {
     if (identityIsAlive(daemon.pid, startTicks)) {
       await stopPid(daemon.pid).catch(() => {});
+    }
+    if (!identityIsAlive(daemon.pid, startTicks)) {
+      releaseOwnedConsolePort(port, daemon.pid, ctx.registryEnv);
     }
     throw error;
   }
@@ -777,10 +789,12 @@ export async function startEmulator(
   let retries = 0;
   for (;;) {
     const port = await acquireConsolePort(ctx, opts, collided);
+    const launch: { pid?: number } = {};
     try {
-      return await launchOnPort(ctx, opts, port);
+      return await launchOnPort(ctx, opts, port, launch);
     } catch (error) {
-      releaseConsolePort(port, ctx.registryEnv);
+      // After the spawn, launchOnPort releases the port itself once the emulator is gone.
+      if (launch.pid === undefined) releaseConsolePort(port, ctx.registryEnv);
       if (!isRetryablePortCollision(error, opts, retries)) {
         throw error;
       }
@@ -801,11 +815,9 @@ export async function stopEmulator(
   if (stopped && opts.serial !== undefined) {
     const port = consolePortFromSerial(opts.serial);
     const registryEnv = opts.registryEnv ?? process.env;
-    // Another session may have reserved the port after this emulator exited.
-    if (
-      port !== undefined &&
-      (opts.pid === undefined || readLockOwnerPid(consolePortLockPath(port, registryEnv)) === opts.pid)
-    ) {
+    if (port !== undefined && opts.pid !== undefined) {
+      releaseOwnedConsolePort(port, opts.pid, registryEnv);
+    } else if (port !== undefined) {
       releaseConsolePort(port, registryEnv);
     }
   }
