@@ -24,8 +24,10 @@ import type { RunManifest } from "./run.js";
 
 const SAFE_ENTRY_PATTERN = /^[A-Za-z0-9._-]+$/;
 const MANIFEST_FILE = "manifest.json";
-/** Entries a listing reads before it lets other work on the event loop run. */
-const LIST_YIELD_ENTRIES = 64;
+/** How long a listing reads before it lets other work on the event loop run. */
+const LIST_SLICE_MS = 8;
+/** A larger manifest is read asynchronously, so it cannot block the event loop. */
+const SYNC_MANIFEST_BYTES = 1024 * 1024;
 
 /**
  * One trusted run-storage root. Roots are read in array order; the first valid
@@ -385,25 +387,29 @@ interface BoundManifest {
  * `O_NOFOLLOW`, binds the read to the directories themselves, so a listing
  * needs no path checks per entry. The calls are synchronous because a project
  * can hold tens of thousands of runs and a thread pool round trip per call
- * costs more than the call.
+ * costs more than the call. Returns "recheck" for anything unusual, which the
+ * caller reads again with `readBoundManifest`.
  */
-function readPinnedManifest(root: DirHandle, dirName: string): BoundManifest | undefined {
+function readPinnedManifest(root: DirHandle, dirName: string): BoundManifest | "recheck" | undefined {
   const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   let runFd: number | undefined;
   let fileFd: number | undefined;
   try {
     runFd = fs.openSync(root.resolve(dirName), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-    fileFd = fs.openSync(
-      `/proc/self/fd/${runFd}/${MANIFEST_FILE}`,
-      O_RDONLY | O_NOFOLLOW | O_NONBLOCK,
-    );
-    if (!fs.fstatSync(fileFd).isFile()) return undefined;
-    const manifest = parseManifest(fs.readFileSync(fileFd, "utf8"), dirName);
-    return manifest === undefined
-      ? undefined
-      : { manifest, identity: { root: root.stat, run: fs.fstatSync(runFd) } };
-  } catch {
-    return undefined;
+    const manifestPath = `/proc/self/fd/${runFd}/${MANIFEST_FILE}`;
+    fileFd = fs.openSync(manifestPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const file = fs.fstatSync(fileFd);
+    if (!file.isFile() || file.size > SYNC_MANIFEST_BYTES) return "recheck";
+    const contents = fs.readFileSync(fileFd, "utf8");
+    const run = fs.fstatSync(runFd);
+    const replaced =
+      !sameIdentity(file, fs.lstatSync(manifestPath)) ||
+      !sameIdentity(run, fs.lstatSync(root.resolve(dirName)));
+    if (replaced) return "recheck";
+    const manifest = parseManifest(contents, dirName);
+    return manifest === undefined ? undefined : { manifest, identity: { root: root.stat, run } };
+  } catch (error) {
+    return isMissing(error) ? undefined : "recheck";
   } finally {
     if (fileFd !== undefined) fs.closeSync(fileFd);
     if (runFd !== undefined) fs.closeSync(runFd);
@@ -426,7 +432,7 @@ function boundEntry(
   };
 }
 
-/** Hold a verified root open, or `undefined` when it was replaced since. */
+/** Hold a verified root open, or `undefined` when it was replaced or removed since. */
 async function pinRoot(root: RunCatalogRoot, stat: fs.Stats): Promise<DirHandle | undefined> {
   try {
     return await DirHandle.open(root.dir, {
@@ -434,9 +440,36 @@ async function pinRoot(root: RunCatalogRoot, stat: fs.Stats): Promise<DirHandle 
       expectedIdentity: stat,
     });
   } catch (error) {
-    if (error instanceof RunStorageAccessError) return undefined;
+    if (error instanceof RunStorageAccessError || isMissing(error)) return undefined;
     throw error;
   }
+}
+
+/** Read manifests through one held root, or `undefined` when its path changed meanwhile. */
+async function readPinnedManifests(
+  root: RunCatalogRoot,
+  rootStat: fs.Stats,
+  dirNames: readonly string[],
+): Promise<BoundManifest[] | undefined> {
+  const pinned = await pinRoot(root, rootStat);
+  if (pinned === undefined) return undefined;
+  const manifests: BoundManifest[] = [];
+  try {
+    let sliceStart = performance.now();
+    for (const dirName of dirNames) {
+      if (performance.now() - sliceStart >= LIST_SLICE_MS) {
+        await yieldToEventLoop();
+        sliceStart = performance.now();
+      }
+      const read = readPinnedManifest(pinned, dirName);
+      const bound = read === "recheck" ? await readBoundManifest(root, dirName) : read;
+      if (bound !== undefined) manifests.push(bound);
+    }
+  } finally {
+    await pinned.close();
+  }
+  const after = await verifiedRoot(root);
+  return after !== undefined && sameIdentity(rootStat, after.stat) ? manifests : undefined;
 }
 
 /** Bound manifests of the named entries, in order. Unsafe or corrupt ones are omitted. */
@@ -445,24 +478,15 @@ async function readRootManifests(
   rootStat: fs.Stats,
   dirNames: readonly string[],
 ): Promise<BoundManifest[]> {
-  const manifests: BoundManifest[] = [];
-  if (!capabilityPathsSupported()) {
-    for (const dirName of dirNames) {
-      const bound = await readBoundManifest(root, dirName);
-      if (bound !== undefined) manifests.push(bound);
-    }
-    return manifests;
+  if (dirNames.length === 0) return [];
+  if (capabilityPathsSupported()) {
+    const pinned = await readPinnedManifests(root, rootStat, dirNames);
+    if (pinned !== undefined) return pinned;
   }
-  const pinned = await pinRoot(root, rootStat);
-  if (pinned === undefined) return manifests;
-  try {
-    for (const [index, dirName] of dirNames.entries()) {
-      if (index % LIST_YIELD_ENTRIES === LIST_YIELD_ENTRIES - 1) await yieldToEventLoop();
-      const bound = readPinnedManifest(pinned, dirName);
-      if (bound !== undefined) manifests.push(bound);
-    }
-  } finally {
-    await pinned.close();
+  const manifests: BoundManifest[] = [];
+  for (const dirName of dirNames) {
+    const bound = await readBoundManifest(root, dirName);
+    if (bound !== undefined) manifests.push(bound);
   }
   return manifests;
 }
@@ -541,6 +565,13 @@ export class RunCatalog {
     // A run id is its directory name, so one lookup per root replaces a listing.
     for (const [rootPrecedence, root] of this.roots.entries()) {
       if ((await verifiedRoot(root)) === undefined) continue;
+      try {
+        // An unreadable root is an error, as in a listing, not a missing run.
+        await fs.promises.access(root.dir, fs.constants.R_OK | fs.constants.X_OK);
+      } catch (error) {
+        if (isMissing(error)) continue;
+        throw error;
+      }
       const bound = await readBoundManifest(root, runId);
       if (bound !== undefined) return boundEntry(root, rootPrecedence, bound);
     }
