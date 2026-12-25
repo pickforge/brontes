@@ -225,7 +225,8 @@ jobs:
           path: .vitest-reports/
           include-hidden-files: true
           if-no-files-found: error
-          retention-days: 1
+          # Long enough to rerun one failed shard later.
+          retention-days: 7
 
   # Branch protection requires the check named `test`. GitHub counts a skipped
   # required check as passed, so this job always runs and fails by itself.
@@ -261,8 +262,12 @@ jobs:
           path: .vitest-reports
           merge-multiple: true
 
+      # A merge of one report passes as if it were the whole suite.
       - name: Merge the shards and check the coverage thresholds
-        run: bun run test:coverage --merge-reports
+        run: |
+          test -f .vitest-reports/blob-1-2.json
+          test -f .vitest-reports/blob-2-2.json
+          bun run test:coverage --merge-reports
 
       - name: Summarize coverage
         if: ${{ !cancelled() }}
