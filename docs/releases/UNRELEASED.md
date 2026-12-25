@@ -34,6 +34,8 @@
   instead of `about:blank`. MCP used to drop an unknown `url` without an error.
 - Lab browsers no longer load a hidden Google Search page. Its requests appeared in
   `list_network_requests` as traffic of the current tab, even right after human control. (#692)
+- A request that starts under human control stays out of `list_network_requests` when it is
+  redirected after control returns. (#692)
 - `takeover wait` blocks until a person returns control, and busy errors now tell agents
   to wait instead of ending the task.
 

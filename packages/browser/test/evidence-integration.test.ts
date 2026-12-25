@@ -110,7 +110,8 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
   it("runs page tools, pauses on takeover and reports failures without field values or URL queries", async () => {
     let loads = 0;
     let held: http.ServerResponse | undefined;
-    let duringLease = false;
+    let duringLease: http.ServerResponse | undefined;
+    let redirected = false;
     let slow: http.ServerResponse | undefined;
     const server = http.createServer((request, response) => {
       if (request.url === "/slow") {
@@ -123,7 +124,11 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
         return;
       }
       if (request.url === "/during-lease") {
-        duringLease = true;
+        duringLease = response;
+        return;
+      }
+      if (request.url === "/after-lease") {
+        redirected = true;
         return response.writeHead(204).end();
       }
       if (request.url?.startsWith("/fail")) return response.writeHead(503).end();
@@ -197,7 +202,7 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       const lease = await acquireHumanLease(sessionId, env);
       try {
         held!.end();
-        await expect.poll(() => duringLease).toBe(true);
+        await expect.poll(() => Boolean(duringLease)).toBe(true);
         expect((await call("take_snapshot")).error.code).toBe(TAKEOVER_BUSY_ERROR_CODE);
       } finally {
         await releaseHumanLease(sessionId, lease.leaseId, env);
@@ -206,6 +211,9 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       execFileSync("xdotool", ["mousemove", "300", "73", "click", "1", "type", "a"], {
         env: { ...process.env, DISPLAY: session.display },
       });
+      // A request of the human stays private when its redirect comes after the return.
+      duringLease!.writeHead(302, { Location: "/after-lease" }).end();
+      await expect.poll(() => redirected).toBe(true);
       await delay(500);
       expect((await call("take_snapshot")).result.structuredContent.snapshot).toContain("Saved");
       expect((await call("list_network_requests")).result.structuredContent)

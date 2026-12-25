@@ -11,6 +11,8 @@ function registerDiagnostics() {
   const requests = [];
   const errors = [];
   const pending = new Set();
+  // Redirected requests that began before collection. A redirect repeats onBeforeRequest with a new time.
+  const skipped = new Set();
   let nextRequest = 1;
   let nextError = 1;
   let collectingSince = Infinity;
@@ -35,6 +37,7 @@ function registerDiagnostics() {
     if (errors.length > 100) errors.shift();
   });
   function recordRequest(event) {
+    skipped.delete(event.requestId);
     if (!pending.delete(event.requestId)) return;
     const url = publicUrl(event.url);
     if (!url || event.tabId < 0) return;
@@ -46,10 +49,13 @@ function registerDiagnostics() {
   }
   const filter = { urls: ["http://*/*", "https://*/*"] };
   chrome.webRequest.onBeforeRequest.addListener((event) => {
-    if (event.tabId >= 0 && event.timeStamp >= collectingSince) {
+    if (event.tabId >= 0 && event.timeStamp >= collectingSince && !skipped.has(event.requestId)) {
       pending.add(event.requestId);
       if (pending.size > 4096) pending.delete(pending.values().next().value);
     }
+  }, filter);
+  chrome.webRequest.onBeforeRedirect.addListener((event) => {
+    if (!pending.has(event.requestId)) skipped.add(event.requestId);
   }, filter);
   chrome.webRequest.onCompleted.addListener(recordRequest, filter);
   chrome.webRequest.onErrorOccurred.addListener(recordRequest, filter);
