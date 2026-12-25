@@ -12,6 +12,9 @@ Pickforge evidence recording (`pickforge evidence record`).
   - `R-A11Y-TARGET-48DP`: tap targets are at least `48dp` (`tree-check`)
   - `R-PRIV-LOGCAT-CANARY`: synthetic patient identifiers never reach logcat (`log-search`)
   - `R-A11Y-CONTRAST`: body text contrast ratio is at least 4.5:1 (`uncheckable` -> always `unverified`)
+
+  Write each rule as `## <id>: <title>`. Underlined headings and HTML blocks are
+  rejected.
 - [`settings.gradle.kts`](./settings.gradle.kts), [`build.gradle.kts`](./build.gradle.kts),
   [`gradle.properties`](./gradle.properties), and [`app/`](./app) — minimal
   buildable Android intake app (`dev.pickforge.examples.intake`,
