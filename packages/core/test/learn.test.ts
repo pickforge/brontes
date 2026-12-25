@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { skippableClock } from "./skip-clock.js";
 import {
   appendLearnMoment,
   approveLearnDraft,
@@ -531,7 +532,15 @@ describe("Learn store integrity", () => {
     const { env } = makeTempEnv();
     const rec = await createLearnSession({ id: "demo-live", sourceKind: "browser-tab", selectedTarget: { kind: "browser-tab" } }, env);
     fs.writeFileSync(path.join(learnDemoDir(rec.id, env), ".learn.lock"), JSON.stringify({ pid: process.pid }));
-    await expect(pauseLearnSession(rec.id, env)).rejects.toThrow(/Timed out acquiring learn lock/);
+    const clock = skippableClock();
+    try {
+      const pausing = expect(pauseLearnSession(rec.id, env)).rejects.toThrow(/Timed out acquiring learn lock/);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      clock.skip(5_000);
+      await pausing;
+    } finally {
+      clock.restore();
+    }
   }, 15_000);
 });
 

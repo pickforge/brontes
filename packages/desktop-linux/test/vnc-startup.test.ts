@@ -2,8 +2,9 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { isPidAlive, type EnvLike } from "@pickforge/lab-core";
+import { skippableClock } from "../../core/test/skip-clock.js";
 import { stopXvfb } from "../src/display.js";
 import { startVnc, VncStartError } from "../src/vnc.js";
 
@@ -48,12 +49,22 @@ describe("x11vnc startup failure ownership", () => {
   it(
     "stops the whole spawned group and reports it through a typed partial handle",
     async () => {
-      const error: unknown = await startVnc({
+      const clock = skippableClock();
+      const startup = startVnc({
         display: ":247",
         port: 56_811,
         logDir: path.join(root, "logs"),
         env,
       }).catch((caught: unknown) => caught);
+      let error: unknown;
+      try {
+        // Reach the startup deadline once the child of x11vnc exists.
+        await vi.waitFor(() => expect(fs.readFileSync(childPidFile, "utf8")).not.toBe(""), { timeout: 10_000 });
+        clock.skip(5_000);
+        error = await startup;
+      } finally {
+        clock.restore();
+      }
 
       expect(error).toBeInstanceOf(VncStartError);
       const failure = error as VncStartError;

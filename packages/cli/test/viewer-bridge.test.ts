@@ -21,6 +21,7 @@ import {
 } from "@pickforge/lab-core";
 import * as desktop from "@pickforge/lab-desktop-linux";
 import { detectChromeBinary } from "@pickforge/lab-browser";
+import { skippableClock } from "../../core/test/skip-clock.js";
 import { ensureCliBuilt } from "./build-once.js";
 import {
   startViewerBridge,
@@ -774,10 +775,12 @@ describe("detached bridge daemon", () => {
       { desktop: { display: ":991" } },
       registryEnv,
     );
-    // The bridge reports ready after the old 10 s lock wait (#301).
+    // The bridge reports ready after the old 10 s lock wait (#301). The clock
+    // jumps those 10 s once the other caller waits.
+    const clock = skippableClock();
     const startup = ensureViewerBridge(sessionId, {
       registryEnv,
-      _cliEntry: await daemonEntry("ready", 11_000),
+      _cliEntry: await daemonEntry("ready", 2_000),
       _readyMs: 15_000,
     });
     const lockPath = path.join(
@@ -787,9 +790,12 @@ describe("detached bridge daemon", () => {
     );
     await vi.waitFor(() => fs.access(lockPath), { timeout: 5_000 });
     const waitStartedAt = Date.now();
-    const seen = await desktop.withSessionVncLock(sessionId, registryEnv, () =>
+    const waiting = desktop.withSessionVncLock(sessionId, registryEnv, () =>
       getSession(sessionId, registryEnv),
     );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    clock.skip(10_500);
+    const seen = await waiting;
     const bridge = await startup;
     owned.push(readProcessIdentity(bridge.pid)!);
     expect(Date.now() - waitStartedAt).toBeGreaterThan(10_000);
