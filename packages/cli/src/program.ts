@@ -153,7 +153,7 @@ function registerSessionCommands(program: Command): void {
           new Option("--engine <engine>", "browser: chromium (Brontes extension, default) or camoufox (lazy shared RO stealth)")
             .choices(["chromium", "camoufox"]),
         )
-        .option("--egress <spec>", "browser: direct, offline, proxy:<http|https|socks5>://<host>:<port>, tailscale:<node>, or wireguard:<path>")
+        .option("--egress <spec>", "browser: direct, offline, or proxy:<http|https|socks5>://<host>:<port>")
         .option("--proxy-auth-file <path>", "browser: private 0600 file with one user:password line for --egress proxy:")
         .option("--url <url>", "browser: http(s) URL to open instead of about:blank")
         .addOption(
@@ -258,7 +258,7 @@ function registerIdentityCommands(program: Command): void {
       .option("--height <pixels>", "viewport height")
       .option("--locale <locale>", "BCP-47 locale, e.g. pt-BR or en-US")
       .option("--timezone <tz>", "IANA timezone, e.g. America/Sao_Paulo")
-      .option("--egress <spec>", "direct, offline, proxy:<http|https|socks5>://<host>:<port>, tailscale:<node>, or wireguard:<path>")
+      .option("--egress <spec>", "direct, offline, or proxy:<http|https|socks5>://<host>:<port>")
       .option("--proxy-auth-file <path>", "private 0600 file with one user:password line for --egress proxy:"),
   ).action(lazy(() => import("./commands/identity.js").then((m) => m.runIdentityCreate)));
 
