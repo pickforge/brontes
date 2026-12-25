@@ -675,18 +675,20 @@ export async function startAndroidDaemonServer(
   const server = net.createServer((socket) => {
     const decoder = new StringDecoder("utf8");
     let raw = "";
+    let receivedBytes = 0;
     let handled = false;
     const controller = new AbortController();
     socket.once("close", () => controller.abort());
     socket.on("data", (chunk: Buffer) => {
       if (handled) return;
-      raw += decoder.write(chunk);
-      if (raw.length > MAX_REQUEST_BYTES) {
+      receivedBytes += chunk.length;
+      if (receivedBytes > MAX_REQUEST_BYTES) {
         handled = true;
         socket.pause();
         socket.end(`${JSON.stringify({ ok: false, error: "Request too large" })}\n`);
         return;
       }
+      raw += decoder.write(chunk);
       const newline = raw.indexOf("\n");
       if (newline === -1) return;
       handled = true;

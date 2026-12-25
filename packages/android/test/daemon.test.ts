@@ -311,6 +311,23 @@ describe("Android resident daemon protocol (#657)", () => {
     }
   });
 
+  it("limits a request by bytes, not characters", async () => {
+    const socketDir = path.join(tmpRoot, "sock-limit");
+    const server = await startAndroidDaemonServer({ serial: "emulator-5554", socketDir, env: {}, sdk: null });
+    const socket = net.connect(server.socketPath);
+    // The server may close while the request is still being written.
+    socket.on("error", () => {});
+    try {
+      const reply = once(socket, "data");
+      socket.write("é".repeat(1024 * 1024 + 1));
+      const [data] = await reply;
+      expect(JSON.parse(String(data))).toEqual({ ok: false, error: "Request too large" });
+    } finally {
+      socket.destroy();
+      await server.close();
+    }
+  });
+
   it("enforces a single total timeout across split typeText chunks", async () => {
     const slowBin = path.join(tmpRoot, "slow-adb-bin");
     fs.mkdirSync(slowBin, { recursive: true });
