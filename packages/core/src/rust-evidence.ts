@@ -757,7 +757,8 @@ export async function readRustEvidenceRun(dir: string | DirHandle): Promise<Rust
   }
 }
 
-async function readRoot(root: RunCatalogRoot): Promise<RustEvidenceRun[]> {
+/** `labIds` name directories that hold a lab manifest, so they are never opened. */
+async function readRoot(root: RunCatalogRoot, labIds: ReadonlySet<string>): Promise<RustEvidenceRun[]> {
   const verified = await verifyExistingRoot(root);
   if (verified === undefined) return [];
   try {
@@ -766,7 +767,7 @@ async function readRoot(root: RunCatalogRoot): Promise<RustEvidenceRun[]> {
     }), async parent => {
       const runs: RustEvidenceRun[] = [];
       for (const name of (await parent.readEntryNames()).sort()) {
-        if (!safeName(name) || name.startsWith(".")) continue;
+        if (!safeName(name) || name.startsWith(".") || labIds.has(name)) continue;
         try {
           const run = await withDirHandle(openRunDirIn(parent, name), readRustEvidenceRun);
           if (run !== undefined) runs.push(run);
@@ -785,8 +786,8 @@ export async function listRustEvidenceRuns(catalog: RunCatalog, entries?: RunCat
   const runs = new Map<string, RustEvidenceRun>();
   const labIds = new Set((entries ?? await catalog.list()).map(entry => entry.manifest.runId));
   for (const root of catalog.roots) {
-    for (const run of await readRoot(root)) {
-      if (!runs.has(run.runId) && !labIds.has(run.runId)) runs.set(run.runId, run);
+    for (const run of await readRoot(root, labIds)) {
+      if (!runs.has(run.runId)) runs.set(run.runId, run);
     }
   }
   return [...runs.values()].sort(compareRuns);

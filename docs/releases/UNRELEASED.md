@@ -131,6 +131,8 @@
   `pickforge`/`pickforge-viewer` release assets. `pickforge-lab update` transitions global
   legacy `pickforge` installs to `@pickforge/brontes` with rollback on failure. (#554)
 - Evidence reports and exports can now draw Android tap markers when `evidence.androidTapCaptures` is enabled in config (default off). A marker is drawn only when the default display (`mDisplayId=0`), rotation, and rotated logical size match around both the tap and the capture and equal the PNG dimensions, with no automatic density scaling; unknown or changed mappings stay unmarked and `android_tap` MCP arguments and responses are unchanged. (#230)
+- `session destroy`, `evidence_outcome` and `artifacts report` stay fast in a project with
+  thousands of recorded runs.
 
 
 ## Validation

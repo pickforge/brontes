@@ -220,6 +220,62 @@ describe("RunCatalog", () => {
     expect(swapped).toBe(true);
   });
 
+  it("omits links, special files and incomplete runs from a listing and a lookup", async () => {
+    const runs = path.join(root, "runs");
+    const outside = await writeRun(path.join(root, "outside"), "linked-dir");
+    await writeRun(runs, "good");
+    await fs.promises.symlink(outside, path.join(runs, "linked-dir"));
+    await writeRun(path.join(root, "outside"), "linked-manifest");
+    for (const name of ["linked-manifest", "directory-manifest", "corrupt", "no-manifest"]) {
+      await fs.promises.mkdir(path.join(runs, name));
+    }
+    await fs.promises.symlink(
+      path.join(root, "outside", "linked-manifest", "manifest.json"),
+      path.join(runs, "linked-manifest", "manifest.json"),
+    );
+    await fs.promises.mkdir(path.join(runs, "directory-manifest", "manifest.json"));
+    await fs.promises.writeFile(path.join(runs, "corrupt", "manifest.json"), "{");
+
+    const catalog = new RunCatalog([
+      { dir: path.join(root, "missing"), expectedRealDir: path.join(root, "missing") },
+      { dir: runs, expectedRealDir: runs },
+    ]);
+    expect((await catalog.list()).map((entry) => entry.dirName)).toEqual(["good"]);
+    for (const name of await fs.promises.readdir(runs)) {
+      expect((await catalog.find(name))?.dirName).toBe(name === "good" ? "good" : undefined);
+    }
+  });
+
+  it("lists the current state when a manifest or the root is replaced during the read", async () => {
+    const runs = path.join(root, "runs");
+    const entry = await writeRun(runs, "first");
+    const manifestPath = path.join(entry, "manifest.json");
+    const catalog = new RunCatalog([{ dir: runs, expectedRealDir: runs }]);
+    const read = fs.readFileSync;
+    const duringRead = (change: () => void): void => {
+      vi.spyOn(fs, "readFileSync").mockImplementationOnce(((...args: Parameters<typeof read>) => {
+        const contents = read(...args);
+        change();
+        return contents;
+      }) as typeof read);
+    };
+
+    duringRead(() => {
+      const manifest = JSON.parse(read(manifestPath, "utf8")) as Record<string, unknown>;
+      fs.writeFileSync(`${manifestPath}.new`, JSON.stringify({ ...manifest, status: "running" }));
+      fs.renameSync(`${manifestPath}.new`, manifestPath);
+    });
+    expect((await catalog.list()).map((run) => run.manifest.status)).toEqual(["running"]);
+
+    await writeRun(path.join(root, "next"), "second");
+    duringRead(() => {
+      fs.renameSync(runs, path.join(root, "old"));
+      fs.renameSync(path.join(root, "next"), runs);
+    });
+    expect(await catalog.list()).toEqual([]);
+    expect((await catalog.list()).map((run) => run.dirName)).toEqual(["second"]);
+  });
+
   it("never follows a symlinked catalog root", async () => {
     const realRoot = path.join(root, "real-runs");
     const linkedRoot = path.join(root, "linked-runs");
