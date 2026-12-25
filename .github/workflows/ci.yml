@@ -172,6 +172,10 @@ jobs:
           ln -s "$RUNNER_TEMP/chrome-linux64/chrome" "$RUNNER_TEMP/chrome-linux64/chromium-browser"
           echo "$RUNNER_TEMP/chrome-linux64" >> "$GITHUB_PATH"
 
+      # Build after everything that writes sources, so ensureCliBuilt finds a
+      # fresh dist in every CLI test and does not build again.
+      - run: bun run build
+
       # PICKFORGE_REQUIRE_BROWSER makes the browser integration test fail rather
       # than skip if prerequisites are missing. PICKFORGE_CHROME_NO_SANDBOX keeps
       # headed Chrome reliable on the runner without changing the product
@@ -216,5 +220,3 @@ jobs:
             coverage/index.html
             coverage/
           retention-days: 7
-
-      - run: bun run build
