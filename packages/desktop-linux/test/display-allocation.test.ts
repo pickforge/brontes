@@ -12,6 +12,7 @@ import {
   isDisplayAlive,
   startXvfb,
 } from "../src/index.js";
+import { skipAfterSigterm } from "../../core/test/skip-clock.js";
 import { unusedTestDisplay } from "./test-resources.js";
 
 const BUN = /[\\/]bun$/.test(process.execPath) ? process.execPath : "bun";
@@ -394,7 +395,13 @@ describe("display artifact liveness", () => {
       registryEnv,
     );
 
-    await destroyDesktopSession(session.id, registryEnv);
+    // The fake ignores SIGTERM, so skip the wait before SIGKILL.
+    const clock = skipAfterSigterm(xvfb.pid, 5_000);
+    try {
+      await destroyDesktopSession(session.id, registryEnv);
+    } finally {
+      clock.restore();
+    }
 
     expect(fs.existsSync(lockPath(display))).toBe(true);
     expect(fs.existsSync(socketPath(display))).toBe(true);

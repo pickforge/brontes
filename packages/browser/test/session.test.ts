@@ -31,6 +31,7 @@ import {
   type BrowserSessionHandle,
 } from "../src/index.js";
 import { installBridge } from "../src/extension-client.js";
+import { skipAfterSigterm } from "../../core/test/skip-clock.js";
 import { fakePath, writeExecutable, writeFakeChrome } from "./fakes.js";
 import type { FakeChromeMode } from "./fakes.js";
 
@@ -311,7 +312,14 @@ describe.skipIf(!hasXvfb)("createBrowserSession (fake binaries)", () => {
         true,
       );
     } finally {
-      await destroyBrowserSession(session.id, registryEnv);
+      // The launcher is gone, so nothing answers the close request. Skip the
+      // rest of Chrome's 10 s exit budget.
+      const clock = skipAfterSigterm(session.browserPid, 10_000);
+      try {
+        await destroyBrowserSession(session.id, registryEnv);
+      } finally {
+        clock.restore();
+      }
     }
     expect(isPidAlive(session.browserPid)).toBe(false);
     expect(isPidAlive(childPid)).toBe(false);
