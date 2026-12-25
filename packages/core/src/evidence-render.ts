@@ -565,6 +565,9 @@ dd{margin:0;overflow-wrap:anywhere;font-size:13px;color:var(--color-ink)}
 .outcome ul{margin:8px 0 0;padding-left:18px;color:var(--color-body);font-size:13px}
 .outcome dl{margin-top:10px}
 .s-pass .pill,.s-fail .pill,.s-blocked .pill{padding:0;border:0;background:none}
+.s-pass .pill::before,.s-fail .pill::before,.s-blocked .pill::before{width:auto;height:auto;border-radius:0;background:none;letter-spacing:0}
+.s-pass .pill::before{content:"\\2713"}
+.s-fail .pill::before,.s-blocked .pill::before{content:"\\2715"}
 .s-pass .pill{color:var(--color-done)}
 .s-fail .pill,.s-blocked .pill{color:var(--color-error)}
 .s-partial .pill,.s-unknown .pill,.s-none .pill{background:var(--color-surface-2);border-color:var(--color-hairline);color:var(--color-body)}

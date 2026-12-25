@@ -275,6 +275,11 @@ function setBackgroundInert(inert) {
   }
 }
 
+/** How long a panel takes to leave, from the shared token, plus one frame. */
+function panelMs(panel) {
+  return (parseFloat(getComputedStyle(panel).getPropertyValue("--duration-panel")) || 0) + 20;
+}
+
 function setDrawerOpen(open, restoreFocus = false) {
   if (state.drawerHideTimer) {
     clearTimeout(state.drawerHideTimer);
@@ -301,7 +306,7 @@ function setDrawerOpen(open, restoreFocus = false) {
       state.drawerHideTimer = setTimeout(() => {
         if (!state.drawerOpen) els.drawer.hidden = true;
         state.drawerHideTimer = null;
-      }, 360);
+      }, panelMs(els.drawer));
     }
     if (restoreFocus) els.btnSessions.focus();
   }
@@ -337,7 +342,7 @@ function setKeyboardOpen(open, restoreFocus = false) {
           updateTransform();
         }
         state.kbdHideTimer = null;
-      }, 360);
+      }, panelMs(els.kbdBar));
     }
     if (restoreFocus && !els.dockTools.hidden) {
       els.btnKeyboard.focus();

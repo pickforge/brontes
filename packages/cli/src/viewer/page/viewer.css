@@ -610,8 +610,7 @@ body:not([data-status="live"]) .live {
   padding: 10px;
   border-radius: 10px;
   background: rgba(10, 10, 11, 0.72);
-  font: 400 11px/1.45 var(--font-sans);
-  font-variant-numeric: tabular-nums;
+  font: 400 11px/1.45 var(--font-mono);
   white-space: pre-wrap;
   max-height: 200px;
   overflow-y: auto;
