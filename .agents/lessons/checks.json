@@ -14,5 +14,41 @@
     "files": "^packages/cli/src/telemetry[.]ts$",
     "pattern": "^\\s*defaultIntegrations\\s*:\\s*true(?=[,}\\s/]|$)",
     "lesson": "integrations.md"
+  },
+  {
+    "id": "blocking-project-open",
+    "level": "WARN",
+    "title": "Open project files and session records without blocking",
+    "files": "^(?:crates/pickforge-cli/src/project[.]rs|packages/core/src/session[.]ts)$",
+    "pattern": "\\bFile::open\\(|\\bfs::read(?:_to_string)?\\(|\\bpromises\\.readFile\\((?!file\\b)",
+    "exclude": "^\\s*//",
+    "lesson": "sessions.md"
+  },
+  {
+    "id": "container-by-name",
+    "level": "WARN",
+    "title": "Find and remove containers by label, not by name",
+    "files": "^packages/[^/]+/src/",
+    "pattern": "[\"'`]--filter(?:=name=|[\"'`],\\s*[\"'`]name=)|\\[\\s*[\"'`]rm[\"'`],\\s*[\"'`](?:-f|--force)[\"'`],\\s*[\\w.]*[nN]ame\\b|\\[\\s*[\"'`]rm[\"'`],\\s*[\"'`](?:-f|--force)[\"'`],\\s*\\w*Name\\(",
+    "exclude": "^\\s*(?://|\\*)",
+    "lesson": "sessions.md"
+  },
+  {
+    "id": "docker-unpinned-daemon",
+    "level": "WARN",
+    "title": "Run Docker with the pinned daemon and a clean env",
+    "files": "^packages/[^/]+/src/",
+    "pattern": "\\brunCommand\\((?:\\w+\\.)*docker\\w*,.*\\{\\s*env\\s*[,}]",
+    "exclude": "\\bcleanEnv:\\s*true\\b",
+    "lesson": "sessions.md"
+  },
+  {
+    "id": "cut-before-redact",
+    "level": "WARN",
+    "title": "Redact the whole value before cutting it",
+    "files": "^(?:packages/[^/]+/src/|dive/(?!test_))",
+    "pattern": "\\bredact\\w*\\([^()]*(?:\\.(?:slice|substring)\\(0,|\\[:)|\\bsnap\\.(?:window_title|tab_url)\\[:|\"label\":\\s*\\w+\\.label\\[:",
+    "exclude": "^\\s*(?://|\\*|#)",
+    "lesson": "evidence.md"
   }
 ]
