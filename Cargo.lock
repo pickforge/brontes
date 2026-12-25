@@ -1481,13 +1481,13 @@ dependencies = [
 
 [[package]]
 name = "pickforge-cli-ui"
-version = "0.2.0"
-source = "git+https://github.com/pickforge/pickforge-platform.git?rev=1aadac311f2bca67fd53258e76b426d42ef263f4#1aadac311f2bca67fd53258e76b426d42ef263f4"
+version = "0.2.1"
+source = "git+https://github.com/pickforge/pickforge-platform.git?rev=de6515ae390f88021d3136a5f30310d479be7fc1#de6515ae390f88021d3136a5f30310d479be7fc1"
 
 [[package]]
 name = "pickforge-ui-tokens"
-version = "0.2.1"
-source = "git+https://github.com/pickforge/pickforge-platform.git?rev=771638e590868fec7ac4beb67fda70742fd0022d#771638e590868fec7ac4beb67fda70742fd0022d"
+version = "0.2.3"
+source = "git+https://github.com/pickforge/pickforge-platform.git?rev=de6515ae390f88021d3136a5f30310d479be7fc1#de6515ae390f88021d3136a5f30310d479be7fc1"
 
 [[package]]
 name = "pin-project"

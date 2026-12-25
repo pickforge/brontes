@@ -57,6 +57,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check for design drift
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: sh scripts/design-check.sh --base "${PR_BASE_SHA:-HEAD~1}"
+
       - name: Install PickCheck
         run: |
           archive="pickcheck-x86_64-unknown-linux-gnu.tar.xz"

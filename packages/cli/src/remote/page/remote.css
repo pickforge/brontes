@@ -1,49 +1,99 @@
-/* Pickforge Design System v3.4 (Warm Bronze, Original scale) + Rust viewer floating language */
+/* pickforge tokens: start. Written by design-check --write. */
 :root {
+  color-scheme: dark;
   --color-brand-black: #0a0a0b;
   --color-ground: #222225;
+  --color-surface: var(--color-ground);
   --color-surface-1: #352c29;
   --color-surface-2: #353538;
   --color-group: #47403e;
   --color-field: #47423f;
   --color-selection: #51423b;
   --color-ink: #f2f2f3;
+  --color-text: var(--color-ink);
+  --color-body: color-mix(in srgb, var(--color-ink) 65%, var(--color-muted));
   --color-muted: #bdb6b1;
+  --color-hairline: rgba(255, 255, 255, 0.10);
   --color-marble: #e9e6df;
   --color-on-marble: #0a0a0b;
   --color-ember: #ff7a1a;
   --color-on-ember: #0a0a0b;
-  --color-error: #f2777a;
-  --color-hairline: rgba(255, 255, 255, 0.10);
-  --color-hairline-strong: rgba(255, 255, 255, 0.14);
-  --color-hover: rgba(242, 242, 243, 0.08);
-  --color-pressed: rgba(242, 242, 243, 0.15);
-  --color-scrim: rgba(10, 10, 11, 0.64);
-
-  --font-display: "GFS Didot", "Bodoni Moda", Georgia, serif;
+  --color-error: #f3787b;
+  --color-done: #5db8a6;
+  --color-link: #6aa8ff;
+  --color-model: #a78cfa;
+  --color-scrim: color-mix(in srgb, var(--color-brand-black) 64%, transparent);
+  --font-display: "GFS Didot", "Bodoni Moda", Georgia, "Times New Roman", serif;
   --font-sans: "Geist Variable", "Geist", "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
-
+  --tracking-display: -0.012em;
+  --tracking-section: 0.08em;
+  --tracking-widest: var(--tracking-section);
   --radius-pill: 999px;
+  --radius-composer: 28px;
+  --radius-tile: 24px;
   --radius-card: 22px;
-  --radius-row: 16px;
+  --radius-bubble: 20px;
+  --radius-bubble-tail: 6px;
   --radius-command: 14px;
+  --radius-media: 14px;
+  --radius-app-icon: 12px;
   --radius-focus: 6px;
-
-  --target-min: 48px;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-inset: 18px;
+  --space-xl: 24px;
+  --space-xxl: 32px;
+  --space-xxxl: 48px;
+  --edge: clamp(22px, 5.4vw, 100px);
+  --mast: clamp(84px, 7.4vw, 114px);
+  --touch-min: 48px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
   --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.45);
-  --ease-forge: cubic-bezier(0.16, 1, 0.3, 1);
-  --duration-press: 140ms;
-  --duration-state: 220ms;
-  --duration-panel: 340ms;
+  --shadow-bust-floor: radial-gradient(closest-side, rgba(0, 0, 0, 0.9), transparent);
+  --ease-forge: cubic-bezier(0.28, 0.76, 0.24, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --duration-press: 190ms;
+  --dur-press: var(--duration-press);
+  --duration-exit: 140ms;
+  --duration-state: 360ms;
+  --dur-state: var(--duration-state);
+  --duration-panel: 560ms;
+  --dur-glide: var(--duration-panel);
+  --duration-compact: 220ms;
+  --duration-media: 460ms;
+  --duration-reveal: 720ms;
+  --dur-reveal: var(--duration-reveal);
+  --duration-hero: 820ms;
+  --dur-hero: var(--duration-hero);
+  --stagger-step: 90ms;
+  --duration-copy-feedback: 1400ms;
+  --bust-fps: 8;
+  --bust-body-tau: 110ms;
 }
-
 @media (prefers-reduced-motion: reduce) {
   :root {
     --duration-press: 0ms;
+    --duration-exit: 0ms;
     --duration-state: 0ms;
     --duration-panel: 0ms;
+    --duration-compact: 0ms;
+    --duration-media: 0ms;
+    --duration-reveal: 0ms;
+    --duration-hero: 0ms;
+    --stagger-step: 0ms;
   }
+}
+/* pickforge tokens: end */
+
+/* What only this page needs. */
+:root {
+  --color-hover: rgba(242, 242, 243, 0.08);
+  --color-pressed: rgba(242, 242, 243, 0.15);
+  --radius-row: 16px;
 }
 
 /* T3 Code ServerBrowser screencast-safe mode: zero CSS transitions/animations so Chromium never trips the 0.5x motion blur downgrade */
@@ -199,7 +249,7 @@ input:focus-visible,
   display: block;
   background: var(--color-brand-black);
   border-radius: 10px;
-  box-shadow: 0 0 0 1px var(--color-hairline-strong);
+  box-shadow: 0 0 0 1px var(--color-hairline);
   transition: box-shadow var(--duration-state) var(--ease-forge);
 }
 
@@ -248,10 +298,10 @@ body[data-mode="control"] #screen {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: var(--target-min);
+  min-height: var(--touch-min);
   padding: 0 16px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--color-hairline-strong);
+  border: 1px solid var(--color-hairline);
   background: var(--color-surface-2);
   color: var(--color-ink);
   font-size: 13px;
@@ -284,7 +334,7 @@ body[data-mode="control"] #screen {
   padding: 22px 20px;
   border-radius: var(--radius-card);
   background: var(--color-surface-1);
-  border: 1px solid var(--color-hairline-strong);
+  border: 1px solid var(--color-hairline);
   box-shadow: var(--shadow-float);
   text-align: center;
   display: flex;
@@ -313,11 +363,11 @@ body[data-mode="control"] #screen {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: var(--target-min);
-  min-width: var(--target-min);
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
   padding: 0 18px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--color-hairline-strong);
+  border: 1px solid var(--color-hairline);
   background: var(--color-surface-2);
   color: var(--color-ink);
   font-size: 14px;
@@ -382,7 +432,7 @@ body[data-mode="control"] #screen {
   min-height: 56px;
   padding: 6px 14px 6px 14px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--color-hairline-strong);
+  border: 1px solid var(--color-hairline);
   background: var(--color-surface-2);
   box-shadow: var(--shadow-float);
   text-align: left;
@@ -465,7 +515,7 @@ body[data-mode="control"] .plate-sub {
   flex: 0 0 auto;
   padding: 4px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--color-hairline-strong);
+  border: 1px solid var(--color-hairline);
   background: var(--color-surface-2);
   box-shadow: var(--shadow-float);
   transition: border-color var(--duration-state) var(--ease-forge);
@@ -486,8 +536,8 @@ body[data-mode="control"] .float-dock {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-width: var(--target-min);
-  min-height: var(--target-min);
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
   padding: 0 14px;
   border-radius: var(--radius-pill);
   border: none;
@@ -524,7 +574,7 @@ body[data-mode="control"] .float-dock {
   width: 1px;
   height: 24px;
   margin: 0 4px;
-  background: var(--color-hairline-strong);
+  background: var(--color-hairline);
   flex: 0 0 auto;
 }
 
@@ -561,8 +611,8 @@ body[data-mode="control"] .mode-indicator {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-width: var(--target-min);
-  min-height: var(--target-min);
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
   padding: 0 16px;
   border-radius: var(--radius-pill);
   border: none;
@@ -614,7 +664,7 @@ body[data-mode="control"] .mode-indicator {
   padding: 12px;
   border-radius: var(--radius-card);
   background: var(--color-surface-1);
-  border: 1px solid var(--color-hairline-strong);
+  border: 1px solid var(--color-hairline);
   box-shadow: var(--shadow-float);
   display: flex;
   flex-direction: column;
@@ -629,10 +679,10 @@ body[data-mode="control"] .mode-indicator {
 .compose-row input {
   flex: 1 1 auto;
   min-width: 0;
-  min-height: var(--target-min);
+  min-height: var(--touch-min);
   padding: 0 14px;
   border-radius: var(--radius-command);
-  border: 1px solid var(--color-hairline-strong);
+  border: 1px solid var(--color-hairline);
   background: var(--color-field);
   color: var(--color-ink);
   font-size: 14px;
@@ -652,8 +702,8 @@ body[data-mode="control"] .mode-indicator {
 
 .quick-keys button {
   flex: 0 0 auto;
-  min-height: var(--target-min);
-  min-width: var(--target-min);
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
   padding: 0 14px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--color-hairline);
@@ -696,7 +746,7 @@ body[data-mode="control"] .mode-indicator {
   max-height: 100%;
   border-radius: var(--radius-card);
   background: var(--color-surface-1);
-  border: 1px solid var(--color-hairline-strong);
+  border: 1px solid var(--color-hairline);
   box-shadow: var(--shadow-float);
   padding: 16px;
   display: flex;
@@ -739,10 +789,10 @@ body[data-mode="control"] .mode-indicator {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--target-min);
-  height: var(--target-min);
+  width: var(--touch-min);
+  height: var(--touch-min);
   border-radius: var(--radius-pill);
-  border: 1px solid var(--color-hairline-strong);
+  border: 1px solid var(--color-hairline);
   background: var(--color-surface-2);
   color: var(--color-ink);
   flex: 0 0 auto;
@@ -766,10 +816,10 @@ body[data-mode="control"] .mode-indicator {
 }
 
 .new-session input {
-  min-height: var(--target-min);
+  min-height: var(--touch-min);
   padding: 0 14px;
   border-radius: var(--radius-command);
-  border: 1px solid var(--color-hairline-strong);
+  border: 1px solid var(--color-hairline);
   background: var(--color-field);
   color: var(--color-ink);
   font-size: 14px;
@@ -824,7 +874,7 @@ body[data-mode="control"] .mode-indicator {
   justify-content: center;
   gap: 2px;
   min-width: 0;
-  min-height: var(--target-min);
+  min-height: var(--touch-min);
   flex: 1 1 auto;
   padding: 6px 10px;
   border: none;
@@ -888,7 +938,7 @@ body[data-mode="control"] .mode-indicator {
     gap: 6px;
   }
   .float-plate {
-    min-height: var(--target-min);
+    min-height: var(--touch-min);
     padding: 4px 10px;
   }
 }
@@ -897,7 +947,7 @@ body[data-mode="control"] .mode-indicator {
 @media (max-width: 680px) {
   .dock-btn {
     padding: 0;
-    width: var(--target-min);
+    width: var(--touch-min);
   }
   .dock-btn-label {
     display: none;
@@ -915,7 +965,7 @@ body[data-mode="control"] .mode-indicator {
   }
   .mode-seg {
     padding: 0;
-    width: var(--target-min);
+    width: var(--touch-min);
   }
   .mode-label {
     display: none;
