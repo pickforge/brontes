@@ -43,6 +43,7 @@ function registerDiagnostics() {
   });
   const frameKey = ({ tabId, frameId }) => `${tabId}:${frameId}`;
   function remember(map, key, value) {
+    map.delete(key); // The newest entry goes last, and the oldest one is dropped first.
     map.set(key, value);
     if (map.size > 4096) map.delete(map.keys().next().value);
   }
@@ -67,7 +68,7 @@ function registerDiagnostics() {
   chrome.webRequest.onBeforeRedirect.addListener((event) => {
     // A redirect away from HTTP ends the request with no other event.
     if (!/^https?:/i.test(event.redirectUrl)) live.delete(event.requestId);
-    else if (event.tabId >= 0 && !live.has(event.requestId)) remember(live, event.requestId, false);
+    else if (event.tabId >= 0) remember(live, event.requestId, live.get(event.requestId) ?? false);
   }, filter);
   chrome.webRequest.onCompleted.addListener(recordRequest, filter);
   chrome.webRequest.onErrorOccurred.addListener(recordRequest, filter);
