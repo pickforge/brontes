@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from matcher import PersonalAliasStore, RankedMatch, norm, rank_controls
+from matcher import norm
 
 INTERACTIVE_ROLES = {
     "push button",
@@ -309,43 +309,6 @@ def apply_wayland_window_offset(
     if all_fit_local and (any_before_origin or is_wayland):
         return [replace(c, x=c.x + win_x, y=c.y + win_y) for c in controls]
     return controls
-
-
-def list_atspi_controls(
-    *,
-    app_hint: str | None = None,
-    window_region: tuple[int, int, int, int] | None = None,
-    max_nodes: int = 450,
-    max_controls: int = 90,
-    timeout_ms: int = 220,
-) -> list[Control]:
-    _ = max_nodes
-    ctrls, _ = list_atspi_controls_with_diag(
-        app_hint=app_hint,
-        window_region=window_region,
-        is_wayland=bool(_wayland_env().get("WAYLAND_DISPLAY")),
-        max_controls=max_controls,
-        timeout_s=timeout_ms / 1000.0,
-    )
-    return ctrls
-
-
-def rank_control(
-    query: str,
-    controls: list[Control],
-    *,
-    scope: str = "",
-    aliases: PersonalAliasStore | None = None,
-    min_score: float = 0.56,
-) -> RankedMatch | None:
-    return rank_controls(query, controls, scope=scope, aliases=aliases, min_score=min_score)
-
-
-def find_control(query: str, controls: list[Control], *, min_score: float = 0.64) -> Control | None:
-    ranked = rank_controls(query, controls, min_score=min_score)
-    if ranked is None:
-        return None
-    return ranked.control  # type: ignore[return-value]
 
 
 def _overlay_mask_box(
@@ -915,40 +878,3 @@ def capture_patch_hash(cx: int, cy: int, *, half_w: int = 70, half_h: int = 45, 
         return sp.check_output(["grim", "-t", "ppm", "-g", f"{x0},{y0} {w}x{h}", "-"], env=_wayland_env(), timeout=2)
     except Exception:
         return None
-
-
-def ocr_find_text(
-    target: str,
-    *,
-    region: tuple[int, int, int, int] | None = None,
-    display: str | None = None,
-    screen_size: tuple[int, int] | None = None,
-    min_score: float = 0.55,
-) -> RankedMatch | None:
-    """Fast native-resolution OCR + phonetic fuzzy matcher."""
-    if not norm(target):
-        return None
-    offset = (region[0], region[1]) if (region and not display) else (0, 0)
-    with tempfile.TemporaryDirectory(prefix="brontes-ocr-") as tmp:
-        os.chmod(tmp, 0o700)
-        shot = Path(tmp) / ("screen.bmp" if display else "screen.ppm")
-        capture_region_png(shot, display=display, region=region)
-        mask_overlay = display is None
-        candidates, luma = ocr_extract_controls(
-            shot,
-            offset,
-            screen_size=screen_size,
-            mode="auto",
-            mask_overlay=mask_overlay,
-        )
-        ranked = rank_controls(target, candidates, min_score=min_score)
-        if ranked is None and luma >= 128.0:
-            dark_cands, _ = ocr_extract_controls(
-                shot,
-                offset,
-                screen_size=screen_size,
-                mode="dark",
-                mask_overlay=mask_overlay,
-            )
-            ranked = rank_controls(target, dark_cands, min_score=min_score)
-    return ranked

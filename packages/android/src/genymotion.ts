@@ -404,15 +404,6 @@ export function findGenymotionPlayer(
   return undefined;
 }
 
-/** The pid of {@link findGenymotionPlayer}. */
-export function findGenymotionPlayerPid(
-  device: Pick<GenymotionDevice, "name" | "uuid">,
-  procRoot = "/proc",
-  matcher: GenymotionPlayerMatcher = {},
-): number | undefined {
-  return findGenymotionPlayer(device, procRoot, matcher)?.pid;
-}
-
 /**
  * Whether the recorded player still runs the device: same pid, same start
  * time, the Genymotion player executable, and a matching `--vm-name`.

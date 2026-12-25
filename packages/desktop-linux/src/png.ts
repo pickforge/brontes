@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import zlib from "node:zlib";
-import { ObservationTimeoutError, observationBudget, runCommand, type EnvLike } from "@pickforge/lab-core";
+import {
+  ObservationTimeoutError,
+  observationBudget,
+  runCommand,
+  unfilterPngRow,
+  type EnvLike,
+} from "@pickforge/lab-core";
 import { findOnPath } from "./util.js";
 
 export const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -58,62 +64,6 @@ export async function readPngImageSize(filePath: string): Promise<PngImageSize> 
   } finally {
     await handle.close();
   }
-}
-
-function unfilterSub(raw: Buffer, row: number, stride: number, channels: number): void {
-  for (let x = channels; x < stride; x += 1) {
-    raw[row + x] = (raw[row + x]! + raw[row + x - channels]!) & 0xff;
-  }
-}
-
-function unfilterUp(raw: Buffer, row: number, stride: number): void {
-  const prev = row - stride - 1;
-  for (let x = 0; x < stride; x += 1) {
-    raw[row + x] = (raw[row + x]! + raw[prev + x]!) & 0xff;
-  }
-}
-
-function unfilterAverage(raw: Buffer, row: number, stride: number, channels: number, hasPrev: boolean): void {
-  const prev = row - stride - 1;
-  for (let x = 0; x < stride; x += 1) {
-    const a = x >= channels ? raw[row + x - channels]! : 0;
-    const b = hasPrev ? raw[prev + x]! : 0;
-    raw[row + x] = (raw[row + x]! + ((a + b) >>> 1)) & 0xff;
-  }
-}
-
-function paethPredictor(a: number, b: number, c: number): number {
-  const p = a + b - c;
-  const da = Math.abs(p - a);
-  const db = Math.abs(p - b);
-  const dc = Math.abs(p - c);
-  return da <= db && da <= dc ? a : db <= dc ? b : c;
-}
-
-function unfilterPaeth(raw: Buffer, row: number, stride: number, channels: number, hasPrev: boolean): void {
-  const prev = row - stride - 1;
-  for (let x = 0; x < stride; x += 1) {
-    const a = x >= channels ? raw[row + x - channels]! : 0;
-    const b = hasPrev ? raw[prev + x]! : 0;
-    const c = hasPrev && x >= channels ? raw[prev + x - channels]! : 0;
-    raw[row + x] = (raw[row + x]! + paethPredictor(a, b, c)) & 0xff;
-  }
-}
-
-function unfilterRow(
-  raw: Buffer,
-  row: number,
-  stride: number,
-  channels: number,
-  hasPrev: boolean,
-): boolean {
-  const filter = raw[row - 1]!;
-  if (filter === 0) return true;
-  if (filter === 1) { unfilterSub(raw, row, stride, channels); return true; }
-  if (filter === 2) { if (hasPrev) unfilterUp(raw, row, stride); return true; }
-  if (filter === 3) { unfilterAverage(raw, row, stride, channels, hasPrev); return true; }
-  if (filter === 4) { unfilterPaeth(raw, row, stride, channels, hasPrev); return true; }
-  return false;
 }
 
 interface Rgb8PngHeader {
@@ -191,7 +141,7 @@ export function tryInProcessPngRgbDigest(bytes: Buffer): string | undefined {
   const rgbRow = channels === 4 ? Buffer.allocUnsafe(width * 3) : undefined;
   for (let y = 0; y < height; y += 1) {
     const row = y * (stride + 1) + 1;
-    if (!unfilterRow(raw, row, stride, channels, y > 0)) return undefined;
+    if (!unfilterPngRow(raw, row, stride, channels, y > 0)) return undefined;
     if (rgbRow === undefined) {
       hash.update(raw.subarray(row, row + stride));
     } else {

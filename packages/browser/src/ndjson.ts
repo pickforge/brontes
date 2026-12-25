@@ -1,4 +1,4 @@
-import type { Readable, Writable } from "node:stream";
+import type { Writable } from "node:stream";
 import { createDeferred } from "./deferred.js";
 
 /** Maximum bytes retained for one JSON-RPC record, including its delimiter. */
@@ -25,13 +25,11 @@ export type JsonRpcHook = (
 ) => JsonRpcMessage | void | Promise<JsonRpcMessage | void>;
 
 /**
- * Per-record interception, checked before `hook`/forwarding. Returning a
- * message short-circuits: that message is written to `interceptDestination`
- * instead, and the original record is never forwarded to `destination`.
- * Returning `undefined` falls through to the normal `hook`+forward path.
- * Used by the DevTools relay's fail-closed human-takeover gate (
- * pickforge/pickforge#21) to answer a blocked `tools/call` with a synthetic
- * busy error on the *response* stream, without ever reaching the upstream
+ * Per-record interception, checked before forwarding. Returning a message
+ * answers the client with it and the original record is never forwarded.
+ * Returning `undefined` forwards the record. Used by the DevTools relay's
+ * fail-closed human-takeover gate (pickforge/pickforge#21) to answer a blocked
+ * `tools/call` with a synthetic busy error, without ever reaching the upstream
  * child process.
  */
 export type JsonRpcIntercept = (
@@ -210,30 +208,6 @@ export function serializeJsonRpcMessage(message: JsonRpcMessage): Buffer {
   return Buffer.from(`${JSON.stringify(message)}\n`);
 }
 
-/**
- * Runs `write` in turn, never overlapping with another write issued through
- * the same serializer. Used to fully order writes to a stream that more than
- * one independent pump can target — e.g. the DevTools relay's fail-closed
- * intercept answering directly on the client-facing output stream while the
- * child-response pump also writes to it (pickforge/pickforge#21 P1-D) — so two
- * concurrent producers can never have overlapping in-flight writes to the
- * same destination, made explicit in the code rather than left as an
- * incidental property of whichever `Writable` happens to be passed in.
- */
-export type JsonRpcWriteSerializer = (write: () => Promise<void>) => Promise<void>;
-
-/** Create a fresh, independent write-ordering queue for `JsonRpcWriteSerializer`. */
-export function createJsonRpcWriteQueue(): JsonRpcWriteSerializer {
-  let queue: Promise<void> = Promise.resolve();
-  return (write) => {
-    const result = queue.then(write);
-    // A failed write must not permanently wedge the queue for later writers;
-    // only THIS call's returned promise carries the rejection.
-    queue = result.catch(() => {});
-    return result;
-  };
-}
-
 export async function writeWithBackpressure(
   destination: Writable,
   bytes: Buffer,
@@ -279,141 +253,5 @@ export async function writeWithBackpressure(
     destination.off("drain", onDrain);
     destination.off("error", onError);
     destination.off("close", onClose);
-  }
-}
-
-async function applyHook(
-  record: JsonRpcRecord,
-  hook: JsonRpcHook | undefined,
-): Promise<Buffer> {
-  if (hook === undefined) {
-    return record.raw;
-  }
-  const before = JSON.stringify(record.message);
-  const returned = await hook(record.message);
-  const message = returned ?? record.message;
-  assertJsonRpcMessage(message);
-  return JSON.stringify(message) === before
-    ? record.raw
-    : serializeJsonRpcMessage(message);
-}
-
-function abortError(): Error {
-  const error = new Error("JSON-RPC relay aborted");
-  error.name = "AbortError";
-  return error;
-}
-
-async function nextWithAbort<T>(
-  next: Promise<IteratorResult<T>>,
-  signal: AbortSignal | undefined,
-): Promise<IteratorResult<T>> {
-  if (signal === undefined) {
-    return next;
-  }
-  if (signal.aborted) {
-    throw abortError();
-  }
-  const aborted = createDeferred<never>();
-  const onAbort = (): void => aborted.reject(abortError());
-  signal.addEventListener("abort", onAbort, { once: true });
-  try {
-    return await Promise.race([next, aborted.promise]);
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
-}
-
-export interface PumpJsonRpcNdjsonOptions {
-  hook?: JsonRpcHook;
-  /** Checked before `hook`; see `JsonRpcIntercept`. Requires `interceptDestination`. */
-  intercept?: JsonRpcIntercept;
-  /** Where an `intercept` response is written instead of `destination`. */
-  interceptDestination?: Writable;
-  /**
-   * Serializes writes to `destination` against any other pump sharing the
-   * same stream via its own serializer from the same `createJsonRpcWriteQueue()`
-   * instance. Defaults to running the write immediately (no cross-pump
-   * ordering) — pass a shared queue when `destination` is also written by
-   * another pump/writer.
-   */
-  writeSerializer?: JsonRpcWriteSerializer;
-  /** Same as `writeSerializer`, but for writes to `interceptDestination`. */
-  interceptWriteSerializer?: JsonRpcWriteSerializer;
-  signal?: AbortSignal;
-  endDestination?: boolean;
-  maxRecordBytes?: number;
-}
-
-const runWriteImmediately: JsonRpcWriteSerializer = (write) => write();
-
-async function dispatchJsonRpcRecord(
-  record: JsonRpcRecord,
-  destination: Writable,
-  opts: PumpJsonRpcNdjsonOptions,
-  writeSerializer: JsonRpcWriteSerializer,
-  interceptWriteSerializer: JsonRpcWriteSerializer,
-): Promise<void> {
-  const intercepted =
-    opts.intercept === undefined ? undefined : await opts.intercept(record.message);
-  if (intercepted !== undefined) {
-    const interceptBytes = serializeJsonRpcMessage(intercepted);
-    await interceptWriteSerializer(() =>
-      writeWithBackpressure(opts.interceptDestination!, interceptBytes),
-    );
-    return;
-  }
-  const forwardBytes = await applyHook(record, opts.hook);
-  await writeSerializer(() => writeWithBackpressure(destination, forwardBytes));
-}
-
-async function closeJsonRpcIterator(
-  iterator: AsyncIterator<unknown>,
-  aborted: boolean,
-): Promise<void> {
-  const returned = iterator.return?.();
-  if (aborted) {
-    void returned?.catch(() => {});
-    return;
-  }
-  await returned;
-}
-
-export async function pumpJsonRpcNdjson(
-  source: Readable,
-  destination: Writable,
-  opts: PumpJsonRpcNdjsonOptions = {},
-): Promise<void> {
-  if (opts.intercept !== undefined && opts.interceptDestination === undefined) {
-    throw new Error("pumpJsonRpcNdjson: intercept requires interceptDestination");
-  }
-  const writeSerializer = opts.writeSerializer ?? runWriteImmediately;
-  const interceptWriteSerializer = opts.interceptWriteSerializer ?? runWriteImmediately;
-  const decoder = new JsonRpcNdjsonBuffer(opts.maxRecordBytes);
-  const iterator = source.iterator({ destroyOnReturn: false })[Symbol.asyncIterator]();
-  try {
-    while (true) {
-      const item = await nextWithAbort(iterator.next(), opts.signal);
-      if (item.done) {
-        break;
-      }
-      const chunk =
-        typeof item.value === "string" ? Buffer.from(item.value) : Buffer.from(item.value);
-      for (const record of decoder.push(chunk)) {
-        await dispatchJsonRpcRecord(
-          record,
-          destination,
-          opts,
-          writeSerializer,
-          interceptWriteSerializer,
-        );
-      }
-    }
-    decoder.end();
-    if (opts.endDestination === true && !destination.destroyed) {
-      destination.end();
-    }
-  } finally {
-    await closeJsonRpcIterator(iterator, opts.signal?.aborted === true);
   }
 }

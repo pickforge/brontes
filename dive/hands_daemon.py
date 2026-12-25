@@ -39,14 +39,12 @@ from hands_actions import (
     clean_typed_value,
     collect_pick_ids,
     execute_action,
-    format_compact_cands,
     pick_id,
     resolve_and_activate_control,
     select_candidates_for_llm,
 )
 from hands_goals import (
     STEP_FILE,
-    apply_live_steers,
     maybe_resume_active_task,
     needs_goal_loop,
     read_clipboard_text,
@@ -457,10 +455,6 @@ class HandsEngine:
         safe = [{**m, "content": redact_for_cloud(m["content"])} for m in messages]
         return self.planner.ask(safe, schema, abort_fn=self._abort_check)
 
-    @staticmethod
-    def _format_compact_cands(candidates: list[Control], snap: UISnapshot, *, limit: int = 36) -> str:
-        return format_compact_cands(candidates, snap, limit=limit)
-
     def _recent_input_focus(self) -> bool:
         """True if the user just clicked a search/input field within the last 12 seconds."""
         if not self.recent_history:
@@ -493,17 +487,6 @@ class HandsEngine:
         if COMMAND_HINT_RE.search(low):
             return True
         return len(low.split()) <= 6 and rank_controls(text, snap.for_surface("page"), min_score=0.72) is not None
-
-    def _pick_id(
-        self,
-        utterance: str,
-        spoken_target: str,
-        snap: UISnapshot,
-        candidates: list[Control],
-        *,
-        admitted_command: bool = False,
-    ) -> dict | None:
-        return pick_id(self, PickQuery(utterance, spoken_target, snap, candidates, admitted_command=admitted_command))
 
     def _record_history(self, utterance: str, ctrl: Control, snap: UISnapshot) -> None:
         self.recent_history.append(
@@ -579,9 +562,6 @@ class HandsEngine:
         if res.get("ok"):
             self.ui_index.invalidate_ocr()
         return res
-
-    def _apply_live_steers(self, *, display: str | None = None, steps_taken: list[dict] | None = None) -> bool:
-        return apply_live_steers(self, display=display, steps_taken=steps_taken)
 
     def _maybe_resume_active_task(
         self,

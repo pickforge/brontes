@@ -4,23 +4,27 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { createSession, HumanControlActiveError, updateSession, type EnvLike } from "@pickforge/lab-core";
+import {
+  acquireHumanLease,
+  createSession,
+  HumanControlActiveError,
+  releaseHumanLease,
+  updateSession,
+  type EnvLike,
+} from "@pickforge/lab-core";
 import {
   ANDROID_DAEMON_STATE_NAME,
   assertNoRunningAndroidHumanLease,
   callAndroidDaemonSocket,
   callSessionAndroidDaemon,
   clearDeviceIdentityCache,
-  endAndroidHumanTakeover,
   findOwnedAndroidSessionForSerial,
   isAndroidDaemonDisabled,
   normalizeSerialIdentity,
   resolveCanonicalDeviceId,
   sameAndroidDeviceSerial,
   startAndroidDaemonServer,
-  startAndroidHumanTakeover,
   startSessionAndroidDaemon,
-  stopSessionAndroidDaemon,
   stopSessionAndroidDaemonProcess,
   typeText,
   withAndroidAgentPermit,
@@ -124,9 +128,7 @@ describe("Android canonical device identity and HumanLease takeover (#657)", () 
       env,
     );
     await updateSession(session.id, { status: "running" }, env);
-    const handle = await startAndroidHumanTakeover(session.id, env, {
-      inputTransport: "viewer",
-    });
+    const lease = await acquireHumanLease(session.id, env, { inputTransport: "viewer" });
     try {
       await expect(
         withAndroidAgentPermit({ serial: "RQCX701G0JP" }, env, async () => "ran"),
@@ -139,7 +141,7 @@ describe("Android canonical device identity and HumanLease takeover (#657)", () 
         ),
       ).rejects.toThrow(HumanControlActiveError);
     } finally {
-      await endAndroidHumanTakeover(handle, env);
+      await releaseHumanLease(session.id, lease.leaseId, env);
     }
     const afterRelease = await withAndroidAgentPermit({ serial: "RQCX701G0JP" }, env, async () => "ok");
     expect(afterRelease).toBe("ok");
@@ -158,11 +160,11 @@ describe("Android canonical device identity and HumanLease takeover (#657)", () 
       env,
     );
     await updateSession(session.id, { status: "running" }, env);
-    const handle = await startAndroidHumanTakeover(session.id, env, { inputTransport: "viewer" });
+    const lease = await acquireHumanLease(session.id, env, { inputTransport: "viewer" });
     try {
       await expect(assertNoRunningAndroidHumanLease(env)).rejects.toThrow(HumanControlActiveError);
     } finally {
-      await endAndroidHumanTakeover(handle, env);
+      await releaseHumanLease(session.id, lease.leaseId, env);
     }
     await expect(assertNoRunningAndroidHumanLease(env)).resolves.toBeUndefined();
   });
@@ -186,7 +188,7 @@ describe("Android canonical device identity and HumanLease takeover (#657)", () 
       env,
     );
     await updateSession(session.id, { status: "running" }, env);
-    const handle = await startAndroidHumanTakeover(session.id, env, { inputTransport: "viewer" });
+    const lease = await acquireHumanLease(session.id, env, { inputTransport: "viewer" });
     try {
       await expect(
         withAndroidAgentPermit({ serial: "RQCX701G0JP" }, env, async () => "ran"),
@@ -201,7 +203,7 @@ describe("Android canonical device identity and HumanLease takeover (#657)", () 
         "tcp:10.0.0.9:5555",
       );
     } finally {
-      await endAndroidHumanTakeover(handle, env);
+      await releaseHumanLease(session.id, lease.leaseId, env);
     }
     expect(await findOwnedAndroidSessionForSerial("10.0.0.9:5555", { PICKFORGE_HOME: home, PATH: path.join(tmpRoot, "empty") })).toBeUndefined();
   });
@@ -461,7 +463,7 @@ describe("Android resident daemon protocol (#657)", () => {
         path.join(socketDir, ANDROID_DAEMON_STATE_NAME),
         JSON.stringify({ pid: 999_999_999, startTicks: 1, socketPath: server.socketPath }),
       );
-      await stopSessionAndroidDaemon(session.id, env);
+      await callAndroidDaemonSocket(socketDir, { op: "shutdown" });
       await stopSessionAndroidDaemonProcess(session.id, env);
       expect(fs.existsSync(path.join(socketDir, ANDROID_DAEMON_STATE_NAME))).toBe(false);
     } finally {

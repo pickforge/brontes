@@ -264,25 +264,6 @@ export function buildEmulatorArgs(opts: EmulatorArgsOptions): string[] {
   return args;
 }
 
-export function pickConsolePort(usedSerials: readonly string[]): number {
-  const used = new Set<number>();
-  for (const serial of usedSerials) {
-    const port = consolePortFromSerial(serial);
-    if (port !== undefined) {
-      used.add(port);
-    }
-  }
-  for (let port = AUTO_MIN_CONSOLE_PORT; port <= MAX_CONSOLE_PORT; port += 2) {
-    if (!used.has(port)) {
-      return port;
-    }
-  }
-  throw new Error(
-    `No free emulator console port between ${AUTO_MIN_CONSOLE_PORT} and ` +
-      `${MAX_CONSOLE_PORT} for automatic allocation`,
-  );
-}
-
 /** True when nothing listens on the loopback TCP port. */
 export function isTcpPortFree(port: number, host = "127.0.0.1"): Promise<boolean> {
   return new Promise((resolve) => {

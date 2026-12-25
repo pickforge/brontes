@@ -28,7 +28,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import earcons
+from hands_actions import PickQuery, pick_id
 from hands_daemon import HandsEngine
+from hands_goals import apply_live_steers
 from reflex import match_reflex
 from session_memory import ActiveTask, SessionMemory
 from ui_index import UISnapshot
@@ -567,7 +569,7 @@ def _run_dictation_and_browser_cases(ctx: MatrixCtx) -> None:
             ok = r.action == exp_act and exp_sub in json.dumps(r.args)
             ctx.record(cid, "browser_nav", prompt, ok, ms, f"reflex={r.action} {r.args}")
             continue
-        pick = ctx.eng._pick_id(prompt, prompt, empty_snap, [], admitted_command=True)
+        pick = pick_id(ctx.eng, PickQuery(prompt, prompt, empty_snap, [], admitted_command=True))
         ms = (time.perf_counter() - t0) * 1000.0
         ok = bool(pick) and pick.get("kind") == exp_act and exp_sub in str(pick.get("value") or "")
         ctx.record(cid, "browser_nav", prompt, ok, ms, f"llm={pick}")
@@ -710,7 +712,7 @@ def _run_followup_and_steering_cases(ctx: MatrixCtx, ws1_default_view: dict[str,
     ctx.reload_page()
     st_rep = ctx.eng.handle_request({"cmd": "steer", "text": "Ah, você tem que ir para o Workspace 1"})
     steps_dbg: list[dict] = []
-    applied = ctx.eng._apply_live_steers(display=ctx.disp, steps_taken=steps_dbg)
+    applied = apply_live_steers(ctx.eng, display=ctx.disp, steps_taken=steps_dbg)
     ms43 = (time.perf_counter() - t0) * 1000.0
     ok43 = all([bool(st_rep.get("applied_live")), bool(applied), ctx.srv.view == "t3"])
     ctx.record("T43", "live_steering", "Mid-task steer RPC -> immediate WS1 switch", ok43, ms43, f"rep={st_rep} view={ctx.srv.view} steps={len(steps_dbg)}")

@@ -15,8 +15,8 @@ import {
   detectSdkTools,
   getAndroidSessionStatus,
   getUiTree,
+  GuestReadinessError,
   installApk,
-  isGuestReadinessError,
   launchApp,
   listDevices,
   listSystemImages,
@@ -253,7 +253,7 @@ async function waitForGuestSettled(serial: string): Promise<void> {
     });
     console.log(`guest ready: ${JSON.stringify(probe)}`);
   } catch (error) {
-    if (!isGuestReadinessError(error) || error.kind === "aborted") {
+    if (!(error instanceof GuestReadinessError) || error.kind === "aborted") {
       throw error;
     }
     console.warn(

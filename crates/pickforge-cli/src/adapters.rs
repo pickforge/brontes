@@ -241,8 +241,8 @@ impl IntegrationPack {
         }
     }
 
-    /// React / Vite web pack: installs the React workflow skill with
-    /// `data-brontes-src` source mapping and local-rules verdict skill.
+    /// React / Vite web pack: installs the React workflow and
+    /// local-rules verdict skills.
     pub fn react() -> Self {
         Self {
             name: "pickforge-react".into(),
