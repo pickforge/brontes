@@ -20,7 +20,7 @@ import {
   runProjectDevtoolsMcp, TAKEOVER_BUSY_ERROR_CODE,
 } from "../src/index.js";
 
-const ready = detectChromeBinary() && findOnPath("Xvfb");
+const ready = detectChromeBinary() && findOnPath("Xvfb") && findOnPath("xdotool");
 const TYPED_PASSWORD = "typed-password-4821";
 const QUERY_TOKEN = "query-token-5932";
 let root: string;
@@ -111,7 +111,6 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
     let loads = 0;
     let held: http.ServerResponse | undefined;
     let duringLease: http.ServerResponse | undefined;
-    let redirected = false;
     let slow: http.ServerResponse | undefined;
     const server = http.createServer((request, response) => {
       if (request.url === "/slow") {
@@ -127,10 +126,8 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
         duringLease = response;
         return;
       }
-      if (request.url === "/after-lease") {
-        redirected = true;
-        return response.writeHead(204).end();
-      }
+      if (request.url === "/after-lease") return response.writeHead(204).end();
+      if (request.url === "/moved") return response.writeHead(302, { Location: "/other" }).end();
       if (request.url?.startsWith("/fail")) return response.writeHead(503).end();
       if (request.url === "/favicon.ico") return response.writeHead(204).end();
       loads++;
@@ -141,7 +138,7 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
         <button ondragover="event.preventDefault()" ondrop="this.textContent='Dropped'">Target</button>
         <script>
           fetch('/hold').then(() => {
-            fetch('/during-lease');
+            fetch('/during-lease').then(() => document.body.append('Late answer'));
             throw Error('private');
           });
           fetch('/fail?token=${QUERY_TOKEN}');throw Error('${TYPED_PASSWORD}')</script>`);
@@ -207,15 +204,16 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       } finally {
         await releaseHumanLease(sessionId, lease.leaseId, env);
       }
-      // Using the address bar makes Chrome load a hidden search page in this tab (#692).
-      execFileSync("xdotool", ["mousemove", "300", "73", "click", "1", "type", "a"], {
-        env: { ...process.env, DISPLAY: session.display },
-      });
+      // An answered call proves that the extension collects again.
+      expect((await call("take_snapshot")).result.structuredContent.snapshot).toContain("Saved");
       // A request of the human stays private when its redirect comes after the return.
       duringLease!.writeHead(302, { Location: "/after-lease" }).end();
-      await expect.poll(() => redirected).toBe(true);
+      expect((await call("wait_for", { text: ["Late answer"] })).result.structuredContent.found).toBe(true);
+      // Using the address bar makes Chrome load a hidden search page in this tab (#692).
+      execFileSync("xdotool", ["mousemove", "400", "400", "click", "1", "key", "ctrl+l", "type", "a"], {
+        env: { ...process.env, DISPLAY: session.display }, timeout: 10_000,
+      });
       await delay(500);
-      expect((await call("take_snapshot")).result.structuredContent.snapshot).toContain("Saved");
       expect((await call("list_network_requests")).result.structuredContent)
         .toEqual({ networkRequests: [], total: 0 });
       expect((await call("list_console_messages")).result.structuredContent.total).toBe(0);
@@ -228,6 +226,9 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       expect(loads).toBe(1);
       expect((await call("navigate_page", { type: "reload" })).result.structuredContent.url).toBe(url + "/");
       expect(loads).toBe(2);
+      expect((await call("navigate_page", { url: url + "/moved" })).result.structuredContent.url).toBe(url + "/other");
+      expect((await call("list_network_requests")).result.structuredContent.networkRequests)
+        .toContainEqual(expect.objectContaining({ url: url + "/other", status: 200, resourceType: "main_frame" }));
       const navigating = call("navigate_page", { url: url + "/slow" });
       await expect.poll(() => Boolean(slow)).toBe(true);
       const handoff = await acquireHumanLease(sessionId, env);
@@ -239,6 +240,7 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
     } finally {
       slow?.end();
       held?.end();
+      duringLease?.end();
       server.close();
       if (sessionId) await destroyBrowserSession(sessionId, env);
     }
@@ -254,4 +256,68 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
     expect(stored).not.toContain(TYPED_PASSWORD);
     expect(stored).not.toContain(QUERY_TOKEN);
   }, 90_000);
+
+  it("keeps a human navigation private when a service worker redirects it after the return", async () => {
+    const waiting = new Map<string, http.ServerResponse>();
+    const server = http.createServer((request, response) => {
+      const url = request.url!;
+      if (url === "/sw/trigger" || url === "/sw/gate") return void waiting.set(url, response);
+      if (url === "/sw/worker.js") {
+        response.setHeader("Content-Type", "text/javascript");
+        return response.end(`onactivate = (event) => event.waitUntil(clients.claim());
+          onfetch = (event) => {
+            if (event.request.url.endsWith("/sw/go")) {
+              event.respondWith(fetch("/sw/gate").then(() => Response.redirect("/private-page")));
+            }
+          };`);
+      }
+      response.setHeader("Content-Type", "text/html");
+      if (url === "/private-page") return response.end("Private page");
+      if (url !== "/sw/") return response.writeHead(204).end();
+      response.end(`<body><script>
+        navigator.serviceWorker.oncontrollerchange = () => {
+          document.body.append("Worker ready");
+          fetch("/sw/trigger").then(() => { location.href = "/sw/go"; });
+        };
+        navigator.serviceWorker.register("/sw/worker.js");
+      </script>`);
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const env = { PATH: process.env.PATH, PICKFORGE_HOME: path.join(root, "home") };
+    async function call(name: string, args = {}) {
+      const output: Buffer[] = [];
+      const message = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } };
+      await runProjectDevtoolsMcp({
+        projectDir, env, input: Readable.from([JSON.stringify(message) + "\n"]), output: sink(output),
+      });
+      return JSON.parse(Buffer.concat(output).toString());
+    }
+
+    const session = await createBrowserSession({ projectDir, registryEnv: env });
+    try {
+      await call("navigate_page", { url: url + "/sw/" });
+      expect((await call("wait_for", { text: ["Worker ready"] })).result.structuredContent.found).toBe(true);
+      await expect.poll(() => waiting.has("/sw/trigger")).toBe(true);
+      const lease = await acquireHumanLease(session.id, env);
+      try {
+        waiting.get("/sw/trigger")!.end();
+        await expect.poll(() => waiting.has("/sw/gate")).toBe(true);
+      } finally {
+        await releaseHumanLease(session.id, lease.leaseId, env);
+      }
+      // An answered call proves that the extension collects again.
+      expect((await call("list_pages")).result.structuredContent.pages).toHaveLength(1);
+      waiting.get("/sw/gate")!.end();
+      await expect.poll(async () => (await call("take_snapshot")).result?.structuredContent?.snapshot,
+        { timeout: 10_000 }).toContain("Private page");
+      const { networkRequests } = (await call("list_network_requests")).result.structuredContent;
+      expect(networkRequests.map((request: { url: string }) => request.url)).not.toContain(url + "/private-page");
+    } finally {
+      for (const response of waiting.values()) response.end();
+      server.close();
+      await destroyBrowserSession(session.id, env);
+    }
+  }, 60_000);
 });
