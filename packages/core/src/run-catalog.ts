@@ -567,7 +567,7 @@ export class RunCatalog {
       if ((await verifiedRoot(root)) === undefined) continue;
       try {
         // An unreadable root is an error, as in a listing, not a missing run.
-        await fs.promises.access(root.dir, fs.constants.R_OK | fs.constants.X_OK);
+        await fs.promises.access(root.dir, fs.constants.R_OK);
       } catch (error) {
         if (isMissing(error)) continue;
         throw error;
