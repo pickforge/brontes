@@ -1,4 +1,6 @@
+import { once } from "node:events";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -284,6 +286,45 @@ describe("Android resident daemon protocol (#657)", () => {
       expect(newToken).not.toBe(firstDaemonToken);
     } finally {
       await restarted.close();
+    }
+  });
+
+  it("keeps a multi-byte character that is split across socket chunks", async () => {
+    const socketDir = path.join(tmpRoot, "sock-utf8");
+    const server = await startAndroidDaemonServer({ serial: "emulator-5554", socketDir, env: {}, sdk: null });
+    const socket = net.connect(server.socketPath);
+    try {
+      await once(socket, "connect");
+      const sourceChip = "Seleção";
+      const request = Buffer.from(`${JSON.stringify({ op: "setIntent", x: 1, y: 2, sourceChip })}\n`);
+      const split = request.indexOf(Buffer.from("ç")) + 1;
+      const reply = once(socket, "data");
+      socket.write(request.subarray(0, split));
+      // Let the server read the first part on its own.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      socket.write(request.subarray(split));
+      const [data] = await reply;
+      expect(JSON.parse(String(data))).toMatchObject({ ok: true, gesture: { sourceChip } });
+    } finally {
+      socket.destroy();
+      await server.close();
+    }
+  });
+
+  it("limits a request by bytes, not characters", async () => {
+    const socketDir = path.join(tmpRoot, "sock-limit");
+    const server = await startAndroidDaemonServer({ serial: "emulator-5554", socketDir, env: {}, sdk: null });
+    const socket = net.connect(server.socketPath);
+    // The server may close while the request is still being written.
+    socket.on("error", () => {});
+    try {
+      const reply = once(socket, "data");
+      socket.write("é".repeat(1024 * 1024 + 1));
+      const [data] = await reply;
+      expect(JSON.parse(String(data))).toEqual({ ok: false, error: "Request too large" });
+    } finally {
+      socket.destroy();
+      await server.close();
     }
   });
 

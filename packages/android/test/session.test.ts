@@ -9,6 +9,8 @@ import {
   createSession,
   getSession,
   isPidAlive,
+  listSessions,
+  readProcessStartTicks,
   REAPER_CLEANUP_PENDING_META_KEY,
   updateSession,
   type EnvLike,
@@ -102,6 +104,7 @@ describe("createAndroidSession", () => {
           avdName: "pickforge-avd",
           serial: `emulator-${basePort()}`,
           emulatorPid: session.emulatorPid,
+          emulatorStartTimeTicks: readProcessStartTicks(session.emulatorPid),
           consolePort: basePort(),
           bootMode: "unknown",
           readOnly: false,
@@ -155,7 +158,7 @@ describe("createAndroidSession", () => {
     const id = (entries[0] as string).slice(0, -".json".length);
     const record = await getSession(id, isolatedEnv);
     expect(record?.status).toBe("error");
-    expect(record?.android?.avdName).toBe("pickforge-avd");
+    expect(record?.android).toEqual({ avdName: "pickforge-avd" });
     // Both the failure record and log survive the failed start.
     const failure = record?.meta?.[ANDROID_START_FAILURE_META_KEY] as Record<
       string,
@@ -177,6 +180,39 @@ describe("createAndroidSession", () => {
     expect(fs.existsSync(path.join(androidSessionLogDir(id, isolatedEnv), "permits"))).toBe(false);
     expect(record?.meta?.[REAPER_CLEANUP_PENDING_META_KEY]).toBeUndefined();
   });
+
+  it("lets destroy stop an emulator that is still booting", async () => {
+    const sdk = makeFakeSdk({ bootCompleted: "0" });
+    const isolatedEnv: EnvLike = { ...process.env, PICKFORGE_HOME: path.join(tmpRoot, "home-booting") };
+    const controller = new AbortController();
+    const creating = createAndroidSession({
+      projectDir,
+      registryEnv: isolatedEnv,
+      sdk,
+      port: basePort() + 4,
+      env: toolEnv,
+      // The creator probes once, then stays idle as if it had been killed.
+      bootPollIntervalMs: 3_000,
+      bootTimeoutMs: 20_000,
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    try {
+      await expect.poll(async () => (await listSessions(isolatedEnv))[0]?.android?.emulatorPid).toBeGreaterThan(0);
+      const booting = (await listSessions(isolatedEnv))[0]!;
+      expect(booting.status).toBe("starting");
+      const pid = booting.android!.emulatorPid!;
+      expect(isPidAlive(pid)).toBe(true);
+      expect(booting.android!.emulatorStartTimeTicks).toBe(readProcessStartTicks(pid));
+      // Commands accept a session that has a serial.
+      expect(booting.android!.serial).toBeUndefined();
+      await destroyAndroidSession(booting.id, isolatedEnv, { sdk, env: toolEnv, timeoutMs: 300 });
+      expect(isPidAlive(pid)).toBe(false);
+      expect(await getSession(booting.id, isolatedEnv)).toBeUndefined();
+    } finally {
+      controller.abort();
+      expect(await creating).toBeInstanceOf(Error);
+    }
+  }, 20_000);
 
   it("fails actionably when the emulator binary is missing", async () => {
     const sdk = path.join(tmpRoot, "sdk-missing");
