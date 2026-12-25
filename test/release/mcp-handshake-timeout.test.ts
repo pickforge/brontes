@@ -74,7 +74,8 @@ afterAll(() => {
   fs.rmSync(workDir, { recursive: true, force: true });
 });
 
-describe("candidate smoke MCP handshake", () => {
+// Two of these wait out the timeout, so run them side by side.
+describe.concurrent("candidate smoke MCP handshake", () => {
   it("rejects when the server answers initialize and then hangs", async () => {
     const server = writeServer(
       "half-answers",
