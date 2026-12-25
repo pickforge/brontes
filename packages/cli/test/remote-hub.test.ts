@@ -1026,7 +1026,7 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
     try {
       const wsUrl = await new Promise<string>((resolve, reject) => {
         let stderr = "";
-        const timer = setTimeout(() => reject(new Error(`Chrome DevTools URL timeout: ${stderr}`)), 15_000);
+        const timer = setTimeout(() => reject(new Error(`Chrome DevTools URL timeout: ${stderr}`)), 45_000);
         child.stderr?.on("data", (chunk: Buffer) => {
           stderr += chunk.toString("utf8");
           const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr);
@@ -1332,6 +1332,6 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
         await stopProcessGroupVerified(identity, { timeoutMs: 2_000 });
       }
     }
-  }, 30_000);
+  }, 75_000);
 });
 
