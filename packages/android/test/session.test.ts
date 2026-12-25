@@ -10,6 +10,7 @@ import {
   getSession,
   isPidAlive,
   listSessions,
+  readProcessStartTicks,
   REAPER_CLEANUP_PENDING_META_KEY,
   updateSession,
   type EnvLike,
@@ -103,6 +104,7 @@ describe("createAndroidSession", () => {
           avdName: "pickforge-avd",
           serial: `emulator-${basePort()}`,
           emulatorPid: session.emulatorPid,
+          emulatorStartTimeTicks: readProcessStartTicks(session.emulatorPid),
           consolePort: basePort(),
           bootMode: "unknown",
           readOnly: false,
@@ -200,6 +202,9 @@ describe("createAndroidSession", () => {
       expect(booting.status).toBe("starting");
       const pid = booting.android!.emulatorPid!;
       expect(isPidAlive(pid)).toBe(true);
+      expect(booting.android!.emulatorStartTimeTicks).toBe(readProcessStartTicks(pid));
+      // Commands accept a session that has a serial.
+      expect(booting.android!.serial).toBeUndefined();
       await destroyAndroidSession(booting.id, isolatedEnv, { sdk, env: toolEnv, timeoutMs: 300 });
       expect(isPidAlive(pid)).toBe(false);
       expect(await getSession(booting.id, isolatedEnv)).toBeUndefined();
