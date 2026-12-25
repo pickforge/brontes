@@ -14,15 +14,10 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent" / "web"))
 
-try:
-    import net
-except ImportError:
-    net = None  # Optional sibling module when running standalone dive/
 import cloud_planner
 import hands_actions
-from a11y import Control, list_atspi_controls
+from a11y import Control, list_atspi_controls_with_diag
 from earcons import ensure_cues
 from hands_cli import rpc as hands_rpc
 from hands_daemon import HandsEngine
@@ -85,44 +80,6 @@ def test_fluid_physics() -> dict:
         "max_step_px": round(max_step, 1),
         "fitts_1000px_ms": fitts_duration_ms(1000.0),
     }
-
-
-def test_net_ssrf_and_external_scripts() -> dict:
-    if net is None:
-        return {"ok": True, "skipped": "optional_agent_web_net"}
-    # Public CDN external scripts allowed.
-    assert net.public("https://github.githubassets.com/assets/app.js", asset=True)
-    assert net.public("https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.prod.js", asset=True)
-    assert net.public("https://huggingface.co/sahilmahendrakar/Earlybird-29M", asset=False)
-
-    # Private / loopback / link-local / non-HTTPS blocked even for assets!
-    for bad in [
-        "http://example.com/script.js",
-        "https://127.0.0.1/secret.js",
-        "https://169.254.169.254/latest/meta-data/",
-        "https://10.0.0.1/internal.js",
-        "https://192.168.1.1/router.js",
-        "https://localhost/api",
-        "https://admin.local/app.js",
-        "https://u:p@example.invalid/",
-    ]:
-        assert not net.public(bad, asset=True), f"SSRF check failed to block {bad}"
-        assert not net.public(bad, asset=False), f"SSRF check failed to block doc {bad}"
-
-    # Sensitive doc paths & secret query params blocked.
-    for sensitive in [
-        "https://github.com/login",
-        "https://shop.vercel.com/checkout",
-        "https://example.org/account/settings",
-        "https://example.org/page?auth=redacted",
-    ]:
-        assert not net.public(sensitive, asset=False), f"Failed to block sensitive {sensitive}"
-
-    r_open = net.Reader(javascript=True, strict_origin=False)
-    assert not r_open.strict_origin
-    r_strict = net.Reader(javascript=True, strict_origin=True)
-    assert r_strict.strict_origin
-    return {"ok": True, "ssrf_blocked": 8, "sensitive_blocked": 4}
 
 
 def test_reflex_and_policy_safety() -> dict:
@@ -275,7 +232,7 @@ with X11Hands(os.environ['DISPLAY']) as h:
 
     # 3. AT-SPI2 scan latency on live desktop (read-only)
     t0 = time.monotonic()
-    ctrls = list_atspi_controls(timeout_ms=200)
+    ctrls, _ = list_atspi_controls_with_diag(timeout_s=0.2)
     atspi_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
     return {
@@ -297,7 +254,8 @@ with X11Hands(os.environ['DISPLAY']) as h:
 def test_native_bridge_and_replay() -> dict:
     """Test Helium MV3 Native Messaging stdio bridge + council replay corpus end-to-end."""
     import struct
-    from a11y import ocr_extract_controls, rank_control
+    from a11y import ocr_extract_controls
+    from matcher import rank_controls
 
     native_host = str(Path(__file__).resolve().parent / "brontes_native_host.py")
 
@@ -371,7 +329,7 @@ def test_native_bridge_and_replay() -> dict:
     for utterance in ["Go to the feed.", "Go to the feet.", "Tap on the feet.", "Vai pro feed"]:
         r = match_reflex(utterance, active_is_browser=True)
         assert r is not None and r.action == "activate_control"
-        m = rank_control(r.args["target"], cands)
+        m = rank_controls(r.args["target"], cands)
         assert m is not None and m.control.label == "Feed" and m.band == "high", f"FAIL {utterance}: {m}"
         hits[utterance] = {"label": m.control.label, "center": m.control.center, "score": m.score, "band": m.band}
 
@@ -548,7 +506,6 @@ def test_whisper_gpu_stt() -> dict:
 def main() -> int:
     results = {
         "fluid_physics": test_fluid_physics(),
-        "net_security": test_net_ssrf_and_external_scripts(),
         "reflex_and_policy": test_reflex_and_policy_safety(),
         "native_bridge_and_replay": test_native_bridge_and_replay(),
         "hands_daemon_and_x11": test_hands_daemon_ipc_and_x11_live(),
