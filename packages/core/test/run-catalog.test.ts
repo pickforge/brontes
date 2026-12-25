@@ -220,6 +220,32 @@ describe("RunCatalog", () => {
     expect(swapped).toBe(true);
   });
 
+  it("omits links, special files and incomplete runs from a listing and a lookup", async () => {
+    const runs = path.join(root, "runs");
+    const outside = await writeRun(path.join(root, "outside"), "linked-dir");
+    await writeRun(runs, "good");
+    await fs.promises.symlink(outside, path.join(runs, "linked-dir"));
+    await writeRun(path.join(root, "outside"), "linked-manifest");
+    for (const name of ["linked-manifest", "directory-manifest", "corrupt", "no-manifest"]) {
+      await fs.promises.mkdir(path.join(runs, name));
+    }
+    await fs.promises.symlink(
+      path.join(root, "outside", "linked-manifest", "manifest.json"),
+      path.join(runs, "linked-manifest", "manifest.json"),
+    );
+    await fs.promises.mkdir(path.join(runs, "directory-manifest", "manifest.json"));
+    await fs.promises.writeFile(path.join(runs, "corrupt", "manifest.json"), "{");
+
+    const catalog = new RunCatalog([
+      { dir: path.join(root, "missing"), expectedRealDir: path.join(root, "missing") },
+      { dir: runs, expectedRealDir: runs },
+    ]);
+    expect((await catalog.list()).map((entry) => entry.dirName)).toEqual(["good"]);
+    for (const name of await fs.promises.readdir(runs)) {
+      expect((await catalog.find(name))?.dirName).toBe(name === "good" ? "good" : undefined);
+    }
+  });
+
   it("never follows a symlinked catalog root", async () => {
     const realRoot = path.join(root, "real-runs");
     const linkedRoot = path.join(root, "linked-runs");
