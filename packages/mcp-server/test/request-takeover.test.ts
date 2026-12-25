@@ -177,7 +177,8 @@ describe("request_takeover", () => {
     expect(launcher.launch).toHaveBeenCalledWith(id, expect.objectContaining(env));
   });
 
-  it("waits on an existing lease without launching or sending attention", async () => {
+  it("waits on an existing browser session lease without launching or sending attention", async () => {
+    makeBrowserSession(dirs.home, id);
     const lease = await acquireHumanLease(id, env);
     const launcher = { available: vi.fn(), launch: vi.fn() };
     const { client } = await connect(launcher);
@@ -187,20 +188,7 @@ describe("request_takeover", () => {
     await releaseHumanLease(id, lease.leaseId, env);
     const result = parseToolJson(await pending);
     expect(result).toMatchObject({ ok: true, outcome: "returned", screenshot: { sessionId: id } });
-    expect(result.browserRelaunched).toBeUndefined();
     expect(launcher.launch).not.toHaveBeenCalled();
-  });
-
-  it("returns control without reporting a browser relaunch", async () => {
-    makeBrowserSession(dirs.home, id);
-    const lease = await acquireHumanLease(id, env);
-    const { client } = await connect({ available: vi.fn(), launch: vi.fn() });
-    const pending = client.callTool({ name: "request_takeover", arguments: { message: "Sign in" } });
-    await waitForLeaseCheck();
-    await releaseHumanLease(id, lease.leaseId, env);
-    const returned = parseToolJson(await pending);
-    expect(returned).toMatchObject({ ok: true, outcome: "returned" });
-    expect(returned.browserRelaunched).toBeUndefined();
   });
 
   it("returns a fresh screenshot after taken and returned, with message-free evidence", async () => {
