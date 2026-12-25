@@ -42,7 +42,7 @@ import {
   type DeviceStateDefaults,
   type ResetDeviceStateResult,
 } from "./device-controls.js";
-import { startEmulator, stopEmulator, waitForBoot } from "./emulator.js";
+import { startEmulator, stopEmulator, waitForBoot, type StartEmulatorOptions } from "./emulator.js";
 import {
   GenymotionStartError,
   startGenymotionDevice,
@@ -193,6 +193,9 @@ async function recordStartFailure(
     meta[REAPER_CLEANUP_PENDING_META_KEY] = true;
     if (leftover.info !== undefined) patch.android = leftover.info;
     if (leftover.uuid !== undefined) meta[GENYMOTION_UUID_META_KEY] = leftover.uuid;
+  } else {
+    // Drop the identity recorded at spawn; its PID may be reused.
+    patch.android = { avdName };
   }
   await updateSession(record.id, patch, registryEnv).catch(() => {});
 }
@@ -207,6 +210,7 @@ async function startAvdDevice(
   logDir: string,
   opts: CreateAndroidSessionOptions,
   registryEnv: EnvLike,
+  onSpawn: StartEmulatorOptions["onSpawn"],
 ): Promise<StartedDevice> {
   const emulator = await startEmulator({
     avdName,
@@ -220,6 +224,7 @@ async function startAvdDevice(
     registryEnv,
     bootTimeoutMs: opts.bootTimeoutMs,
     bootPollIntervalMs: opts.bootPollIntervalMs,
+    onSpawn,
     onProgress: opts.onProgress,
     signal: opts.signal,
   });
@@ -401,7 +406,14 @@ async function createWithBackend(
       started = await startGenymotionBackend(choice.deviceName, choice.gmtool, logDir, opts);
       await waitForGenymotionBoot(started, opts);
     } else {
-      started = await startAvdDevice(avdName, logDir, opts, registryEnv);
+      // Recorded before the boot wait, so destroy can stop the emulator of a killed create.
+      started = await startAvdDevice(avdName, logDir, opts, registryEnv, async ({ pid, serial, consolePort }) => {
+        await updateSession(
+          record.id,
+          { android: { avdName, serial, emulatorPid: pid, consolePort, readOnly: opts.readOnly === true } },
+          registryEnv,
+        );
+      });
     }
     const meta =
       started.uuid === undefined ? {} : { meta: { ...record.meta, [GENYMOTION_UUID_META_KEY]: started.uuid } };

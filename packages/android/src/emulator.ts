@@ -113,6 +113,8 @@ export interface StartEmulatorOptions {
   bootTimeoutMs?: number;
   bootPollIntervalMs?: number;
   portRange?: ConsolePortRange;
+  /** Awaited after each spawn, before the boot wait. A failure stops the emulator. */
+  onSpawn?: (emulator: Pick<EmulatorHandle, "pid" | "serial" | "consolePort">) => Promise<void>;
   onProgress?: (message: string) => void;
   signal?: AbortSignal;
 }
@@ -712,6 +714,7 @@ async function launchOnPort(
   claimConsolePort(port, daemon.pid, ctx.registryEnv);
 
   try {
+    await opts.onSpawn?.({ pid: daemon.pid, serial, consolePort: port });
     await waitForBoot({
       serial,
       adbPath: ctx.adbPath,
