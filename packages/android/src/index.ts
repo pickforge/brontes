@@ -405,3 +405,30 @@ export {
 
 export { clearSdkLookupCache } from "./sdk.js";
 export { findOnPath } from "./util.js";
+
+export {
+  callPhone,
+  getPhoneScreenshot,
+  getPhoneStatus,
+  getPhoneTakeover,
+  getPhoneUiTree,
+  waitForPhoneReturn,
+  type PhoneCallOptions,
+  type PhoneControl,
+  type PhoneStatus,
+  type PhoneUiTree,
+} from "./phone/client.js";
+export { PhoneError, type PhoneErrorDetails } from "./phone/errors.js";
+export { pairPhone, PHONE_PACKAGE, type PairedPhone, type PairPhoneOptions } from "./phone/pair.js";
+export {
+  createPhoneSession,
+  destroyPhoneSession,
+  getPhoneSessionStatus,
+  isPhoneSessionId,
+  teardownPhoneSession,
+  dropEndedPhoneSession,
+  withPhoneSession,
+  type CreatePhoneSessionOptions,
+  type PhoneSessionOpOptions,
+} from "./phone/session.js";
+export { loadPhonePairing, removePhonePairing, type PhonePairing } from "./phone/store.js";

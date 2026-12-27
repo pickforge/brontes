@@ -8,6 +8,8 @@ CLI tests build into `packages/cli/dist` and spawn with fake adb and SDK scripts
 
 Run the test suites from a shell where `grep 'realtime timeout' /proc/self/limits` does not show `0`. With a hard limit of 0, the kernel's CPU-timer check can SIGKILL any test process: a vitest worker (`[worker-exit] ... signal SIGKILL`), Chrome, an X client or a CLI child. The usual source is a desktop portal that started before rtkit was installed. The portal then reports a realtime budget of 0, and PipeWire clients, such as a desktop shell, copy it into their own limit. Every app launched from that shell inherits the limit, including a terminal or agent it starts. To fix it, install rtkit, then restart `xdg-desktop-portal`, the shell and the apps. See #253.
 
+The phone companion app is in `companion/android` (Kotlin, own Gradle build): `./gradlew lintDebug testDebugUnitTest assembleDebug`. Its guards run on the phone, never only on the PC. Test it on an emulator; a person's phone needs their explicit yes. The contract is `docs/phone-control.md`.
+
 `test/security` protects argv arrays rather than shell strings, redaction before storage or return, no sudo from MCP, and loopback-only, read-only VNC. MCP screenshot `out` stays inside the project directory; CLI `--out` is deliberately unrestricted.
 
 Releases bump all `packages/*/package.json`, `Cargo.toml` and `bun.lock` together. `node scripts/check-release-versions.mjs [tag]` is the gate; only `packages/cli` is published. Publishing waits for `scripts/candidate-smoke.sh` to install and execute the exact artifacts in a clean Flutter container and on Apple silicon. Workflow dispatch publishes only when `confirm` exactly matches the release tag on `main`.

@@ -5,9 +5,13 @@ import type {
 import { z } from "zod";
 import {
   createAndroidSession,
+  createPhoneSession,
   destroyAndroidSession,
+  destroyPhoneSession,
   getAndroidSessionStatus,
+  getPhoneSessionStatus,
   teardownAndroidSession,
+  teardownPhoneSession,
 } from "@pickforge/lab-android";
 import {
   createBrowserSession,
@@ -34,6 +38,7 @@ import {
   type LocalSessionCreateRuntime,
   type LocalSessionDestroyRuntime,
   type LocalSessionLifecycle,
+  type LocalSessionRecipe,
   type LocalSessionStatusEntry,
   type LocalSessionStatusRuntime,
   type LocalSessionSummary,
@@ -138,6 +143,16 @@ function createRuntime(
         });
       },
     },
+    phone: {
+      create: () =>
+        createPhoneSession({
+          projectDir: ctx.projectDir,
+          registryEnv: ctx.env,
+          env: ctx.env,
+          signal: lifecycle.signal,
+          ...titled,
+        }),
+    },
   };
 }
 
@@ -148,12 +163,14 @@ function statusRuntime(ctx: ServerContext): LocalSessionStatusRuntime {
     android: {
       status: (id) => getAndroidSessionStatus(id, ctx.env, { env: ctx.env }),
     },
+    phone: { status: (id) => getPhoneSessionStatus(id, ctx.env) },
   };
 }
 
 function destroyRuntime(
   ctx: ServerContext,
   signal: AbortSignal,
+  onNote: (note: string) => void,
 ): LocalSessionDestroyRuntime {
   return {
     desktop: { destroy: (id) => destroyDesktopSession(id, ctx.env, { signal }) },
@@ -161,6 +178,7 @@ function destroyRuntime(
     android: {
       destroy: (id) => destroyAndroidSession(id, ctx.env, { env: ctx.env }, { signal }),
     },
+    phone: { destroy: (id) => destroyPhoneSession(id, ctx.env, { env: ctx.env, onNote }, { signal }) },
   };
 }
 
@@ -178,13 +196,17 @@ function reaperRuntime(ctx: ServerContext): LocalSessionTeardownRuntime {
       teardown: (id, finalize, options) =>
         teardownAndroidSession(id, ctx.env, { env: ctx.env }, finalize, options),
     },
+    phone: {
+      teardown: (id, finalize, options) =>
+        teardownPhoneSession(id, ctx.env, { env: ctx.env }, finalize, options),
+    },
   };
 }
 
 export async function createSessions(
   ctx: ServerContext,
   args: {
-    type?: "desktop" | "android" | "desktop+android" | "browser";
+    type?: LocalSessionRecipe;
     width?: number;
     height?: number;
     vnc?: boolean;
@@ -226,6 +248,7 @@ export async function recordCreatedSessionsEvidence(
   tool: "session_create" | "android_start",
 ): Promise<void> {
   for (const session of sessions) {
+    if (session.type === "phone") continue;
     await withMcpEvidence(
       ctx,
       {
@@ -297,10 +320,12 @@ function registerSessionCreateTool(
       title: "Create lab session",
       description:
         "Create an isolated lab session: a virtual desktop display (Xvfb), " +
-        "headed Chrome/Chromium browser, and/or an Android emulator. Defaults to type \"desktop\".",
+        "headed Chrome/Chromium browser, and/or an Android emulator. Defaults to type \"desktop\". " +
+        "Type \"phone\" takes the person's own paired phone: use the android_* tools with its session id, " +
+        "and destroy the session to give it back.",
       inputSchema: {
         type: z
-          .enum(["desktop", "android", "desktop+android", "browser"])
+          .enum(["desktop", "android", "desktop+android", "browser", "phone"])
           .optional()
           .describe('Session type (default "desktop")'),
         title: z.string().optional().describe(TITLE_DESCRIPTION),
@@ -431,13 +456,14 @@ function registerSessionDestroyTool(
     (args, extra) =>
       runTool(async () => {
         const records = await resolveDestroyTargets(ctx, args);
+        const notes: string[] = [];
         const { destroyed, errors } = await destroyLocalSessions(
           records,
-          destroyRuntime(ctx, extra.mcpReq.signal),
+          destroyRuntime(ctx, extra.mcpReq.signal, (note) => notes.push(note)),
           {
             env: ctx.env,
             signal: extra.mcpReq.signal,
-            aroundDestroy: (record, destroy) =>
+            aroundDestroy: (record, destroy) => record.type === "phone" ? destroy() :
               withMcpEvidence(
                 ctx,
                 {
@@ -453,7 +479,7 @@ function registerSessionDestroyTool(
               ).then(() => undefined),
           },
         );
-        return { data: { destroyed }, errors };
+        return { data: { destroyed, ...(notes.length === 0 ? {} : { notes }) }, errors };
       }),
   );
 }

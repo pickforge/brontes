@@ -6,8 +6,8 @@ import { identityIsAlive, isPidAlive } from "./proc.js";
 import { sessionDataDir, sessionInputClosedName, takeoverIdentityName, type SessionRecord } from "./session.js";
 
 const MARKER = "stopped.json";
-const SESSION_ID = /^(desk|andr|duo|brow)-[0-9a-f]{6,}$/;
-const SESSION_MARKER = /^\.((?:desk|andr|duo|brow)-[0-9a-f]{6,})\.(?:takeover-identity|input-closed)$/;
+const SESSION_ID = /^(desk|andr|duo|brow|phone)-[0-9a-f]{6,}$/;
+const SESSION_MARKER = /^\.((?:desk|andr|duo|brow|phone)-[0-9a-f]{6,})\.(?:takeover-identity|input-closed)$/;
 const LOG_FILE = /^[^.].*\.log$/;
 // Lease staging names: the takeover.ts staging file, writeFileAtomic's temp
 // for it, and the temp a lease renewal leaves.

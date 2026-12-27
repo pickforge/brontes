@@ -10,7 +10,7 @@ import { getSession, listSessions, type SessionRecord } from "./session.js";
  * record carries, not its declared `type`: a browser session owns a desktop
  * leg, so it satisfies the `desktop` capability as well as `browser`.
  */
-export type SessionCapability = "desktop" | "android" | "browser";
+export type SessionCapability = "desktop" | "android" | "browser" | "phone";
 
 /** Backwards-compatible alias for the capability a consumer resolves against. */
 export type RunnableSessionType = SessionCapability;
@@ -26,6 +26,8 @@ export function sessionHasCapability(
       return record.android !== undefined;
     case "browser":
       return record.browser !== undefined;
+    case "phone":
+      return record.phone !== undefined;
   }
 }
 
@@ -67,6 +69,9 @@ export async function findRunnableSession(
       );
     }
     return record;
+  }
+  if (capability === "phone") {
+    throw new Error(`Pass the phone session id; this ${opts.consumerLabel} never picks a phone by itself`);
   }
   let candidates = (await listSessions(env)).filter(
     (record) =>

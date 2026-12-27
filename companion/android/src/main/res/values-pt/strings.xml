@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">Brontes</string>
+    <string name="hands_description">Permite que seu computador pareado leia a tela e use este celular. O Brontes liga isto para uma tarefa e desliga no fim.</string>
+    <string name="not_paired">Ligue este celular ao computador com um cabo e rode “brontes-lab phone pair”.</string>
+    <string name="paired_with">Pareado com %1$s</string>
+    <string name="allow_control">Permitir controle</string>
+    <string name="car_mode">Modo carro</string>
+    <string name="car_mode_until">Modo carro até %1$s</string>
+    <string name="car_mode_warning">O celular fica aberto nesse tempo. Quem pegar nele consegue usar.</string>
+    <string name="turn_off">Desligar</string>
+    <string name="forget">Desparear</string>
+    <string name="forget_confirm">Desparear de %1$s?</string>
+    <string name="cancel">Cancelar</string>
+    <string name="pair_waiting">Esperando o computador…</string>
+    <string name="pair_question">Deixar “%1$s” usar este celular?</string>
+    <string name="pair_code">Confira se o computador mostra %1$s</string>
+    <string name="allow">Permitir</string>
+    <string name="not_now">Agora não</string>
+    <string name="ready">Pronto</string>
+    <string name="control_off">Controle desligado</string>
+    <string name="wants_phone">%1$s quer usar o celular</string>
+    <string name="unlock_first">Desbloqueie para continuar</string>
+    <string name="channel_link">Conexão</string>
+    <string name="channel_ask">Pedidos para desbloquear</string>
+    <string name="stop">Parar</string>
+    <string name="give_back">Devolver</string>
+    <string name="with_you">Com você</string>
+    <string name="finished">Pronto</string>
+    <string name="step_reading">Lendo a tela</string>
+    <string name="step_opening">Abrindo %1$s</string>
+    <string name="step_tapping">Tocando em “%1$s”</string>
+    <string name="step_tapping_plain">Tocando</string>
+    <string name="step_typing">Escrevendo</string>
+    <string name="step_scrolling">Rolando a tela</string>
+</resources>

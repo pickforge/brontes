@@ -15,7 +15,7 @@ import { identityIsAlive, isPidAlive, processIdentityMatches } from "./proc.js";
 import { awaitAutoCloseWatcherExit } from "./session-auto-close.js";
 import type { ContainmentScope } from "./containment.js";
 
-export type SessionType = "desktop" | "android" | "desktop+android" | "browser";
+export type SessionType = "desktop" | "android" | "desktop+android" | "browser" | "phone";
 export type SessionStatus = "starting" | "running" | "stopped" | "error";
 
 export interface DesktopSessionInfo {
@@ -94,6 +94,11 @@ export interface BrowserSessionInfo {
   egressProxy?: { scheme: "http" | "https" | "socks5"; host: string; port: number };
 }
 
+/** The owner's own phone, taken over the private network. */
+export interface PhoneSessionInfo {
+  device: string;
+}
+
 export interface SessionRecord {
   id: string;
   type: SessionType;
@@ -105,6 +110,7 @@ export interface SessionRecord {
   desktop?: DesktopSessionInfo;
   android?: AndroidSessionInfo;
   browser?: BrowserSessionInfo;
+  phone?: PhoneSessionInfo;
   meta?: Record<string, unknown>;
 }
 
@@ -116,6 +122,7 @@ export interface CreateSessionInput {
   desktop?: DesktopSessionInfo;
   android?: AndroidSessionInfo;
   browser?: BrowserSessionInfo;
+  phone?: PhoneSessionInfo;
   meta?: Record<string, unknown>;
 }
 
@@ -133,9 +140,10 @@ const ID_PREFIXES: Record<SessionType, string> = {
   android: "andr",
   "desktop+android": "duo",
   browser: "brow",
+  phone: "phone",
 };
 
-const SESSION_ID_PATTERN = /^(desk|andr|duo|brow)-[0-9a-f]{6,}$/;
+const SESSION_ID_PATTERN = /^(desk|andr|duo|brow|phone)-[0-9a-f]{6,}$/;
 const MAX_ID_ATTEMPTS = 5;
 
 function isValidSessionId(id: string): boolean {
@@ -216,10 +224,9 @@ export async function createSession(
     };
     // Retained directories and markers inside their horizon reserve IDs.
     if (isSessionIdReserved(record.id, env)) continue;
-    if (input.desktop !== undefined) record.desktop = input.desktop;
-    if (input.android !== undefined) record.android = input.android;
-    if (input.browser !== undefined) record.browser = input.browser;
-    if (input.meta !== undefined) record.meta = input.meta;
+    for (const key of ["desktop", "android", "browser", "phone", "meta"] as const) {
+      if (input[key] !== undefined) Object.assign(record, { [key]: input[key] });
+    }
     try {
       await fs.promises.writeFile(sessionPath(record.id, env), serialize(record), {
         encoding: "utf8",
@@ -326,6 +333,8 @@ export function isSessionProcessAlive(record: SessionRecord): boolean {
   if (record.type === "android") {
     return isAndroidProcessAlive(record.android);
   }
+  // A phone session has no local process that could have died.
+  if (record.type === "phone") return true;
   if (record.type === "browser") {
     const browser = record.browser;
     const desktop = record.desktop;

@@ -94,6 +94,7 @@ describe("session registry", () => {
       ["android", "andr"],
       ["desktop+android", "duo"],
       ["browser", "brow"],
+      ["phone", "phone"],
     ] as const) {
       const created = await createSession({ type, projectDir: "/proj" }, env);
       expect(created.id).toMatch(new RegExp(`^${prefix}-[0-9a-f]{16}$`));

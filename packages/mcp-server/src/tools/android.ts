@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,7 +10,6 @@ import {
   back,
   callSessionAndroidDaemon,
   clearLogcat,
-  compactUiTree,
   DEFAULT_COMPACT_MAX_CHARS,
   DEFAULT_RAW_MAX_CHARS,
   DEVICE_POSTURES,
@@ -24,7 +22,6 @@ import {
   home,
   installApk,
   launchApp,
-  limitRawUiTree,
   logcat,
   MAX_ANDROID_SEQUENCE_WAIT_MS,
   MAX_UI_TREE_MAX_CHARS,
@@ -88,13 +85,15 @@ import {
   progressReporter,
   recordCreatedSessionsEvidence,
 } from "./session.js";
+import { withPhoneSessions } from "./phone.js";
+import { observeUiTree, uiTreeReport, uiTreeText, type UiTreeArgs } from "./ui-tree.js";
 
 const targetArgs = {
   session: z
     .string()
     .min(1)
     .optional()
-    .describe("Android session id (default: the single running session)"),
+    .describe("Android or phone session id (default: the single running Android session, never a phone)"),
   serial: z
     .string()
     .min(1)
@@ -132,6 +131,13 @@ function targetData(target: AndroidTarget): Record<string, unknown> {
   }
   return data;
 }
+
+const confirmedArg = z
+  .string()
+  .min(1)
+  .max(128)
+  .optional()
+  .describe("Phone only: the confirmId of a needs_confirmation refusal, after the person said yes to that exact action");
 
 const waitReadySecondsArg = z
   .number()
@@ -745,6 +751,7 @@ function registerAndroidTool5(server: McpServer, ctx: ServerContext): void {
         ...targetArgs,
         x: z.number().int().nonnegative().describe("X coordinate"),
         y: z.number().int().nonnegative().describe("Y coordinate"),
+        confirmed: confirmedArg,
       },
     },
     (args, extra) =>
@@ -841,6 +848,7 @@ function registerAndroidSwipe(server: McpServer, ctx: ServerContext): void {
           .max(MAX_SWIPE_DURATION_MS)
           .optional()
           .describe("Gesture duration in milliseconds (device default 300)"),
+        confirmed: confirmedArg,
       },
     },
     (args) =>
@@ -876,7 +884,7 @@ function registerAndroidTool6(server: McpServer, ctx: ServerContext): void {
     "android_type",
     {
       title: "Android type",
-      description: "Type ASCII text into the focused field.",
+      description: "Type ASCII text into the focused field. A phone session accepts any text.",
       inputSchema: {
         ...targetArgs,
         text: z.string().min(1).describe("Text to type"),
@@ -1080,7 +1088,7 @@ export function invalidateAndroidDensityCache(
 async function readUiTree(
   target: AndroidTarget,
   ctx: ServerContext,
-  args: { raw?: boolean; maxChars?: number; accessibility?: boolean; known?: string },
+  args: UiTreeArgs,
   evidence: EvidenceOperationContext,
 ): Promise<ToolReport> {
   let xml: string;
@@ -1099,39 +1107,16 @@ async function readUiTree(
     density = await getScreenDensity({ serial: target.serial, env: ctx.env });
     writeCachedDensity(ctx, target.serial, density, gen);
   }
-  // Hash only the bounded, redacted observation. Always collect fresh evidence,
-  // even when the caller already has this exact tree and accessibility report.
-  const observation = args.raw
-    ? limitRawUiTree(redactSecrets(xml, { preserveXmlPasswordFlags: true }), args.maxChars)
-    : compactUiTree(xml, {
-        maxChars: args.maxChars,
-        redact: redactSecrets,
-        density,
-        accessibility: args.accessibility ?? true,
-      });
-  const raw = "xml" in observation;
-  const text = raw ? observation.xml : observation.tree;
+  const observation = observeUiTree(xml, density, args);
   const evidenceArtifact = await captureAndroidTextArtifact(
-    evidence, "android-ui-tree", text,
-    raw ? { format: "xml", preserveXmlPasswordFlags: true } : { format: "text" },
+    evidence, "android-ui-tree", uiTreeText(observation),
+    "xml" in observation ? { format: "xml", preserveXmlPasswordFlags: true } : { format: "text" },
   );
-  const summary = {
-    ...targetData(target),
-    format: raw ? "raw" : "compact",
-    density,
-  };
-  const digest = createHash("sha256").update(JSON.stringify([summary, observation])).digest("hex");
-  const data = {
-    ...summary, digest, truncated: observation.truncated,
-    ...(evidenceArtifact === undefined ? {} : { evidenceArtifact }),
-  };
-  if (args.known === digest) return { data: { ...data, unchanged: true } };
-  if (raw) return { data: { ...data, ...observation } };
-  const { tree, ...compact } = observation;
-  return {
-    data: { ...data, ...compact },
-    extraContent: [{ type: "text", text: tree }],
-  };
+  // Always collect fresh evidence, even when the caller already has this exact tree.
+  return uiTreeReport(observation, targetData(target), density, {
+    known: args.known,
+    extra: evidenceArtifact === undefined ? {} : { evidenceArtifact },
+  });
 }
 
 function registerAndroidTool9(server: McpServer, ctx: ServerContext): void {
@@ -1680,7 +1665,8 @@ function registerAndroidSequenceTool(server: McpServer, ctx: ServerContext): voi
   );
 }
 
-export function registerAndroidTools(server: McpServer, ctx: ServerContext): void {
+export function registerAndroidTools(mcpServer: McpServer, ctx: ServerContext): void {
+  const server = withPhoneSessions(mcpServer, ctx);
   registerAndroidTool1(server, ctx);
   registerAndroidTool2(server, ctx);
   registerAndroidTool3(server, ctx);

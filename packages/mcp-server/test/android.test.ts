@@ -1093,6 +1093,7 @@ process.exit(0);
     const tools = await lab.client.listTools();
     const tapTool = tools.tools.find((tool) => tool.name === "android_tap");
     expect(Object.keys((tapTool?.inputSchema as { properties?: Record<string, unknown> })?.properties ?? {}).sort()).toEqual([
+      "confirmed",
       "serial",
       "session",
       "x",

@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { PhoneError } from "@pickforge/lab-android";
 import {
   holdSessionUse,
   resolveRunnableSession,
@@ -48,6 +49,11 @@ export function parseSignedIntArg(value: string, label: string): number {
   return Number(value);
 }
 
+/** The code, and what a refused phone action needs next. Checked by name to keep lab-android out of the hot paths. */
+export function errorData(error: unknown): Record<string, unknown> {
+  return error instanceof Error && error.name === "PhoneError" ? (error as PhoneError).data : {};
+}
+
 export async function runReported(
   opts: { json?: boolean },
   fn: () => Promise<CommandResult>,
@@ -57,6 +63,7 @@ export async function runReported(
     result = await fn();
   } catch (error) {
     result = {
+      data: errorData(error),
       errors: [error instanceof Error ? error.message : String(error)],
     };
   }

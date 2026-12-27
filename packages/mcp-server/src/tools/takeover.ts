@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { screenshot } from "@pickforge/lab-android";
+import { isPhoneSessionId, screenshot } from "@pickforge/lab-android";
 import {
   captureRunArtifact,
   captureToTarget,
@@ -26,13 +26,14 @@ import {
 } from "../context.js";
 import { withMcpEvidence, type EvidenceOperationContext } from "../evidence.js";
 import { captureDesktopScreenshot } from "./desktop.js";
+import { phoneTakeoverRequest, phoneTakeoverStatus, phoneTakeoverWait } from "./phone.js";
 
 const sessionArg = {
   session: z
     .string()
     .min(1)
     .optional()
-    .describe("Desktop-capable or Android session id (default: the single running session)"),
+    .describe("Desktop-capable, Android or phone session id (default: the single running session, never a phone)"),
 };
 
 async function resolveTakeoverSession(
@@ -136,6 +137,9 @@ function registerWaitTool(server: McpServer, ctx: ServerContext): void {
       timeoutMs: timeoutArg,
     },
   }, (args, extra) => runTool(async () => {
+    if (isPhoneSessionId(args.session)) {
+      return phoneTakeoverWait(ctx, args.session, args.timeoutMs ?? 600_000, extra.mcpReq.signal);
+    }
     const record = await resolveTakeoverSession(ctx, args.session);
     return withMcpEvidence(ctx, {
       sessionId: record.id,
@@ -224,6 +228,7 @@ function registerRequestTool(server: McpServer, ctx: ServerContext): void {
       timeoutMs: timeoutArg,
     },
   }, (args, extra) => runTool(async () => {
+    if (isPhoneSessionId(args.session)) return phoneTakeoverRequest();
     const record = await resolveTakeoverSession(ctx, args.session);
     return withMcpEvidence(ctx, {
       sessionId: record.id, tool: "takeover_requested",
@@ -265,6 +270,7 @@ export function registerTakeoverTools(server: McpServer, ctx: ServerContext): vo
     },
     (args) =>
       runTool(async () => {
+        if (isPhoneSessionId(args.session)) return phoneTakeoverStatus(ctx, args.session);
         const record = await resolveTakeoverSession(ctx, args.session);
         const status = await getTakeoverStatus(record.id, ctx.env);
         const data: Record<string, unknown> = {

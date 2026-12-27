@@ -933,6 +933,7 @@ pickforge-lab agents add --name my-agent --mcp-command "pickforge-lab mcp serve"
 | Takeover | `takeover status [--session <id>]`, `takeover wait [--session <id>] [--timeout <ms>]` |
 | Desktop | `desktop windows`, `desktop focus --id <id>` / `--name <name>`, `desktop launch <cmd>`, `desktop exec <cmd>`, `desktop env`, `desktop screenshot`, `desktop wait`, `desktop click <x> <y>`, `desktop move <x> <y>`, `desktop scroll <deltaX> <deltaY>`, `desktop drag <fromX> <fromY> <toX> <toY>`, `desktop double-click <x> <y>`, `desktop type <text>`, `desktop key <keys>` |
 | Android | `android start`, `android install-apk <apk> [--wait-ready <s>]`, `android launch-app <pkg> [--wait-ready <s>]`, `android screenshot`, `android tap <x> <y>`, `android swipe <x1> <y1> <x2> <y2> [durationMs]`, `android type <text>`, `android back`, `android home`, `android ui-tree`, `android logcat`, `android adb [args...]` |
+| Phone | `phone pair --serial <serial> [--apk <path>]`, `phone status`, `phone stop`, `phone forget` ([your own phone](docs/phone-control.md)) |
 | Artifacts | `artifacts list`, `artifacts open <runId>`, `artifacts report [runId]` (shareable HTML path and size; JSON includes `shareReportPath`, `shareReportBytes`, `reportPath`, `outcome`, `device`), `artifacts export [runId]` (glyph frames, pointer track, optional `--video` slideshow) |
 | Agents | `agents list`, `agents install <agent> [--browser]`, `agents link <agent> [--browser]`, `agents unlink <agent>`, `agents doctor`, `agents add` |
 | Browser | `browser devtools-mcp`, `profile list`, `profile delete <name> [--yes]` |
@@ -940,7 +941,8 @@ pickforge-lab agents add --name my-agent --mcp-command "pickforge-lab mcp serve"
 | Update | `update [--check]` |
 
 Session types: `desktop` (Xvfb, optional VNC), `android` (dedicated AVD emulator),
-`desktop+android`, and `browser` (isolated headed browser). Most
+`desktop+android`, `browser` (isolated headed browser), and `phone` (experimental: your
+[own Android phone](docs/phone-control.md), taken for a task and given back). Most
 commands accept `--json` and `--project-dir`.
 
 **Android sessions:** boot from saved AVD state when present (`bootMode`: `warm`, `cold`,
@@ -1102,7 +1104,8 @@ Profiles reduce the catalog size. They do not restrict access to devices.
   covers only the returned view, so changes beyond a truncation limit can go unseen.
   Omit `known` to receive the full response again. The digest is specific to MCP.
   CLI `android ui-tree` also supports compact output by default, `density`,
-  truncation metadata, `--raw`, and `--max-chars`.
+  truncation metadata, `--raw`, and `--max-chars`. The input, screenshot, UI tree and
+  launch tools also work with the id of a [phone session](docs/phone-control.md).
 - **Artifacts:** `artifact_list`, `artifact_report`.
 - **Takeover:** `request_takeover` (prompts the human via the native viewer),
   `takeover_status` (checks active human control), `takeover_wait` (waits for return and

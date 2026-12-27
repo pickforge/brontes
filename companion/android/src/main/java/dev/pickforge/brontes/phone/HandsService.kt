@@ -1,0 +1,535 @@
+package dev.pickforge.brontes.phone
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.accessibilityservice.GestureDescription.StrokeDescription
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Base64
+import android.view.Display
+import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.UUID
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+
+/** Reads and touches the screen. Android runs it only while an agent has the phone. */
+class HandsService : AccessibilityService() {
+    private lateinit var overlay: Overlay
+    private val control get() = phone.control
+
+    override fun onServiceConnected() {
+        gone = CompletableFuture()
+        overlay = Overlay(this, control)
+        // An agent only gets the phone after the border is on the screen.
+        val waiting = ready
+        overlay.show { waiting.complete(this) }
+    }
+
+    override fun onDestroy() {
+        val left = ready
+        ready = CompletableFuture()
+        left.cancel(false) // Whoever still waits for this service stops waiting.
+        gone.complete(Unit)
+        if (::overlay.isInitialized) overlay.remove()
+        super.onDestroy()
+    }
+
+    override fun onInterrupt() = Unit
+
+    /** A blocked app must never find the service on, so leaving is faster than answering the PC. */
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        val pkg = event.packageName?.toString()
+        val shown = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (shown && pkg != null && blocked(pkg)) control.release()
+        synchronized(screen) {
+            lastChange = SystemClock.elapsedRealtime()
+            if (shown) lastShown = pkg
+            screen.notifyAll()
+        }
+    }
+
+    private val screen = Object()
+    private var lastChange = 0L
+    private var lastShown: String? = null
+
+    /**
+     * Asking a window for its content while its app starts holds the start up for five seconds. So wait
+     * for Android's events, and ask once no window has changed for a moment.
+     */
+    private fun awaitQuiet(timeoutMs: Long, ready: () -> Boolean = { true }): Boolean {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        synchronized(screen) {
+            while (true) {
+                val now = SystemClock.elapsedRealtime()
+                val quiet = lastChange + QUIET_MS - now
+                if (quiet <= 0 && ready()) return true
+                if (now >= end) return false
+                screen.wait((if (quiet > 0) minOf(quiet, end - now) else end - now).coerceAtLeast(1))
+            }
+        }
+    }
+
+    private var readUntil = 0L
+
+    /** Android waits up to five seconds for each view of an app that does not answer. */
+    fun startReading() { readUntil = SystemClock.elapsedRealtime() + READ_MS }
+
+    private fun checkTime() {
+        if (SystemClock.elapsedRealtime() > readUntil) throw Refusal("app_not_responding", "The app on the screen does not answer. Wait a moment and read it again.")
+    }
+
+    fun step(text: String) = overlay.step(text)
+
+    // --- Reading ---
+
+    fun tree(session: String): JSONObject {
+        requireOpenScreen(session)
+        val xml = StringBuilder("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">")
+        var left = MAX_NODES
+        // The keys are noise, unless the keyboard shows something that covers the app.
+        val covered = front()?.root?.isVisibleToUser != true
+        for (window in appWindows().filter { covered || it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }) {
+            window.root?.let { left = write(it, 0, xml, left, Guard.mentionsCode(readAll(it))) }
+        }
+        xml.append("</hierarchy>")
+        return JSONObject().put("xml", xml.toString())
+            .put("density", resources.displayMetrics.densityDpi)
+            .put("package", front()?.root?.packageName ?: JSONObject.NULL)
+    }
+
+    private fun write(node: AccessibilityNodeInfo, index: Int, out: StringBuilder, budget: Int, nearCode: Boolean): Int {
+        checkTime()
+        if (budget <= 0 || !node.isVisibleToUser) return budget
+        fun attr(name: String, value: Any?) = out.append(' ').append(name).append("=\"").append(escape(value?.toString().orEmpty())).append('"')
+        out.append("<node")
+        attr("index", index)
+        attr("text", if (isSecret(node)) "" else node.text?.toString()?.let { Guard.hideCode(it, nearCode) })
+        attr("hint", node.hintText)
+        attr("resource-id", node.viewIdResourceName)
+        attr("class", node.className)
+        attr("package", node.packageName)
+        attr("content-desc", node.contentDescription?.toString()?.let { Guard.hideCode(it, nearCode) })
+        attr("checkable", node.isCheckable)
+        @Suppress("DEPRECATION") // Its replacement needs Android 16.
+        attr("checked", node.isChecked)
+        attr("clickable", node.isClickable)
+        attr("enabled", node.isEnabled)
+        attr("focusable", node.isFocusable)
+        attr("focused", node.isFocused)
+        attr("scrollable", node.isScrollable)
+        attr("long-clickable", node.isLongClickable)
+        attr("password", node.isPassword)
+        attr("selected", node.isSelected)
+        val box = node.box()
+        attr("bounds", "[${box.left},${box.top}][${box.right},${box.bottom}]")
+        out.append('>')
+        var left = budget - 1
+        for (i in 0 until node.childCount) node.getChild(i)?.let { left = write(it, i, out, left, nearCode) }
+        out.append("</node>")
+        return left
+    }
+
+    fun screenshot(session: String): JSONObject {
+        requireOpenScreen(session)
+        val shot = try {
+            capture { done -> takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, done) }
+        } catch (failure: CaptureFailed) {
+            if (failure.code != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) throw failure
+            SystemClock.sleep(SCREENSHOT_INTERVAL_MS)
+            capture { done -> takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, done) }
+        }
+        val png = ByteArrayOutputStream()
+        val size = shot.hardwareBuffer.use { buffer ->
+            val bitmap = checkNotNull(Bitmap.wrapHardwareBuffer(buffer, shot.colorSpace)).copy(Bitmap.Config.ARGB_8888, false)
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, png)
+            bitmap.width to bitmap.height
+        }
+        control.requireAgent(session)
+        return JSONObject().put("png", Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP)).put("width", size.first).put("height", size.second)
+    }
+
+    // --- Acting ---
+
+    fun tap(session: String, x: Int, y: Int, confirmed: String?) {
+        requireOpenScreen(session)
+        val target = reach(x, y)
+        permit(session, target, "tap", confirmed)
+        val name = target.label.lines().first()
+        step(if (name.isEmpty()) getString(R.string.step_tapping_plain) else getString(R.string.step_tapping, name.take(40)))
+        stroke(session, x, y, x, y, TAP_MS)
+    }
+
+    fun swipe(session: String, from: Pair<Int, Int>, to: Pair<Int, Int>, durationMs: Long, confirmed: String?) {
+        requireOpenScreen(session)
+        val target = reach(from.first, from.second)
+        val slop = 3 * ViewConfiguration.get(this).scaledTouchSlop
+        val action = Guard.gesture(to.first - from.first, to.second - from.second, slop, durationMs, target.inList, target.keeps(to))
+        permit(session, target, action, confirmed)
+        step(getString(R.string.step_scrolling))
+        stroke(session, from.first, from.second, to.first, to.second, durationMs)
+    }
+
+    /** What is under a point right now, with our own capsule out of the way. */
+    private fun reach(x: Int, y: Int): Target {
+        overlay.makeWay(x, y)
+        clearCache()
+        val target = targetAt(x, y)
+        if (target.keyboard) focusedField()?.let(::refuseSecret)
+        return target
+    }
+
+    fun type(session: String, text: String) {
+        requireOpenScreen(session)
+        val field = requirePlainField()
+        step(getString(R.string.step_typing))
+        val old = if (field.isShowingHintText) "" else field.text?.toString().orEmpty()
+        val start = field.textSelectionStart.takeIf { it in 0..old.length } ?: old.length
+        val end = field.textSelectionEnd.takeIf { it in start..old.length } ?: start
+        val next = old.replaceRange(start, end, text)
+        control.requireAgent(session)
+        val done = field.performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT,
+            Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next) },
+        )
+        if (!done) throw Refusal("no_text_field", "This field does not take text from Brontes.")
+        val cursor = start + text.length
+        field.performAction(
+            AccessibilityNodeInfo.ACTION_SET_SELECTION,
+            Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor)
+            },
+        )
+    }
+
+    /** Leaving a protected screen is always possible. */
+    fun global(session: String, action: Int) {
+        control.requireAgent(session)
+        performGlobalAction(action)
+    }
+
+    fun launch(session: String, pkg: String, activity: String?) {
+        control.requireAgent(session)
+        val intent = packageManager.getLaunchIntentForPackage(pkg) ?: throw Refusal("app_not_found", "No app with a screen has the package name $pkg.")
+        if (pkg == packageName) throw Refusal("protected_window", "Only the person can use the Brontes app.")
+        if (blocked(pkg)) throw blockedApp(session)
+        if (activity != null) intent.setClassName(pkg, if (activity.startsWith(".")) pkg + activity else activity)
+        step(getString(R.string.step_opening, label(pkg)))
+        val open = front()?.root?.packageName == pkg
+        synchronized(screen) { lastShown = null }
+        try {
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            throw Refusal("app_not_found", "Android could not open this screen.")
+        }
+        // An app that is already open may have nothing new to show.
+        val shown = awaitQuiet(if (open) SETTLE_MS else LAUNCH_MS) { lastShown == pkg }
+        control.requireAgent(session)
+        if (!shown && !open) throw Refusal("app_not_open", "The app did not come to the front. Read the screen.")
+    }
+
+    /**
+     * Android 17 lets a running gesture finish after a person touches the screen, so every stroke is
+     * cut into short parts and control is checked between them.
+     */
+    private fun stroke(session: String, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long) {
+        val parts = ((durationMs + PART_MS - 1) / PART_MS).toInt().coerceAtLeast(1)
+        val at = { part: Int -> (x1 + (x2 - x1) * part / parts.toFloat()) to (y1 + (y2 - y1) * part / parts.toFloat()) }
+        var last: StrokeDescription? = null
+        for (part in 0 until parts) {
+            try {
+                control.requireAgent(session)
+            } catch (refusal: Refusal) {
+                last?.let { lift(it, at(part)) }
+                throw refusal
+            }
+            val next = extend(last, at(part), at(part + 1), durationMs / parts, more = part < parts - 1)
+            if (!send(next)) {
+                // Android cancels our gesture when a finger lands, sometimes without reporting the touch.
+                control.humanTouched()
+                control.requireAgent(session)
+            }
+            last = next
+        }
+    }
+
+    private fun extend(last: StrokeDescription?, from: Pair<Float, Float>, to: Pair<Float, Float>, ms: Long, more: Boolean): StrokeDescription {
+        val path = Path().apply { moveTo(from.first, from.second); if (to != from) lineTo(to.first, to.second) }
+        val length = ms.coerceAtLeast(1)
+        return last?.continueStroke(path, 0, length, more) ?: StrokeDescription(path, 0, length, more)
+    }
+
+    /** Takes the agent's finger off. Android may have done it already and then never answers. */
+    private fun lift(last: StrokeDescription, at: Pair<Float, Float>) {
+        dispatchGesture(GestureDescription.Builder().addStroke(extend(last, at, at, 1, more = false)).build(), null, null)
+    }
+
+    private fun send(stroke: StrokeDescription): Boolean {
+        val result = CompletableFuture<Boolean>()
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gesture: GestureDescription) { result.complete(true) }
+            override fun onCancelled(gesture: GestureDescription) { result.complete(false) }
+        }
+        if (!dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), callback, null)) return false
+        return runCatching { result.get(stroke.duration + 2_000, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+    }
+
+    // --- Guards ---
+
+    private class Target(val label: String, val viewId: String, val app: String, val place: String, val keyboard: Boolean, val inList: Boolean, val field: Boolean, val screen: String, val box: Rect?, val large: Boolean) {
+        /** A map or a canvas is one big control without a name. Moving inside it is only moving. */
+        fun keeps(point: Pair<Int, Int>) = box?.contains(point.first, point.second) == true && !(large && label.isEmpty())
+    }
+
+    /** What the person was asked about. A yes counts only for exactly this. */
+    private data class Question(val action: String, val place: String, val label: String, val screen: Int)
+
+    private class Pending(val id: String, val question: Question, val until: Long)
+
+    private var pending: Pending? = null
+
+    private fun permit(session: String, target: Target, action: String, confirmed: String?) {
+        val asked = pending
+        pending = null
+        if (target.field && action == "tap") return // Only moves the focus. Typing has its own check.
+        val verdict = Guard.control(target.label, target.viewId, target.screen, target.inList)
+        if (verdict == Guard.Verdict.REFUSE_PAYMENT) throw Refusal("payment_refused", "Brontes does not pay, buy or subscribe.")
+        if (isHarmless(action, verdict, target)) return
+        val question = Question(action, target.place, target.label, screenHash())
+        val now = SystemClock.elapsedRealtime()
+        if (asked != null && asked.id == confirmed && asked.question == question && asked.until > now) return
+        val next = Pending(UUID.randomUUID().toString(), question, now + CONFIRM_MS)
+        control.requireAgent(session)
+        pending = next
+        throw Refusal(
+            "needs_confirmation", "Ask the person before this action.",
+            mapOf("label" to target.label, "app" to target.app, "confirmId" to next.id),
+        )
+    }
+
+    private fun isHarmless(action: String, verdict: Guard.Verdict, target: Target) = when (action) {
+        "tap" -> verdict == Guard.Verdict.ALLOW
+        "press" -> false // Opens menus that no label announces.
+        "scroll" -> true
+        // Swiping a list row sideways usually deletes or archives it. Elsewhere only a control that says so matters.
+        else -> !target.inList && (verdict == Guard.Verdict.ALLOW || target.label.isEmpty())
+    }
+
+    private fun requireOpenScreen(session: String) {
+        awaitKnownScreen(session)
+        val shown = appWindows()
+        if (shown.any { window -> window.root?.packageName?.toString()?.let(::blocked) == true }) throw blockedApp(session)
+        // The switches that hold the agent back live there.
+        if (shown.any { it.root?.packageName == packageName }) throw Refusal("protected_window", "Only the person can use the Brontes app. Open another app.")
+        if (shown.any { Guard.purchaseWindow(it.title?.toString().orEmpty()) }) throw Refusal("payment_refused", "A purchase is open. Brontes does not pay, buy or subscribe.")
+        if (shown.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.any(::isProtected)) {
+            throw Refusal("protected_window", "This app hides its screen. Brontes respects that.")
+        }
+    }
+
+    /** While apps change places Android cannot say which one is in front. No guard works then, so nothing else may. */
+    private fun awaitKnownScreen(session: String) {
+        awaitQuiet(SETTLE_MS)
+        val start = SystemClock.elapsedRealtime()
+        while (true) {
+            control.requireAgent(session)
+            clearCache() // On a busy phone the cached screen lags behind the real one.
+            val apps = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            val known = apps.isNotEmpty() && apps.all { it.root?.packageName != null }
+            val waited = SystemClock.elapsedRealtime() - start
+            // A keyboard or a dialog may cover the whole app and stay there.
+            if (known && (waited > COVERED_MS || front()?.root?.isVisibleToUser == true)) return
+            if (waited > SCREEN_MS) throw Refusal("protected_window", "Android does not say which app is open. Go home or open another app.")
+            SystemClock.sleep(60)
+        }
+    }
+
+    private fun blockedApp(session: String): Refusal {
+        control.release(session)
+        return Refusal("blocked_app", "Brontes does not use bank, wallet, password or authenticator apps. The phone was given back.")
+    }
+
+    /** Android refuses to picture a protected window. That refusal is the only public way to learn about it. */
+    private fun isProtected(window: AccessibilityWindowInfo): Boolean {
+        repeat(3) {
+            val error = try {
+                capture { done -> takeScreenshotOfWindow(window.id, mainExecutor, done) }.hardwareBuffer.close()
+                0
+            } catch (failure: CaptureFailed) {
+                failure.code
+            } catch (_: TimeoutException) {
+                ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR
+            }
+            when (error) {
+                0 -> return false
+                ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> return true
+                ERROR_TAKE_SCREENSHOT_INVALID_WINDOW -> return false
+                // An app can protect a window it already shows, so an earlier answer is no answer.
+                ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> SystemClock.sleep(SCREENSHOT_INTERVAL_MS)
+            }
+        }
+        return true
+    }
+
+    private fun focusedField() = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+
+    private fun requirePlainField(): AccessibilityNodeInfo {
+        val field = focusedField() ?: throw Refusal("no_text_field", "No text field has the focus. Tap one first.")
+        refuseSecret(field)
+        return field
+    }
+
+    private fun refuseSecret(field: AccessibilityNodeInfo) {
+        if (isSecret(field)) throw Refusal("sensitive_field", "This field takes a password, a code or a card. Only the person can fill it in.")
+    }
+
+    private fun isSecret(node: AccessibilityNodeInfo): Boolean {
+        if (node.isPassword || !node.isEditable) return node.isPassword
+        val names = listOf(node.labeledBy?.text, node.hintText, node.contentDescription, node.viewIdResourceName)
+        return Guard.secretField(false, *names.map { it?.toString().orEmpty() }.toTypedArray())
+    }
+
+    private fun targetAt(x: Int, y: Int): Target {
+        val window = windows.sortedByDescending { it.layer }.firstOrNull { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && Rect().also(it::getBoundsInScreen).contains(x, y) }
+        val root = window?.root
+        val path = root?.let { touched(it, x, y) }.orEmpty()
+        val control = path.firstOrNull(::isControl)
+        val app = root?.packageName?.toString().orEmpty()
+        return Target(
+            label = control?.let(::name).orEmpty(), viewId = control?.viewIdResourceName.orEmpty(), app = label(app),
+            // Without a control only the point itself says what the person agreed to.
+            place = if (control == null) "$app $x,$y" else "$app ${control.viewIdResourceName} ${control.box().flattenToString()}",
+            keyboard = window?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+            inList = path.any { (it.collectionInfo?.rowCount ?: 0) != 0 || it.collectionItemInfo != null },
+            field = control?.isEditable == true, screen = root?.let(::readAll).orEmpty(),
+            box = control?.box(), large = control != null && control.box().height() > resources.displayMetrics.heightPixels / 3,
+        )
+    }
+
+    private fun isControl(node: AccessibilityNodeInfo) = node.isClickable || node.isLongClickable || node.isCheckable || node.isEditable
+
+    /**
+     * The nodes under a point, innermost first, ending in the control that gets the touch. A see-through
+     * layer on top has no control, so the search goes on behind it, as the touch does.
+     */
+    private fun touched(node: AccessibilityNodeInfo, x: Int, y: Int): List<AccessibilityNodeInfo> {
+        checkTime()
+        if (!node.isVisibleToUser || !node.box().contains(x, y)) return emptyList()
+        var plain = emptyList<AccessibilityNodeInfo>()
+        for (i in node.childCount - 1 downTo 0) {
+            val found = node.getChild(i)?.let { touched(it, x, y) }.orEmpty()
+            if (found.any(::isControl)) return found + node
+            if (plain.isEmpty()) plain = found
+        }
+        return plain + node
+    }
+
+    /** What a person reads on a control: its own words, or those of its plain children. */
+    private fun name(node: AccessibilityNodeInfo): String {
+        val own = node.contentDescription ?: node.text ?: node.hintText
+        if (!own.isNullOrBlank()) return own.toString().trim()
+        return (0 until node.childCount).mapNotNull(node::getChild).filter { !it.isClickable }.map(::name).filter { it.isNotEmpty() }.joinToString("\n")
+    }
+
+    private fun screenHash() = front()?.root?.let(::readAll).orEmpty().hashCode()
+
+    private fun readAll(root: AccessibilityNodeInfo): String {
+        val seen = StringBuilder()
+        fun read(node: AccessibilityNodeInfo) {
+            checkTime()
+            if (!node.isVisibleToUser) return
+            for (words in listOf(node.text, node.contentDescription)) if (!words.isNullOrEmpty()) seen.append(words).append('\n')
+            for (i in 0 until node.childCount) node.getChild(i)?.let(::read)
+        }
+        read(root)
+        return seen.toString()
+    }
+
+    private fun appWindows() = windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+
+    private fun front() = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.let { all -> all.firstOrNull { it.isActive } ?: all.maxByOrNull { it.layer } }
+
+    private fun blocked(pkg: String) = pkg != packageName && Guard.blockedApp(pkg, label(pkg))
+
+    private fun label(pkg: String): String =
+        runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+
+    private class CaptureFailed(val code: Int) : Exception()
+
+    private fun capture(start: (TakeScreenshotCallback) -> Unit): ScreenshotResult {
+        val result = CompletableFuture<ScreenshotResult>()
+        start(object : TakeScreenshotCallback {
+            override fun onSuccess(screenshot: ScreenshotResult) { result.complete(screenshot) }
+            override fun onFailure(errorCode: Int) { result.completeExceptionally(CaptureFailed(errorCode)) }
+        })
+        return try {
+            result.get(5, TimeUnit.SECONDS)
+        } catch (error: ExecutionException) {
+            throw error.cause ?: error
+        }
+    }
+
+    companion object {
+        private const val MAX_NODES = 5_000
+        private const val TAP_MS = 60L
+        private const val PART_MS = 150L
+        private const val SCREEN_MS = 3_000L
+        private const val COVERED_MS = 700L
+        private const val LAUNCH_MS = 10_000L
+        private const val READ_MS = 8_000L
+        private const val QUIET_MS = 250L
+        private const val SETTLE_MS = 1_500L
+        private const val CONFIRM_MS = 120_000L
+        private const val SCREENSHOT_INTERVAL_MS = 350L
+
+        @Volatile private var ready = CompletableFuture<HandsService>()
+
+        /** Completes when Android has stopped the service. */
+        @Volatile private var gone: CompletableFuture<Unit> = CompletableFuture.completedFuture(Unit)
+
+        /** Taking the phone right after a release must not find the service that is still leaving. */
+        fun awaitGone() { runCatching { gone.get(3, TimeUnit.SECONDS) } }
+
+        fun awaitReady(): HandsService? = try {
+            ready.get(5, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            null
+        } catch (_: CancellationException) {
+            null
+        }
+
+        private fun open() = ready.takeIf { it.isDone && !it.isCancelled }?.getNow(null)
+
+        fun current(): HandsService = open() ?: throw Refusal("phone_not_ready", "The accessibility service stopped. Take the phone again.")
+
+        fun redraw() { open()?.overlay?.draw() }
+
+        fun finish() { open()?.overlay?.remove() }
+
+        private fun AccessibilityNodeInfo.box() = Rect().also(::getBoundsInScreen)
+
+        private fun escape(raw: String) = buildString(raw.length) {
+            for (c in raw) when {
+                c == '&' -> append("&amp;")
+                c == '<' -> append("&lt;")
+                c == '>' -> append("&gt;")
+                c == '"' -> append("&quot;")
+                c == '\n' -> append("&#10;")
+                c < ' ' -> append(' ')
+                else -> append(c)
+            }
+        }
+    }
+}

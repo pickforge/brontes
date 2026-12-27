@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { checkHumanLeaseBusy, getTakeoverStatus, resolveDesktopCapableSession } from "@pickforge/lab-core";
+import { dropEndedPhoneSession, getPhoneTakeover, isPhoneSessionId, waitForPhoneReturn } from "@pickforge/lab-android";
+import { checkHumanLeaseBusy, getSession, getTakeoverStatus, resolveDesktopCapableSession } from "@pickforge/lab-core";
 import { runTakeoverWatchdogLoop } from "@pickforge/lab-desktop-linux";
 import {
   parseIntArg,
@@ -13,9 +14,35 @@ export interface TakeoverStatusOptions extends BaseCliOptions {
   session?: string;
 }
 
+async function assertSession(id: string): Promise<void> {
+  if (await getSession(id) === undefined) throw new Error(`Session not found: ${id}`);
+}
+
+async function phoneTakeoverStatus(id: string): Promise<CommandResult> {
+  await assertSession(id);
+  const state = await getPhoneTakeover(id);
+  const holder = { none: "no longer has the phone", agent: "is agent-active", human: "is under human control" }[state.control];
+  return { data: { sessionId: id, ...state }, lines: [`session ${id} ${holder}`] };
+}
+
+/** The phone itself knows when the person gives it back. No screenshot is taken, as nothing of a phone is kept. */
+async function phoneTakeoverWait(id: string, timeoutMs: number): Promise<CommandResult> {
+  await assertSession(id);
+  const startedAt = Date.now();
+  const returned = await waitForPhoneReturn(id, { timeoutMs }).catch(async (error: unknown) => {
+    await dropEndedPhoneSession(id, process.env, error);
+    throw error;
+  });
+  const data = { sessionId: id, outcome: returned ? "returned" : "timeout", waitedMs: Date.now() - startedAt, screenshot: null };
+  return returned
+    ? { data, lines: [`session ${id} is back under agent control`] }
+    : { data, errors: [`session ${id} is still under human control after ${timeoutMs} ms`] };
+}
+
 export async function takeoverStatus(
   opts: TakeoverStatusOptions,
 ): Promise<CommandResult> {
+  if (isPhoneSessionId(opts.session)) return phoneTakeoverStatus(opts.session);
   const record = await resolveDesktopCapableSession(opts.session, {
     projectDir: resolveProjectDir(opts),
   });
@@ -52,10 +79,11 @@ export interface TakeoverWaitOptions extends TakeoverStatusOptions {
 
 /** Block until no human lease is active, so an agent resumes when control returns. */
 export async function takeoverWait(opts: TakeoverWaitOptions): Promise<CommandResult> {
+  const timeoutMs = opts.timeout === undefined ? 600_000 : parseIntArg(opts.timeout, "--timeout");
+  if (isPhoneSessionId(opts.session)) return phoneTakeoverWait(opts.session, timeoutMs);
   const record = await resolveDesktopCapableSession(opts.session, {
     projectDir: resolveProjectDir(opts),
   });
-  const timeoutMs = opts.timeout === undefined ? 600_000 : parseIntArg(opts.timeout, "--timeout");
   const deadline = Date.now() + timeoutMs;
   let since: number | undefined;
   let gap = 25;
