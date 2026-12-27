@@ -1,7 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PHONE_TOKEN, startFakePhone, writePairing, type FakePhone } from "../../android/test/fake-phone.js";
+import {
+  runAndroidBack, runAndroidHome, runAndroidLaunchApp, runAndroidScreenshot, runAndroidSwipe, runAndroidTap,
+  runAndroidType, runAndroidUiTree,
+} from "../src/commands/android.js";
+import { runPhoneForget, runPhonePair, runPhoneStatus, runPhoneStop } from "../src/commands/phone.js";
+import { runSessionDestroy, runSessionStatus } from "../src/commands/session.js";
+import { runTakeoverStatus, runTakeoverWait } from "../src/commands/takeover.js";
 import { adbLogLines, fakeAdbEnv, makeProjectDir, MINI_PNG, parseJson, runCli } from "./commands-harness.js";
 
 let phone: FakePhone;
@@ -16,7 +23,11 @@ beforeEach(async () => {
   writePairing(env.PICKFORGE_HOME!, phone);
 });
 
-afterEach(() => phone.close());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  return phone.close();
+});
 
 const cli = async (...args: string[]) => {
   const result = await runCli([...args, "--json"], env, projectDir);
@@ -78,4 +89,77 @@ it("forgets a phone that no longer answers", async () => {
   expect(await cli("phone", "forget")).toMatchObject({ ok: true, forgotten: true, note: expect.any(String) });
   expect(fs.existsSync(path.join(env.PICKFORGE_HOME!, "phone.json"))).toBe(false);
   expect(await cli("session", "create", "--type", "phone")).toMatchObject({ ok: false, code: "not_paired" });
+}, 60_000);
+
+/** Runs a command here and returns its exit code and the lines a person reads. */
+async function read(run: () => Promise<number>): Promise<{ code: number; text: string }> {
+  const lines: string[] = [];
+  for (const stream of ["log", "error"] as const) {
+    vi.spyOn(console, stream).mockImplementation((...parts: unknown[]) => void lines.push(parts.join(" ")));
+  }
+  const code = await run();
+  vi.restoreAllMocks();
+  const text = lines.join("\n");
+  expect(text).not.toContain(PHONE_TOKEN);
+  return { code, text };
+}
+
+it("tells a person in plain words what the phone did", async () => {
+  const id = (await cli("session", "create", "--type", "phone")).sessions[0].id;
+  for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+  phone.on.tree = () => ({ xml: '<hierarchy><node text="Hello" bounds="[0,0][9,9]" /></hierarchy>', density: 420, package: "com.example" });
+  phone.on.screenshot = () => ({ png: MINI_PNG.toString("base64"), width: 1, height: 1 });
+  const target = { session: id };
+  const steps: Array<[() => Promise<number>, string]> = [
+    [() => runPhoneStatus({}), `Pixel Test: taken by ${id} (control: agent), control allowed, unlocked`],
+    [() => runAndroidLaunchApp("com.example", { ...target, activity: ".Main" }), "launched com.example on the phone"],
+    [() => runAndroidUiTree(target), "Hello"],
+    [() => runAndroidTap("1", "2", target), "tapped (1, 2) on the phone"],
+    [() => runAndroidSwipe({ x1: "1", y1: "2", x2: "3", y2: "4" }, "200", target), "swiped (1, 2) to (3, 4) on the phone"],
+    [() => runAndroidType("Dinner", target), "typed 6 character(s) on the phone"],
+    [() => runAndroidBack(target), "pressed back on the phone"],
+    [() => runAndroidHome(target), "pressed home on the phone"],
+    [() => runAndroidScreenshot({ ...target, out: path.join(projectDir, "a.png") }), "screenshot saved to"],
+    [() => runTakeoverStatus(target), `session ${id} is agent-active`],
+    [() => runSessionStatus(id, {}), 'phone="Pixel Test"  control=agent'],
+  ];
+  for (const [run, expected] of steps) {
+    const { code, text } = await read(run);
+    expect(text).toContain(expected);
+    expect(code, expected).toBe(0);
+  }
+  const refused = await read(() => runAndroidTap("1", "2", { ...target, serial: "SERIAL1" }));
+  expect(refused).toMatchObject({ code: 1, text: expect.stringContaining("Pass either") });
+
+  phone.on.wait = () => ({ control: "agent" });
+  expect((await read(() => runTakeoverWait(target))).text).toContain("is back under agent control");
+  phone.on.status = () => ({ allowed: false, locked: true, session: null, control: "none" });
+  expect((await read(() => runPhoneStatus({}))).text).toBe("Pixel Test: free, control turned off, locked");
+  expect((await read(() => runTakeoverStatus(target))).text).toContain("no longer has the phone");
+  expect((await read(() => runPhoneStop({}))).text).toBe("the phone is free");
+  phone.on.release = () => "drop";
+  expect((await read(() => runSessionDestroy(id, {}))).text).toContain("the phone could not be told");
+  expect((await read(() => runPhoneForget({}))).text).toBe("this PC forgot the phone");
+}, 60_000);
+
+it("says after pairing whether the phone answers without the cable", async () => {
+  const adb = path.join(projectDir, "sdk", "platform-tools", "adb");
+  fs.mkdirSync(path.dirname(adb), { recursive: true });
+  fs.writeFileSync(adb, `#!/bin/sh
+case "$*" in
+  *"forward tcp:0"*) echo ${phone.port} ;;
+  *"dumpsys power"*) echo "  mWakefulness=Awake" ;;
+  *"am start"*) echo "Status: ok" ;;
+  *pidof*) echo 4242 ;;
+esac
+`, { mode: 0o755 });
+  // The override also keeps the check away from a real private network.
+  for (const [name, value] of Object.entries({ ...env, ANDROID_HOME: path.join(projectDir, "sdk"), BRONTES_PHONE_ADDRESS: `127.0.0.1:${phone.port}` })) {
+    vi.stubEnv(name, value);
+  }
+  const paired = await read(() => runPhonePair({ serial: "SERIAL1" }));
+  expect(paired).toMatchObject({ code: 0, text: expect.stringContaining("paired Pixel Test at 127.0.0.1") });
+  expect(paired.text).not.toContain("does not answer");
+  phone.on.status = () => "drop";
+  expect((await read(() => runPhonePair({ serial: "SERIAL1" }))).text).toContain("does not answer over the private network yet");
 }, 60_000);

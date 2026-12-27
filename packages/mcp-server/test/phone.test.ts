@@ -88,6 +88,19 @@ it("drives the phone with the android tools and leaves nothing of it on disk", a
   expect(adbLogLines(adbLog)).toEqual([]);
 });
 
+it("opens an app, swipes and refuses a call that names two devices", async () => {
+  const session = await takePhone();
+  expect(await call("android_launch_app", { session, packageName: "com.example.chat", activity: ".Main" }))
+    .toMatchObject({ ok: true, packageName: "com.example.chat", activity: ".Main" });
+  expect(await call("android_launch_app", { session, packageName: "com.example.chat" })).not.toHaveProperty("activity");
+  expect(await call("android_swipe", { session, fromX: 1, fromY: 2, toX: 3, toY: 4 })).toMatchObject({ ok: true, toY: 4 });
+  expect((await call("android_home", { session, serial: "SERIAL1" })).errors[0]).toContain('either "session" or "serial"');
+  phone.on.wait = () => ({ control: "agent" });
+  phone.on.screenshot = () => ({ error: { code: "protected_window" } });
+  expect(await call("takeover_wait", { session })).toMatchObject({ outcome: "returned", screenshotError: "protected_window" });
+  expect((await call("takeover_wait", { session: "phone-0123456789abcdef" })).errors[0]).toContain("Session not found");
+});
+
 it("saves a screenshot only where out asks for it", async () => {
   const session = await takePhone();
   expect((await call("android_screenshot", { session, out: "shots/a.png" })).path).toBe(path.join(dirs.projectDir, "shots/a.png"));

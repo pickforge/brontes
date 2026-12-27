@@ -8,7 +8,10 @@ import {
   callPhone,
   createPhoneSession,
   destroyPhoneSession,
+  getPhoneScreenshot,
   getPhoneStatus,
+  getPhoneTakeover,
+  getPhoneUiTree,
   pairPhone,
   PhoneError,
   waitForPhoneReturn,
@@ -120,6 +123,64 @@ describe("phone client", () => {
     expect(await waitForPhoneReturn("phone-000001", { env, timeoutMs: 4_000 })).toBe(true);
   });
 
+  it("trusts nothing a broken or hostile app answers", async () => {
+    const reads: Array<[string, () => Promise<unknown>, Array<Record<string, unknown>>]> = [
+      ["status", () => getPhoneStatus({ env }), [{ control: "root" }, { error: {} }, { error: { code: "Not A Code" } }]],
+      ["tree", () => getPhoneUiTree("phone-000001", { env }), [{}, { xml: "<html>" }]],
+      ["screenshot", () => getPhoneScreenshot("phone-000001", { env }), [{}, { png: "bm90IGEgcG5n" }]],
+      ["tap", () => callPhone("tap", {}, { env }), [{ error: { code: "needs_confirmation" } }, { error: { code: "needs_confirmation", confirmId: "a b" } }]],
+    ];
+    for (const [op, read, answers] of reads) {
+      for (const answer of answers) {
+        phone.on[op] = () => answer;
+        expect((await failure(read())).code, `${op} ${JSON.stringify(answer)}`).toBe("bad_answer");
+      }
+    }
+    phone.on.tree = () => ({ xml: "<hierarchy></hierarchy>", density: -1 });
+    expect(await getPhoneUiTree("phone-000001", { env })).toEqual({ xml: "<hierarchy></hierarchy>", density: null, package: "" });
+    phone.on.status = () => ({ control: "human", session: 7, carModeUntil: 1_800_000_000_000 });
+    expect(await getPhoneStatus({ env })).toEqual({
+      allowed: false, locked: false, screenOn: false, carModeUntil: 1_800_000_000_000, session: null, control: "human",
+    });
+    expect(await getPhoneTakeover("phone-000001", { env })).toMatchObject({ active: false, control: "none" });
+  });
+
+  it("explains a refusal it does not know, and a control without a name", async () => {
+    const refusal = async (error: Record<string, unknown>) => {
+      phone.on.tap = () => ({ error });
+      return (await failure(callPhone("tap", {}, { env }))).message;
+    };
+    expect(await refusal({ code: "battery_low", message: "Charge\u202e it first" })).toBe("The phone refused: Charge  it first");
+    expect(await refusal({ code: "battery_low" })).toBe("The phone refused: battery_low.");
+    expect(await refusal({ code: "needs_confirmation", confirmId: "c-1" })).toContain("a control without a readable name in this app");
+  });
+
+  it("refuses a pairing file with a wrong field, and an address that is none", async () => {
+    const file = writePairing(home, phone);
+    const good = JSON.parse(fs.readFileSync(file, "utf8"));
+    for (const change of [{ device: 1 }, { address: 5 }, { address: "a b" }, { address: "host:70000" }, { fingerprint: "ab" }, { fingerprint: 1 }, { token: "short" }, { token: 1 }]) {
+      fs.writeFileSync(file, JSON.stringify({ ...good, ...change }));
+      expect((await failure(getPhoneStatus({ env }))).code, JSON.stringify(change)).toBe("not_paired");
+    }
+    fs.writeFileSync(file, " ".repeat(100_000));
+    expect((await failure(getPhoneStatus({ env }))).code).toBe("not_paired");
+    fs.rmSync(file);
+    fs.symlinkSync("/etc/hostname", file);
+    expect((await failure(getPhoneStatus({ env }))).message).toContain("ELOOP");
+  });
+
+  it("stops at once when the caller cancels", async () => {
+    const cancelled = AbortSignal.abort();
+    expect((await failure(getPhoneStatus({ env, signal: cancelled }))).message).toContain("cancelled");
+    expect(phone.lines).toEqual([]);
+    const later = new AbortController();
+    phone.on.token = () => {
+      later.abort();
+      return "hang";
+    };
+    expect((await failure(getPhoneStatus({ env, signal: later.signal }))).message).toContain("cancelled");
+  });
+
   it("never quotes a damaged pairing file, which holds the token", async () => {
     fs.writeFileSync(path.join(home, "phone.json"), `{"token":"${PHONE_TOKEN}" "address"`);
     const error = await failure(getPhoneStatus({ env }));
@@ -207,6 +268,20 @@ describe("phone pairing", () => {
       expect(fs.readFileSync(file, "utf8")).toBe(before);
       expect(removed()).toBe(true);
     }
+  });
+
+  it("ends without a pairing when the person or the cable stops it", async () => {
+    writeAdb(phone.port);
+    const later = new AbortController();
+    phone.on.pair = () => {
+      later.abort();
+      return "hang";
+    };
+    expect((await failure(pairPhone({ serial: "SERIAL1", env, signal: later.signal }))).message).toBe("Pairing was cancelled");
+    expect(removed()).toBe(true);
+    writeAdb(0);
+    expect((await failure(pairPhone({ serial: "SERIAL1", env }))).message).toContain("did not report the forwarded port");
+    expect(fs.existsSync(path.join(home, "phone.json"))).toBe(false);
   });
 
   it("stops before it opens the app when a grant is refused", async () => {
