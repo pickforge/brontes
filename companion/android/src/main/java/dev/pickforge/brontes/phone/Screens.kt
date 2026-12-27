@@ -2,6 +2,7 @@ package dev.pickforge.brontes.phone
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
@@ -11,6 +12,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -30,7 +32,7 @@ abstract class Page : Activity() {
             setPadding(dp(24), dp(32), dp(24), dp(32))
         }
         val scroll = ScrollView(this).apply {
-            addView(column, android.widget.FrameLayout.LayoutParams(minOf(dp(480), resources.displayMetrics.widthPixels), WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
+            addView(column, FrameLayout.LayoutParams(columnWidth(), WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
             setOnApplyWindowInsetsListener { view, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
@@ -38,6 +40,13 @@ abstract class Page : Activity() {
             }
         }
         setContentView(scroll)
+    }
+
+    private fun columnWidth() = minOf(dp(480), resources.displayMetrics.widthPixels)
+
+    override fun onConfigurationChanged(next: Configuration) {
+        super.onConfigurationChanged(next)
+        column.layoutParams = column.layoutParams.apply { width = columnWidth() }
     }
 
     protected fun text(value: String, size: Float, color: Int = R.color.ink, face: Typeface = Typeface.DEFAULT) = TextView(this).apply {
@@ -169,9 +178,17 @@ class PairActivity : Page() {
             column.removeAllViews()
             text(getString(R.string.pair_question, name), 24f, face = Typeface.SERIF)
             text(getString(R.string.pair_code, code), 18f)
-            button(R.string.allow, main = true) { choice.complete(true); done() }.filterTouchesWhenObscured = true
+            button(R.string.allow, main = true) { if (choice.complete(true)) done() }.filterTouchesWhenObscured = true
             button(R.string.not_now, main = false) { choice.complete(false); finish() }
         }
-        return runCatching { choice.get(2, TimeUnit.MINUTES) }.getOrDefault(false)
+        val allowed = runCatching { choice.get(PAIR_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+        // Too late now: a tap on Allow must not look like it worked.
+        if (allowed == null && choice.complete(false)) runOnUiThread(::waiting)
+        return choice.get()
+    }
+
+    private companion object {
+        /** A little less than the PC waits, so the phone never accepts what the PC gave up on. */
+        const val PAIR_MS = 110_000L
     }
 }

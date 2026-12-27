@@ -10,6 +10,7 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Date
+import java.util.Locale
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.security.auth.x500.X500Principal
@@ -42,11 +43,11 @@ class Store(context: Context) {
         private const val ALIAS = "link"
 
         fun hash(token: String): String =
-            MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).joinToString("") { "%02x".format(it) }
+            MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).joinToString("") { String.format(Locale.ROOT, "%02x", it) }
 
         fun code(token: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(token.toByteArray())
-            return "%04d".format((ByteBuffer.wrap(digest).int.toLong() and 0xffffffffL) % 10_000)
+            return String.format(Locale.ROOT, "%04d", (ByteBuffer.wrap(digest).int.toLong() and 0xffffffffL) % 10_000)
         }
 
         /** The private key is made in the Android Keystore and never leaves it. The PC pins its certificate. */

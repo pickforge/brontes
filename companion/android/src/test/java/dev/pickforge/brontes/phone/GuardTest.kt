@@ -46,4 +46,24 @@ class GuardTest {
         assertTrue(Guard.purchaseWindow("com.google.android.finsky.billing.acquire.SheetUiBuilderHostActivity"))
         assertFalse(Guard.purchaseWindow("Google Play Store"))
     }
+
+    @Test fun aPlainYesMeansWhatTheScreenSays() {
+        assertEquals(CONFIRM, Guard.control("OK", "", "Delete 3 photos?\nCancel\nOK"))
+        assertEquals(REFUSE_PAYMENT, Guard.control("Confirmar", "", "Pagar R$ 20 para Loja"))
+        assertEquals(ALLOW, Guard.control("OK", "", "Alarm set for 7:00"))
+        check(CONFIRM, "Instalar", "Permitir", "Allow")
+    }
+
+    @Test fun oneTimeCodesAreHiddenAndOtherNumbersStay() {
+        assertEquals("Seu código é •••••• ", Guard.hideCode("Seu código é 482913 "))
+        assertEquals("Your verification code: •••-•••", Guard.hideCode("Your verification code: 123-456"))
+        assertEquals("Reunião às 14:30, sala 1204", Guard.hideCode("Reunião às 14:30, sala 1204"))
+    }
+
+    @Test fun everyLineOfAButtonCountsButARowMayQuoteAnyone() {
+        assertEquals(REFUSE_PAYMENT, Guard.control("Finalizar compra\nR$ 89,90 · 30 min", ""))
+        assertEquals(CONFIRM, Guard.control("Excluir\nEsta ação não pode ser desfeita", ""))
+        assertEquals(ALLOW, Guard.control("Ana\nPreciso pagar o aluguel\n14:02", "", row = true))
+        assertEquals(REFUSE_PAYMENT, Guard.control("Total\nFinalizar compra", "", row = true))
+    }
 }

@@ -9,8 +9,9 @@ import {
   isPhoneSessionId,
   PhoneError,
   waitForPhoneReturn,
+  withPhoneSession,
 } from "@pickforge/lab-android";
-import { getSession, withAgentPermit } from "@pickforge/lab-core";
+import { getSession } from "@pickforge/lab-core";
 import {
   inlineImage,
   resolveScreenshotTarget,
@@ -124,7 +125,7 @@ async function runPhoneTool(ctx: ServerContext, name: string, args: PhoneToolArg
   const tool = PHONE_TOOLS[name];
   if (tool === undefined) throw new PhoneError("unsupported_on_phone");
   const { id } = await resolveSessionRecord(ctx, "phone", args.session);
-  return withAgentPermit(id, ctx.env, () => tool({ ctx, session: id, args, signal }));
+  return withPhoneSession(id, ctx.env, () => tool({ ctx, session: id, args, signal }));
 }
 
 type ToolHandler = (args: PhoneToolArgs, extra: { mcpReq: { signal: AbortSignal } }) => Promise<CallToolResult>;

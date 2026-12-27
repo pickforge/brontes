@@ -70,6 +70,7 @@ The app enforces these on the phone, whatever the PC sends.
 | `blocked_app` | Bank, wallet, password or authenticator app. The session ends at once | Stop |
 | `protected_window` | The app hides its screen, or it is the Brontes app itself | Go home or open another app |
 | `no_text_field` | Nothing that takes text has the focus | Tap the field first |
+| `app_not_open` | The app did not come to the front | Read the screen |
 | `phone_not_ready` | Android did not start the app's accessibility service | Pair again |
 | `app_not_found` | No such app, or it has no screen to open | Check the package name |
 | `sensitive_field` | Password, code or card field | Stop |
@@ -86,14 +87,16 @@ After the person says yes to that exact action, repeat the call with
 `confirmed: "<confirmId>"`. It works once, for two minutes, and only while the
 same control is on the same screen.
 
-Known limits: a view that an app marks as sensitive is missing from the tree but
-can be visible in a screenshot, and app lists for banks can never be complete.
+One-time codes in messages and notifications are replaced by dots in the tree.
+
+Known limits: a screenshot can still show such a code, or a view that an app marks as
+sensitive and the tree leaves out. App lists for banks can never be complete.
 
 ## Protocol
 
 TLS 1.2 or later on port 47705, one JSON object per line, at most 16 MiB. The phone
-listens on its private network address (100.64.0.0/10), and on loopback only while
-pairing. The PC pins the SHA-256 of the phone's certificate (DER).
+listens only on its VPN address (100.64.0.0/10), never on Wi-Fi or mobile data, and on
+loopback only while pairing. The PC pins the SHA-256 of the phone's certificate (DER).
 
 First line from the PC, then one answer:
 

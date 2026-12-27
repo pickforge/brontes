@@ -49,44 +49,40 @@ class Overlay(private val service: HandsService, private val control: Control) {
         PixelFormat.TRANSLUCENT,
     ).apply { layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS }
 
-    fun show() = onOwnThread {
+    /** Calls [visible] once the person can see it. Never, when Android stopped the service in between. */
+    fun show(visible: () -> Unit) = onOwnThread {
         capsule.setOnTouchListener { _, event -> outside(event) }
         capsule.action.setOnTouchListener { view, event -> press(view, event) }
-        windows.addView(border, borderParams)
-        windows.addView(capsule, capsuleParams)
+        try {
+            windows.addView(border, borderParams)
+            windows.addView(capsule, capsuleParams)
+        } catch (_: WindowManager.BadTokenException) {
+            return@onOwnThread
+        }
         shown = true
         draw()
+        visible()
     }
 
     fun remove() = onOwnThread {
-        if (!shown) return@onOwnThread
         shown = false
-        windows.removeView(border)
-        windows.removeView(capsule)
+        for (view in listOf(border, capsule)) runCatching { windows.removeViewImmediate(view) }
         thread.quitSafely()
     }
 
     fun step(text: String) = onOwnThread { capsule.step = text; draw() }
 
-    /** Lets an agent tap reach the app behind the capsule. Outside touches are still reported meanwhile. */
-    fun clearing(x: Int, y: Int, act: () -> Unit) {
+    /** Moves the capsule off a point the agent is about to touch. Stop stays visible and works all the time. */
+    fun makeWay(x: Int, y: Int) {
         val at = IntArray(2).also(capsule::getLocationOnScreen)
-        val covers = x in at[0]..at[0] + capsule.width && y in at[1]..at[1] + capsule.height
-        if (covers) touchable(false)
-        try {
-            act()
-        } finally {
-            if (covers) touchable(true)
-        }
-    }
-
-    private fun touchable(on: Boolean) {
+        if (x !in at[0]..at[0] + capsule.width || y !in at[1]..at[1] + capsule.height) return
         val done = CountDownLatch(1)
         own.post {
-            capsuleParams.flags = if (on) capsuleParams.flags and LayoutParams.FLAG_NOT_TOUCHABLE.inv() else capsuleParams.flags or LayoutParams.FLAG_NOT_TOUCHABLE
+            val side = if (capsuleParams.gravity and Gravity.BOTTOM == Gravity.BOTTOM) Gravity.TOP else Gravity.BOTTOM
+            capsuleParams.gravity = side or Gravity.CENTER_HORIZONTAL
             if (shown) windows.updateViewLayout(capsule, capsuleParams)
-            // The new flag reaches the input dispatcher with the next frame.
-            capsule.postOnAnimationDelayed({ done.countDown() }, 32)
+            // The new place reaches the input dispatcher with the next frame.
+            capsule.postOnAnimationDelayed({ done.countDown() }, MOVE_MS)
         }
         done.await(1, TimeUnit.SECONDS)
     }
@@ -102,7 +98,6 @@ class Overlay(private val service: HandsService, private val control: Control) {
     private fun takeOver() {
         if (control.holder != Control.Holder.AGENT) return
         control.humanTouched()
-        draw()
     }
 
     @SuppressLint("ClickableViewAccessibility") // performClick runs on ACTION_UP below.
@@ -110,7 +105,8 @@ class Overlay(private val service: HandsService, private val control: Control) {
         if (!byPerson(event)) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                view.tag = control.holder
+                // The button does what it said when the finger landed.
+                view.tag = capsule.stops
                 // The agent stops when the finger lands, not when it lifts.
                 if (control.holder == Control.Holder.AGENT) control.humanTouched()
                 view.glide(PRESS_MS) { scaleX(0.94f).scaleY(0.94f) }
@@ -120,15 +116,14 @@ class Overlay(private val service: HandsService, private val control: Control) {
                 val inside = event.x in 0f..view.width.toFloat() && event.y in 0f..view.height.toFloat()
                 if (event.actionMasked == MotionEvent.ACTION_UP && inside) {
                     view.performClick()
-                    if (view.tag == Control.Holder.AGENT) Thread { control.release() }.start() else control.giveBack()
+                    if (view.tag == true) Thread { control.release() }.start() else control.giveBack()
                 }
-                draw()
             }
         }
         return true
     }
 
-    private fun draw() = onOwnThread {
+    fun draw() = onOwnThread {
         if (!shown) return@onOwnThread
         val agent = control.holder == Control.Holder.AGENT
         border.glide(STATE_MS) { alpha(if (agent) 1f else 0f) }
@@ -155,6 +150,8 @@ class Overlay(private val service: HandsService, private val control: Control) {
 
     private class CapsuleView(context: Context) : FrameLayout(context) {
         var step = ""
+        var stops = false
+            private set
         val label = TextView(context).apply {
             setTextColor(context.getColor(R.color.ink))
             textSize = 16f
@@ -183,6 +180,7 @@ class Overlay(private val service: HandsService, private val control: Control) {
         }
 
         fun show(agent: Boolean, title: String) {
+            stops = agent
             ring.visibility = if (agent) VISIBLE else GONE
             action.text = context.getString(if (agent) R.string.stop else R.string.give_back)
             label.text = if (!agent) context.getString(R.string.with_you) else step.ifEmpty { title }
@@ -230,6 +228,7 @@ class Overlay(private val service: HandsService, private val control: Control) {
         const val BORDER_WIDTH = 4
         const val PRESS_MS = 190L
         const val STATE_MS = 360L
+        const val MOVE_MS = 48L
         const val RING_MS = 1_100L
     }
 }

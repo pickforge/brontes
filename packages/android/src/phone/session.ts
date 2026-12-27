@@ -2,9 +2,11 @@ import {
   createSession,
   destroySessionRecord,
   getSession,
+  pickforgeHome,
   retainSessionLogs,
   stopSessionAgentInput,
   updateSession,
+  withAgentPermit,
   withSessionVncLock,
   type EnvLike,
   type LocalSessionTeardownFinalizer,
@@ -24,7 +26,8 @@ const STATUS_TIMEOUT_MS = 2_000;
 const UNREACHABLE_MEMORY_MS = 5_000;
 const DEFAULT_HOLDER_TITLE = "Brontes";
 
-let unreachableUntil = 0;
+/** By state directory, because each one has its own phone. */
+const unreachableUntil = new Map<string, number>();
 
 export function isPhoneSessionId(id: string | undefined): id is string {
   return id?.startsWith("phone-") === true;
@@ -43,7 +46,7 @@ export interface CreatePhoneSessionOptions {
 export async function createPhoneSession(opts: CreatePhoneSessionOptions): Promise<PhoneLegHandle> {
   const { registryEnv = process.env, env, signal, title } = opts;
   const { connection, device } = await dialPhone({ env, signal });
-  unreachableUntil = 0;
+  unreachableUntil.delete(pickforgeHome(env));
   try {
     const { id } = await createSession(
       { type: "phone", projectDir: opts.projectDir, phone: { device }, ...(title === undefined ? {} : { title }) },
@@ -70,14 +73,27 @@ export async function createPhoneSession(opts: CreatePhoneSessionOptions): Promi
 }
 
 /** Gives the phone back. Returns a note when the phone could not be told. */
-async function releasePhone(id: string, env: EnvLike | undefined): Promise<string | undefined> {
+async function releasePhone(id: string, env: EnvLike | undefined, signal?: AbortSignal): Promise<string | undefined> {
   try {
-    await callPhone("release", { session: id }, { env, connectTimeoutMs: RELEASE_TIMEOUT_MS, timeoutMs: RELEASE_TIMEOUT_MS });
+    await callPhone("release", { session: id }, { env, signal, connectTimeoutMs: RELEASE_TIMEOUT_MS, timeoutMs: RELEASE_TIMEOUT_MS });
     return undefined;
   } catch (error) {
     if (error instanceof PhoneError && error.code === "not_taken") return undefined;
     const code = error instanceof PhoneError ? error.code : "error";
     return `Session ${id} was removed, but the phone could not be told (${code}). It ends the session by itself after a few minutes without a command.`;
+  }
+}
+
+/**
+ * Runs one request of a phone session. When the phone says that the session is over, because the
+ * person stopped it or it was idle, the record goes too.
+ */
+export async function withPhoneSession<T>(id: string, env: EnvLike, use: () => Promise<T>): Promise<T> {
+  try {
+    return await withAgentPermit(id, env, use);
+  } catch (error) {
+    if (error instanceof PhoneError && error.code === "not_taken") await destroyPhoneSession(id, env, { env }).catch(() => {});
+    throw error;
   }
 }
 
@@ -98,7 +114,7 @@ export async function teardownPhoneSession(
     const record = await getSession(id, registryEnv);
     if (record?.type !== "phone") throw new Error(`Phone session not found: ${id}`);
     await stopSessionAgentInput(id, registryEnv);
-    const note = await releasePhone(id, opts.env);
+    const note = await releasePhone(id, opts.env, options.signal);
     if (note !== undefined) opts.onNote?.(note);
     await retainSessionLogs(record, registryEnv);
     await finalize();
@@ -116,14 +132,15 @@ export async function destroyPhoneSession(
 
 /** Several old records must not each wait for the same phone, so an unreachable one is remembered briefly. */
 export async function getPhoneSessionStatus(id: string, env: EnvLike = process.env): Promise<PhoneLiveStatus> {
-  if (Date.now() < unreachableUntil) return { reachable: false, error: "phone_unreachable" };
+  const home = pickforgeHome(env);
+  if (Date.now() < (unreachableUntil.get(home) ?? 0)) return { reachable: false, error: "phone_unreachable" };
   try {
     const status = await getPhoneStatus({ env, connectTimeoutMs: STATUS_TIMEOUT_MS, timeoutMs: STATUS_TIMEOUT_MS });
     const taken = status.session === id;
     return { reachable: true, taken, control: taken ? status.control : "none", locked: status.locked };
   } catch (error) {
     const code = error instanceof PhoneError ? error.code : "error";
-    if (code === "phone_unreachable") unreachableUntil = Date.now() + UNREACHABLE_MEMORY_MS;
+    if (code === "phone_unreachable") unreachableUntil.set(home, Date.now() + UNREACHABLE_MEMORY_MS);
     return { reachable: false, error: code };
   }
 }

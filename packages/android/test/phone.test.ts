@@ -10,6 +10,9 @@ import {
   destroyPhoneSession,
   getPhoneStatus,
   pairPhone,
+  PhoneError,
+  waitForPhoneReturn,
+  withPhoneSession,
 } from "../src/index.js";
 import { PHONE_TOKEN, startFakePhone, writePairing, type FakePhone } from "./fake-phone.js";
 
@@ -91,6 +94,32 @@ describe("phone client", () => {
     expect(phone.requests.filter(({ op }) => op === "status")).toHaveLength(2);
   });
 
+  it("never stops a second session because the answer about the first was lost", async () => {
+    phone.on.release = () => "drop";
+    expect((await failure(callPhone("release", { any: true }, { env }))).code).toBe("phone_unreachable");
+    expect(phone.requests).toHaveLength(1);
+  });
+
+  it("does not report a return that came after the time was over", async () => {
+    const lateAnswer = (control: string) => {
+      const until = Date.now() + 60;
+      while (Date.now() < until);
+      return { control };
+    };
+    phone.on.wait = () => lateAnswer("agent");
+    expect(await waitForPhoneReturn("phone-000001", { env, timeoutMs: 40 })).toBe(false);
+    phone.on.wait = () => ({ control: "agent" });
+    expect(await waitForPhoneReturn("phone-000001", { env, timeoutMs: 0 })).toBe(true);
+  });
+
+  it("keeps waiting while the phone changes network", async () => {
+    phone.on.wait = () => {
+      phone.on.wait = () => ({ control: "agent" });
+      return "drop";
+    };
+    expect(await waitForPhoneReturn("phone-000001", { env, timeoutMs: 4_000 })).toBe(true);
+  });
+
   it("never quotes a damaged pairing file, which holds the token", async () => {
     fs.writeFileSync(path.join(home, "phone.json"), `{"token":"${PHONE_TOKEN}" "address"`);
     const error = await failure(getPhoneStatus({ env }));
@@ -112,6 +141,15 @@ describe("phone session", () => {
     const [, take, release] = phone.requests;
     expect(release).toMatchObject({ op: "release", session: take!.session });
     expect(await listSessions(env)).toEqual([]);
+  });
+
+  it("removes the record once the phone says that the session is over, and only then", async () => {
+    const { id } = await createPhoneSession({ projectDir: root, registryEnv: env, env });
+    const refuse = (code: string) => failure(withPhoneSession(id, env, () => Promise.reject(new PhoneError(code))));
+    expect((await refuse("human_control_active")).code).toBe("human_control_active");
+    expect(await getSession(id, env)).toBeDefined();
+    expect((await refuse("not_taken")).code).toBe("not_taken");
+    expect(await getSession(id, env)).toBeUndefined();
   });
 
   it("removes the record of an unreachable phone and says so", async () => {

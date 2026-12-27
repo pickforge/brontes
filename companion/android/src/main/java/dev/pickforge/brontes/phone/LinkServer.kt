@@ -30,6 +30,8 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
 
     init { thread("link") { accept() } }
 
+    val isDone get() = socket.isClosed && synchronized(open) { open.isEmpty() }
+
     /** A network that blinks keeps its open connections. */
     fun stopListening() = socket.close()
 
@@ -73,17 +75,17 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         }
         reply(client, null) { device() }
         client.soTimeout = 0
-        // Input runs in order. The other thread keeps status, release and wait answering meanwhile.
-        val inputs = Executors.newSingleThreadExecutor()
         val others = Executors.newCachedThreadPool()
         try {
             while (true) {
                 val request = JSONObject(readLine(input, MAX_REQUEST) ?: break)
                 val op = request.getString("op")
-                (if (op in SIDE_OPS) others else inputs).execute { reply(client, request.getInt("id")) { run(op, request) } }
+                val answer = { reply(client, request.getInt("id")) { run(op, request) } }
+                // A PC that gave up must not see its tap happen later.
+                if (op in SIDE_OPS) others.execute(answer) else INPUTS.execute { if (!client.isClosed) answer() }
             }
         } finally {
-            inputs.shutdown()
+            client.close()
             others.shutdown()
         }
     }
@@ -93,12 +95,12 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         val token = pair.getString("token")
         require(token.matches(Regex("[0-9a-f]{64}")))
         // Checked before the person answers, because Allow replaces the PC that was paired before.
-        if (LinkService.privateAddresses().isEmpty()) throw Refusal("no_private_network", "Turn Tailscale on in the phone and pair it again.")
+        if (LinkService.privateAddresses(app).isEmpty()) throw Refusal("no_private_network", "Turn Tailscale on in the phone and pair it again.")
         if (!ask(name, Store.code(token))) throw Refusal("pairing_refused", "The person did not allow this computer.")
         app.control.release()
         app.store.pair(name, token)
         LinkService.start(app)
-        return device().put("addresses", JSONArray(LinkService.privateAddresses().map { it.hostAddress }))
+        return device().put("addresses", JSONArray(LinkService.privateAddresses(app).map { it.hostAddress }))
     }
 
     private fun device() = JSONObject().put("device", Build.MODEL).put("app", BuildConfig.VERSION_NAME)
@@ -187,6 +189,8 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         private const val MAX_REQUEST = 256 * 1024
         private const val HELLO_MS = 10_000
         private const val REJECT_MS = 1_000L
+        /** One hand: input from every connection runs in order. SIDE_OPS keep answering meanwhile. */
+        private val INPUTS = Executors.newSingleThreadExecutor()
         private val SIDE_OPS = setOf("status", "release", "wait", "forget")
     }
 }

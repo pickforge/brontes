@@ -35,7 +35,7 @@ class LinkService : Service() {
 
     override fun onCreate() {
         startForeground(Notices.LINK_ID, Notices.link(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        phone.control.onChange = { Notices.refresh(this) }
+        phone.control.listener = { Notices.refresh(this) }
         val any = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
         getSystemService(ConnectivityManager::class.java).registerNetworkCallback(any, network)
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
@@ -65,7 +65,8 @@ class LinkService : Service() {
     }
 
     private fun rebind() = synchronized(servers) {
-        val wanted = privateAddresses().toSet()
+        every.removeAll(LinkServer::isDone)
+        val wanted = privateAddresses(this).toSet()
         (servers.keys - wanted).forEach { servers.remove(it)?.stopListening() }
         (wanted - servers.keys).forEach { address ->
             runCatching { LinkServer(phone, address) }.onSuccess { servers[address] = it; every += it }
@@ -80,15 +81,22 @@ class LinkService : Service() {
 
         fun stop(context: Context) { context.stopService(Intent(context, LinkService::class.java)) }
 
-        fun privateAddresses(): List<InetAddress> =
-            NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }.filter { isPrivate(it.address) }
-
-        /** 100.64.0.0/10 is what Tailscale uses. Debug builds also accept the emulator's own network. */
-        private fun isPrivate(ip: ByteArray): Boolean {
-            if (ip.size != 4) return false
-            val (first, second, third) = ip.map { it.toInt() and 0xff }
-            if (first == 100) return second in 64..127
-            return BuildConfig.DEBUG && listOf(first, second, third) == listOf(10, 0, 2)
+        /**
+         * Only the VPN's own addresses. Mobile carriers also use 100.64.0.0/10, and nothing may listen there.
+         * Debug builds add the emulator's network.
+         */
+        fun privateAddresses(context: Context): List<InetAddress> {
+            val manager = context.getSystemService(ConnectivityManager::class.java)
+            @Suppress("DEPRECATION") // The callback alone cannot answer at once, as pairing needs.
+            val vpn = manager.allNetworks
+                .filter { manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+                .flatMap { manager.getLinkProperties(it)?.linkAddresses.orEmpty() }.map { it.address }
+                .filter { startsWith(it, 100) && it.address[1].toInt() and 0xc0 == 0x40 }
+            if (!BuildConfig.DEBUG) return vpn
+            return vpn + NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }.filter { startsWith(it, 10, 0, 2) }
         }
+
+        private fun startsWith(address: InetAddress, vararg parts: Int) =
+            address.address.size == 4 && parts.withIndex().all { (i, part) -> address.address[i].toInt() == part }
     }
 }

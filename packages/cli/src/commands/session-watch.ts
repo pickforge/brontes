@@ -65,7 +65,8 @@ export async function applyAutoClose(
 /** Internal command: watches one session until it closes. */
 export async function runSessionWatch(opts: { session: string }): Promise<number> {
   await watchSession(opts.session, {
-    inUse: (record) => isDesktopSessionObserved(record),
+    // A phone has no viewer or recording here. Its commands hold agent permits, which count as use.
+    inUse: async (record) => record.type !== "phone" && await isDesktopSessionObserved(record),
     destroy: async (id) => {
       const { binary, args } = cliCommand(process.env);
       await runCommand(binary, [...args, "session", "destroy", id], { check: true, timeoutMs: DESTROY_TIMEOUT_MS });

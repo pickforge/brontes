@@ -9,9 +9,9 @@ import {
   pairPhone,
   PhoneError,
   removePhonePairing,
+  withPhoneSession,
   type SwipeGesture,
 } from "@pickforge/lab-android";
-import { withAgentPermit } from "@pickforge/lab-core";
 import {
   resolveSessionRecord,
   runReported,
@@ -19,6 +19,8 @@ import {
   type CommandResult,
   type ScreenshotTargetOptions,
 } from "./shared.js";
+
+const NETWORK_CHECK_MS = 5_000;
 
 export interface PhonePairCliOptions extends BaseCliOptions {
   serial: string;
@@ -32,7 +34,11 @@ export async function runPhonePair(opts: PhonePairCliOptions): Promise<number> {
       ...(opts.apk === undefined ? {} : { apkPath: path.resolve(opts.apk) }),
       onProgress: (message) => console.error(message),
     });
-    return { data: { ...paired }, lines: [`paired ${paired.device} at ${paired.address}`] };
+    const lines = [`paired ${paired.device} at ${paired.address}`];
+    // The pairing stands either way: one of the two may just be off the private network now.
+    const reachable = await getPhoneStatus({ connectTimeoutMs: NETWORK_CHECK_MS, timeoutMs: NETWORK_CHECK_MS }).then(() => true, () => false);
+    if (!reachable) lines.push("It does not answer over the private network yet. Check Tailscale on both sides, then run: brontes-lab phone status");
+    return { data: { ...paired, reachable }, lines };
   });
 }
 
@@ -80,7 +86,7 @@ interface PhoneTargetOptions extends BaseCliOptions {
 async function onPhone<T>(opts: PhoneTargetOptions, use: (session: string) => Promise<T>): Promise<T> {
   if (opts.serial !== undefined) throw new Error("Pass either --session or --serial, not both");
   const { id } = await resolveSessionRecord("phone", opts);
-  return withAgentPermit(id, process.env, () => use(id));
+  return withPhoneSession(id, process.env, () => use(id));
 }
 
 /** `fields` go to the phone and, without the confirmation, into the report. */

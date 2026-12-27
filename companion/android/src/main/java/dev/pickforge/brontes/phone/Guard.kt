@@ -10,6 +10,9 @@ object Guard {
     /** A label longer than this is content, such as a message in a list, not the name of an action. */
     private const val MAX_ACTION_WORDS = 5
 
+    /** A list row quotes other people, as in "Ana / I have to pay the rent". */
+    private const val MAX_ROW_WORDS = 2
+
     private val PAYMENT = words(
         "pay", "pagar", "pague", "pagamento", "payment", "buy", "comprar", "compre", "purchase", "checkout", "pix",
         "subscribe", "assinar", "assine", "donate", "doar", "transferir", "bid",
@@ -24,7 +27,14 @@ object Guard {
         "deletar", "remove", "remover", "erase", "limpar", "clear", "reset", "redefinir", "restaurar", "uninstall",
         "desinstalar", "call", "ligar", "follow", "seguir", "like", "curtir", "repost", "block", "bloquear",
         "report", "denunciar", "accept", "aceitar", "submit", "discard", "descartar", "trash", "lixeira", "unsend",
+        "install", "instalar", "allow", "permitir", "grant", "conceder",
     )
+    /** These say yes to something written elsewhere on the screen. */
+    private val GENERIC = setOf(
+        "ok", "yes", "sim", "confirm", "confirmar", "continue", "continuar", "done", "concluir", "next", "avancar",
+        "proceed", "prosseguir", "finish", "finalizar",
+    )
+
     /** These only empty a search box. */
     private val HARMLESS = setOf(
         "clear text", "clear query", "clear search", "limpar texto", "limpar pesquisa", "limpar busca", "limpar consulta",
@@ -67,20 +77,44 @@ object Guard {
     /**
      * [label] is what a person reads on the control, [viewId] its resource name. The resource name
      * only counts for payments: a feed names its rows "post_title", and opening one sends nothing.
+     * [screen] is the text around it, which tells what a plain "OK" agrees to. [row] marks a list row.
      */
-    fun control(label: String, viewId: String): Verdict {
-        val name = split(label)
-        val id = split(viewId.substringAfterLast('/'))
-        val short = name.size <= MAX_ACTION_WORDS
-        val text = name.joinToString(" ")
+    fun control(label: String, viewId: String, screen: String = "", row: Boolean = false): Verdict {
+        val verdict = named(label, viewId, row)
+        if (verdict != Verdict.ALLOW || split(label).joinToString(" ") !in GENERIC) return verdict
+        val around = split(screen)
+        val text = around.joinToString(" ")
         return when {
-            short && (name.any(PAYMENT::contains) || PAYMENT_PHRASES.any(text::contains)) -> Verdict.REFUSE_PAYMENT
-            id.any(PAYMENT::contains) -> Verdict.REFUSE_PAYMENT
-            name.isEmpty() -> Verdict.CONFIRM
-            short && name.any(CONFIRM::contains) && text !in HARMLESS -> Verdict.CONFIRM
+            around.any(PAYMENT::contains) || PAYMENT_PHRASES.any(text::contains) -> Verdict.REFUSE_PAYMENT
+            around.any(CONFIRM::contains) -> Verdict.CONFIRM
             else -> Verdict.ALLOW
         }
     }
+
+    private fun named(label: String, viewId: String, row: Boolean): Verdict {
+        if (split(viewId.substringAfterLast('/')).any(PAYMENT::contains)) return Verdict.REFUSE_PAYMENT
+        // A button can hold its name, a price and a time on separate lines. Each line counts by itself.
+        val lines = label.lines().map(::split).filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return Verdict.CONFIRM
+        val limit = if (row && lines.size > 1) MAX_ROW_WORDS else MAX_ACTION_WORDS
+        val short = lines.filter { it.size <= limit }
+        return when {
+            short.any { it.any(PAYMENT::contains) || PAYMENT_PHRASES.any(it.joinToString(" ")::contains) } -> Verdict.REFUSE_PAYMENT
+            short.any { it.any(CONFIRM::contains) && it.joinToString(" ") !in HARMLESS } -> Verdict.CONFIRM
+            else -> Verdict.ALLOW
+        }
+    }
+
+    /** Messages and notifications show one-time codes. The agent sees that there is one, not which. */
+    fun hideCode(text: String): String {
+        val words = split(text)
+        val joined = words.joinToString(" ")
+        val about = words.any(SECRET::contains) || words.any(CODE::contains) || SECRET_PHRASES.any(joined::contains)
+        return if (about) text.replace(DIGITS) { found -> found.value.replace(Regex("\\d"), "•") } else text
+    }
+
+    private val CODE = words("code", "codigo", "verification", "verificacao")
+    private val DIGITS = Regex("(?<!\\d)(?:\\d[ -]?){3,9}\\d(?!\\d)")
 
     fun secretField(password: Boolean, vararg names: String): Boolean = password || names.any { raw ->
         val name = split(raw.substringAfterLast('/'))

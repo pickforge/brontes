@@ -426,6 +426,7 @@ export {
   getPhoneSessionStatus,
   isPhoneSessionId,
   teardownPhoneSession,
+  withPhoneSession,
   type CreatePhoneSessionOptions,
   type PhoneSessionOpOptions,
 } from "./phone/session.js";

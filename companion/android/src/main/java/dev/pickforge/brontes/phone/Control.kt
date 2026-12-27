@@ -16,9 +16,12 @@ class Control(private val context: Context, private val store: Store) {
     enum class Holder { NONE, AGENT, HUMAN }
 
     private val lock = Object()
+    private val starting = Any()
+    private val switching = Any()
     private var session: String? = null
     private var lastUse = 0L
     private var carLock: PowerManager.WakeLock? = null
+    private var carEnd = 0L
 
     @Volatile var title = ""
         private set
@@ -31,7 +34,12 @@ class Control(private val context: Context, private val store: Store) {
         private set
 
     /** Called on any thread after a change that the notification or the app shows. */
-    @Volatile var onChange: () -> Unit = {}
+    @Volatile var listener: () -> Unit = {}
+
+    private fun onChange() {
+        HandsService.redraw()
+        listener()
+    }
 
     private val keyguard get() = context.getSystemService(KeyguardManager::class.java)
     private val power get() = context.getSystemService(PowerManager::class.java)
@@ -44,21 +52,9 @@ class Control(private val context: Context, private val store: Store) {
             .put("control", holder.name.lowercase())
     }
 
-    fun take(id: String, name: String) {
-        synchronized(lock) {
-            if (!store.allowed) throw Refusal("phone_not_allowed", "The person turned control off on the phone.")
-            if (session != null && session != id) throw Refusal("phone_busy", "Another session is using the phone.")
-            wake()
-            if (locked) {
-                Notices.askToUnlock(context, name)
-                throw Refusal("phone_locked", "The phone is locked. Ask the person to unlock it.")
-            }
-            if (session == id) return
-            session = id
-            title = name
-            holder = Holder.AGENT
-            lastUse = SystemClock.elapsedRealtime()
-        }
+    /** One at a time, so a slow start never overlaps the next session. Stop does not wait for it. */
+    fun take(id: String, name: String) = synchronized(starting) {
+        if (!claim(id, name)) return@synchronized
         try {
             if (!startHands() && !startHands()) {
                 throw Refusal("phone_not_ready", "Android did not start the accessibility service. Pair the phone again.")
@@ -67,8 +63,27 @@ class Control(private val context: Context, private val store: Store) {
             release(id)
             throw if (error is SecurityException) Refusal("phone_not_ready", "The phone lost a permission. Pair it again.") else error
         }
+        // The person may have pressed Stop meanwhile. That release already switched the service off.
+        synchronized(lock) { if (session != id) throw Refusal("not_taken", "The person stopped the session.") }
         Notices.clearUnlock(context)
         onChange()
+    }
+
+    /** False when [id] already has the phone. */
+    private fun claim(id: String, name: String): Boolean = synchronized(lock) {
+        if (!store.allowed) throw Refusal("phone_not_allowed", "The person turned control off on the phone.")
+        if (session != null && session != id) throw Refusal("phone_busy", "Another session is using the phone.")
+        wake()
+        if (locked) {
+            Notices.askToUnlock(context, name)
+            throw Refusal("phone_locked", "The phone is locked. Ask the person to unlock it.")
+        }
+        if (session == id) return false
+        session = id
+        title = name
+        holder = Holder.AGENT
+        lastUse = SystemClock.elapsedRealtime()
+        true
     }
 
     /** Throws unless [id] has the phone right now. Checked before and between the parts of an input. */
@@ -92,7 +107,7 @@ class Control(private val context: Context, private val store: Store) {
             lock.notifyAll()
         }
         HandsService.finish()
-        runCatching { hands(false) }
+        runCatching { switchHands() }
         onChange()
     }
 
@@ -114,30 +129,33 @@ class Control(private val context: Context, private val store: Store) {
             session?.takeIf { SystemClock.elapsedRealtime() - lastUse > limit }
         }
         if (idle != null) release(idle)
-        if ((carModeUntil ?: Long.MAX_VALUE) <= System.currentTimeMillis()) stopCarMode()
+        if (synchronized(lock) { SystemClock.elapsedRealtime() >= carEnd }) stopCarMode()
     }
 
     /** Keeps an unlocked phone awake, as a map app does. The lock itself is untouched. */
     fun startCarMode(durationMs: Long) {
-        stopCarMode()
-        @Suppress("DEPRECATION") // No other lock keeps the screen on from outside an activity.
-        val wake = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "brontes:car")
-        wake.acquire(durationMs)
-        carLock = wake
-        carModeUntil = System.currentTimeMillis() + durationMs
+        synchronized(lock) {
+            @Suppress("DEPRECATION") // No other lock keeps the screen on from outside an activity.
+            val wake = carLock ?: power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "brontes:car").apply { setReferenceCounted(false) }
+            wake.acquire(durationMs)
+            carLock = wake
+            carEnd = SystemClock.elapsedRealtime() + durationMs
+            carModeUntil = System.currentTimeMillis() + durationMs
+        }
         onChange()
     }
 
     fun stopCarMode() {
-        carLock?.let { if (it.isHeld) it.release() }
-        carLock = null
-        if (carModeUntil == null) return
-        carModeUntil = null
+        synchronized(lock) {
+            if (carModeUntil == null) return
+            carLock?.release()
+            carModeUntil = null
+        }
         onChange()
     }
 
     /** A crash or restart must not leave the accessibility service on. */
-    fun switchHandsOff() = runCatching { hands(false) }
+    fun switchHandsOff() = runCatching { switchHands() }
 
     private fun change(update: () -> Unit) {
         synchronized(lock) {
@@ -158,21 +176,23 @@ class Control(private val context: Context, private val store: Store) {
 
     /** After a crash Android delays the restart. Switching the service off and on asks again. */
     private fun startHands(): Boolean {
+        switchHands(on = false)
         HandsService.awaitGone()
-        hands(true)
-        if (HandsService.awaitReady() != null) return true
-        hands(false)
-        return false
+        switchHands()
+        return HandsService.awaitReady() != null
     }
 
-    private fun hands(on: Boolean) {
+    /** Follows the session, so a late release cannot switch off the service of the next one. */
+    private fun switchHands(on: Boolean? = null) = synchronized(switching) {
+        val wanted = on ?: synchronized(lock) { session != null }
         val mine = ComponentName(context, HandsService::class.java).flattenToString()
         val resolver = context.contentResolver
         val others = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
             .split(':').filter { it.isNotEmpty() && ComponentName.unflattenFromString(it)?.flattenToString() != mine }
-        val next = if (on) others + mine else others
+        val next = if (wanted) others + mine else others
         Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, next.joinToString(":"))
-        if (on) Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+        // Some bank apps look at this switch even when no service is on.
+        Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, if (next.isEmpty()) 0 else 1)
     }
 
     private companion object {

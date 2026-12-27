@@ -1,20 +1,23 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { EnvLike } from "@pickforge/lab-core";
 import { openPhone, PhoneConnectionLost, type PhoneConnection } from "./connection.js";
 import { PhoneError, phoneText } from "./errors.js";
 import { loadPhonePairing, phoneAddress } from "./store.js";
 
 const CONNECT_TIMEOUT_MS = 10_000;
+const MIN_CONNECT_MS = 2_000;
 const OP_TIMEOUT_MS = 20_000;
 const SCREENSHOT_TIMEOUT_MS = 45_000;
 /** The longest `wait` one request may ask for. */
 const MAX_WAIT_MS = 25_000;
 const WAIT_MARGIN_MS = 10_000;
+const RECONNECT_MS = 1_500;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 /** Repeating one of these on a screen that already moved can do harm, so a lost answer is never retried. */
 const INPUT_OPS = new Set(["tap", "swipe", "type", "back", "home", "launch"]);
-/** Reads, and a release, are safe to send again. */
-const REPEATABLE_OPS = new Set(["status", "tree", "screenshot", "wait", "release"]);
+/** Reads, and the release of one named session, are safe to send again. */
+const REPEATABLE_OPS = new Set(["status", "tree", "screenshot", "release"]);
 
 export interface PhoneCallOptions {
   env?: EnvLike;
@@ -60,7 +63,8 @@ export async function callPhone(
   fields: Record<string, unknown> = {},
   opts: PhoneCallOptions = {},
 ): Promise<Record<string, unknown>> {
-  for (let mayRepeat = REPEATABLE_OPS.has(op); ; mayRepeat = false) {
+  // Releasing whoever has the phone could hit a newer session the second time.
+  for (let mayRepeat = REPEATABLE_OPS.has(op) && fields.any !== true; ; mayRepeat = false) {
     const { connection } = await dialPhone(opts);
     try {
       return await connection.request(op, fields, { signal: opts.signal, timeoutMs: opts.timeoutMs ?? OP_TIMEOUT_MS });
@@ -133,17 +137,45 @@ export async function getPhoneScreenshot(session: string, opts: PhoneCallOptions
   return data;
 }
 
-/** Waits until the person gives the phone back. False when they still have it after `timeoutMs`. */
+/** One question to the phone, which answers when the person gives it back or after `timeoutMs`. */
+async function askForReturn(
+  session: string,
+  left: () => number,
+  opts: { env?: EnvLike; signal?: AbortSignal },
+): Promise<PhoneControl> {
+  // Even a wait of zero needs time to ask once.
+  const connectTimeoutMs = Math.max(MIN_CONNECT_MS, Math.min(CONNECT_TIMEOUT_MS, left()));
+  const { connection } = await dialPhone({ ...opts, connectTimeoutMs });
+  try {
+    const timeoutMs = Math.min(MAX_WAIT_MS, left());
+    const { control } = await connection.request("wait", { session, timeoutMs }, { signal: opts.signal, timeoutMs: timeoutMs + WAIT_MARGIN_MS });
+    return parseControl(control);
+  } catch (error) {
+    throw error instanceof PhoneConnectionLost ? lostRequest("wait", error.reason) : error;
+  } finally {
+    connection.close();
+  }
+}
+
+/**
+ * Waits until the person gives the phone back. False when they still had it after `timeoutMs`.
+ * The phone may change network meanwhile, so it only counts as unreachable at the end.
+ */
 export async function waitForPhoneReturn(
   session: string,
   opts: { env?: EnvLike; signal?: AbortSignal; timeoutMs: number },
 ): Promise<boolean> {
-  const { env, signal } = opts;
   const deadline = Date.now() + opts.timeoutMs;
+  const left = (): number => Math.max(0, deadline - Date.now());
   for (;;) {
-    const timeoutMs = Math.min(MAX_WAIT_MS, Math.max(0, deadline - Date.now()));
-    const { control } = await callPhone("wait", { session, timeoutMs }, { env, signal, timeoutMs: timeoutMs + WAIT_MARGIN_MS });
-    if (parseControl(control) !== "human") return true;
-    if (Date.now() >= deadline) return false;
+    try {
+      const control = await askForReturn(session, left, { env: opts.env, signal: opts.signal });
+      // A return after the deadline belongs to the next wait.
+      if (control !== "human") return left() > 0 || opts.timeoutMs === 0;
+      if (left() === 0) return false;
+    } catch (error) {
+      if (!(error instanceof PhoneError) || error.code !== "phone_unreachable" || left() === 0) throw error;
+      await delay(Math.min(RECONNECT_MS, left()), undefined, { signal: opts.signal });
+    }
   }
 }
