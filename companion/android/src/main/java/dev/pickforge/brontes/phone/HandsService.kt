@@ -3,6 +3,7 @@ package dev.pickforge.brontes.phone
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -49,8 +50,35 @@ class HandsService : AccessibilityService() {
 
     /** A blocked app must never find the service on, so leaving is faster than answering the PC. */
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        val pkg = event.packageName?.toString() ?: return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && blocked(pkg)) control.release()
+        val pkg = event.packageName?.toString()
+        val shown = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (shown && pkg != null && blocked(pkg)) control.release()
+        synchronized(screen) {
+            lastChange = SystemClock.elapsedRealtime()
+            if (shown) lastShown = pkg
+            screen.notifyAll()
+        }
+    }
+
+    private val screen = Object()
+    private var lastChange = 0L
+    private var lastShown: String? = null
+
+    /**
+     * Asking a window for its content while its app starts holds the start up for five seconds. So wait
+     * for Android's events, and ask once no window has changed for a moment.
+     */
+    private fun awaitQuiet(timeoutMs: Long, ready: () -> Boolean = { true }): Boolean {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        synchronized(screen) {
+            while (true) {
+                val now = SystemClock.elapsedRealtime()
+                val quiet = lastChange + QUIET_MS - now
+                if (quiet <= 0 && ready()) return true
+                if (now >= end) return false
+                screen.wait((if (quiet > 0) minOf(quiet, end - now) else end - now).coerceAtLeast(1))
+            }
+        }
     }
 
     fun step(text: String) = overlay.step(text)
@@ -189,18 +217,17 @@ class HandsService : AccessibilityService() {
         if (blocked(pkg)) throw blockedApp(session)
         if (activity != null) intent.setClassName(pkg, if (activity.startsWith(".")) pkg + activity else activity)
         step(getString(R.string.step_opening, label(pkg)))
+        val open = front()?.root?.packageName == pkg
+        synchronized(screen) { lastShown = null }
         try {
-            startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Exception) {
             throw Refusal("app_not_found", "Android could not open this screen.")
         }
-        val end = SystemClock.elapsedRealtime() + LAUNCH_MS
-        while (front()?.root?.packageName != pkg) {
-            control.requireAgent(session)
-            if (SystemClock.elapsedRealtime() > end) throw Refusal("app_not_open", "The app did not come to the front. Read the screen.")
-            SystemClock.sleep(50)
-            clearCache()
-        }
+        // An app that is already open may have nothing new to show.
+        val shown = awaitQuiet(if (open) SETTLE_MS else LAUNCH_MS) { lastShown == pkg }
+        control.requireAgent(session)
+        if (!shown && !open) throw Refusal("app_not_open", "The app did not come to the front. Read the screen.")
     }
 
     /**
@@ -304,6 +331,7 @@ class HandsService : AccessibilityService() {
 
     /** While apps change places Android cannot say which one is in front. No guard works then, so nothing else may. */
     private fun awaitKnownScreen(session: String) {
+        awaitQuiet(SETTLE_MS)
         val start = SystemClock.elapsedRealtime()
         while (true) {
             control.requireAgent(session)
@@ -447,7 +475,9 @@ class HandsService : AccessibilityService() {
         private const val PART_MS = 150L
         private const val SCREEN_MS = 3_000L
         private const val COVERED_MS = 700L
-        private const val LAUNCH_MS = 6_000L
+        private const val LAUNCH_MS = 10_000L
+        private const val QUIET_MS = 250L
+        private const val SETTLE_MS = 1_500L
         private const val CONFIRM_MS = 120_000L
         private const val SCREENSHOT_INTERVAL_MS = 350L
 

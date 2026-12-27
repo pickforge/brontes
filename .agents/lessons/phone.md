@@ -24,3 +24,5 @@ paths:
   _Session review · 2026-12-27_ _Enforced:_ review
 - Tell a finger from an injected touch by its device id. The accessibility flag is also set on real touches in Android 15.
   _Session review · 2026-12-27_ _Enforced:_ review
+- Never ask a window for its root in a loop while an app starts. The question holds the start up for five seconds. Wait for window events, then ask once.
+  _Session review · 2026-12-27_ _Enforced:_ review
