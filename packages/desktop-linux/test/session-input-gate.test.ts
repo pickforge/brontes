@@ -142,7 +142,7 @@ it("bulk cancellation after closure preserves the display and marks a reaper ret
   const drain = vi.spyOn(core, "stopSessionAgentInput");
   const destroying = core.destroyLocalSessions([record], {
     desktop: { destroy: (id, options) => destroyDesktopSession(id, env, options) },
-    browser: { destroy: vi.fn() }, android: { destroy: vi.fn() },
+    browser: { destroy: vi.fn() }, android: { destroy: vi.fn() }, phone: { destroy: vi.fn() },
   }, { env, signal: controller.signal });
   await closed;
   controller.abort();

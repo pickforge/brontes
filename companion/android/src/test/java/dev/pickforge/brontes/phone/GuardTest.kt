@@ -1,0 +1,49 @@
+package dev.pickforge.brontes.phone
+
+import dev.pickforge.brontes.phone.Guard.Verdict.ALLOW
+import dev.pickforge.brontes.phone.Guard.Verdict.CONFIRM
+import dev.pickforge.brontes.phone.Guard.Verdict.REFUSE_PAYMENT
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GuardTest {
+    private fun check(expected: Guard.Verdict, vararg labels: String) = labels.forEach { assertEquals(it, expected, Guard.control(it, "")) }
+
+    @Test fun paymentsAreRefusedEvenWithoutAReadableName() {
+        check(REFUSE_PAYMENT, "Pagar", "Comprar agora", "Buy now", "Pix", "Place order", "Adicionar cartão", "SUBSCRIBE", "Finalizar compra")
+        assertEquals(REFUSE_PAYMENT, Guard.control("", "com.shop:id/buyButton"))
+        assertEquals(REFUSE_PAYMENT, Guard.control("R$ 20", "com.shop:id/btn_checkout"))
+    }
+
+    @Test fun actionsThatReachPeopleOrDeleteNeedAYes() {
+        check(CONFIRM, "Enviar", "Send message", "Excluir conversa", "Apagar", "Delete", "Publicar", "Ligar para casa", "Remover item", "")
+    }
+
+    @Test fun ordinaryControlsAndContentPass() {
+        check(ALLOW, "Adicionar", "Search", "Configurações", "Wi-Fi", "Limpar pesquisa", "Voltar", "Postura", "Compartilhado comigo hoje", "7")
+        check(ALLOW, "Ana: pode me enviar o endereço quando você chegar lá")
+        assertEquals(ALLOW, Guard.control("A headline", "com.news:id/post_title"))
+    }
+
+    @Test fun secretFieldsAreFoundByNameOrType() {
+        assertTrue(Guard.secretField(true))
+        for (name in listOf("Senha", "Código de verificação", "com.app:id/otpInput", "CVV", "Enter your PIN", "Número do cartão")) {
+            assertTrue(name, Guard.secretField(false, name))
+        }
+        for (name in listOf("Mensagem", "com.app:id/note", "Spinner", "Endereço")) assertFalse(name, Guard.secretField(false, name))
+    }
+
+    @Test fun moneyAndPasswordAppsAreBlocked() {
+        assertTrue(Guard.blockedApp("com.nu.production", "Nubank"))
+        assertTrue(Guard.blockedApp("com.example.bank", "Example"))
+        assertTrue(Guard.blockedApp("com.example.app", "Banco Exemplo"))
+        assertTrue(Guard.blockedApp("com.bitwarden.authenticator", "Codes"))
+        for (app in listOf("com.whatsapp" to "WhatsApp", "com.google.android.keep" to "Google Keep", "com.android.settings" to "Configurações")) {
+            assertFalse(app.second, Guard.blockedApp(app.first, app.second))
+        }
+        assertTrue(Guard.purchaseWindow("com.google.android.finsky.billing.acquire.SheetUiBuilderHostActivity"))
+        assertFalse(Guard.purchaseWindow("Google Play Store"))
+    }
+}

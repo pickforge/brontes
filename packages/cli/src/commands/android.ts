@@ -19,6 +19,8 @@ import {
   getScreenDensity,
   getUiTree,
   home,
+  isPhoneSessionId,
+  PhoneError,
   installApk,
   launchApp,
   limitRawUiTree,
@@ -49,6 +51,7 @@ import { HumanControlActiveError, holdSessionUse, listSessions, redactSecrets } 
 import fs from "node:fs";
 import {
   captureToTarget,
+  errorData,
   parseIntArg,
   resolveScreenshotTarget,
   resolveSessionRecord,
@@ -56,11 +59,26 @@ import {
   type BaseCliOptions,
   type ScreenshotTargetOptions,
 } from "./shared.js";
+import {
+  phoneBack,
+  phoneHome,
+  phoneLaunch,
+  phoneScreenshot,
+  phoneSwipe,
+  phoneTap,
+  phoneType,
+  readPhoneUiTree,
+} from "./phone.js";
 
 export interface AndroidTargetOptions extends BaseCliOptions {
   session?: string;
   serial?: string;
   waitReady?: string;
+}
+
+export interface AndroidGestureOptions extends AndroidTargetOptions {
+  /** Phone only: the confirmId of a refusal the person has since said yes to. */
+  confirmed?: string;
 }
 
 function waitReadySecondsOf(opts: AndroidTargetOptions): number | undefined {
@@ -101,6 +119,8 @@ async function resolveAndroidTarget(
     await holdSerialUse(opts.serial);
     return { serial: opts.serial };
   }
+  // The commands that work on a phone branch off before this.
+  if (isPhoneSessionId(opts.session)) throw new PhoneError("unsupported_on_phone");
   const record = await resolveSessionRecord("android", opts);
   const serial = record.android?.serial;
   if (serial === undefined) {
@@ -151,6 +171,7 @@ export async function runAndroidLaunchApp(
   opts: AndroidLaunchAppOptions,
 ): Promise<number> {
   return runReported(opts, async () => {
+    if (isPhoneSessionId(opts.session)) return phoneLaunch(opts, packageName, opts.activity);
     const waitReadySeconds = waitReadySecondsOf(opts);
     const target = await resolveAndroidTarget(opts);
     const guestReady = await maybeWaitForGuestReady({
@@ -188,6 +209,7 @@ export async function runAndroidScreenshot(
   opts: AndroidScreenshotOptions,
 ): Promise<number> {
   return runReported(opts, async () => {
+    if (isPhoneSessionId(opts.session)) return phoneScreenshot(opts);
     const target = await resolveAndroidTarget(opts);
     const destination = await resolveScreenshotTarget(
       opts,
@@ -209,12 +231,13 @@ export async function runAndroidScreenshot(
 export async function runAndroidTap(
   x: string,
   y: string,
-  opts: AndroidTargetOptions,
+  opts: AndroidGestureOptions,
 ): Promise<number> {
   return runReported(opts, async () => {
-    const target = await resolveAndroidTarget(opts);
     const parsedX = parseIntArg(x, "x");
     const parsedY = parseIntArg(y, "y");
+    if (isPhoneSessionId(opts.session)) return phoneTap(opts, { x: parsedX, y: parsedY });
+    const target = await resolveAndroidTarget(opts);
     await tap({ serial: target.serial, x: parsedX, y: parsedY });
     return {
       data: { ...targetData(target), x: parsedX, y: parsedY },
@@ -226,7 +249,7 @@ export async function runAndroidTap(
 export async function runAndroidSwipe(
   coordinates: { x1: string; y1: string; x2: string; y2: string },
   durationMs: string | undefined,
-  opts: AndroidTargetOptions,
+  opts: AndroidGestureOptions,
 ): Promise<number> {
   return runReported(opts, async () => {
     const gesture = {
@@ -238,6 +261,7 @@ export async function runAndroidSwipe(
         ? {}
         : { durationMs: parseIntArg(durationMs, "durationMs") }),
     };
+    if (isPhoneSessionId(opts.session)) return phoneSwipe(opts, gesture);
     const target = await resolveAndroidTarget(opts);
     await swipe({ serial: target.serial, ...gesture });
     return {
@@ -255,6 +279,7 @@ export async function runAndroidType(
   opts: AndroidTargetOptions,
 ): Promise<number> {
   return runReported(opts, async () => {
+    if (isPhoneSessionId(opts.session)) return phoneType(opts, text);
     const target = await resolveAndroidTarget(opts);
     await typeText({ serial: target.serial, text });
     return {
@@ -268,6 +293,7 @@ export async function runAndroidBack(
   opts: AndroidTargetOptions,
 ): Promise<number> {
   return runReported(opts, async () => {
+    if (isPhoneSessionId(opts.session)) return phoneBack(opts);
     const target = await resolveAndroidTarget(opts);
     await back({ serial: target.serial });
     return {
@@ -281,6 +307,7 @@ export async function runAndroidHome(
   opts: AndroidTargetOptions,
 ): Promise<number> {
   return runReported(opts, async () => {
+    if (isPhoneSessionId(opts.session)) return phoneHome(opts);
     const target = await resolveAndroidTarget(opts);
     await home({ serial: target.serial });
     return {
@@ -322,7 +349,7 @@ async function writeUiTreeFile(out: string, content: string): Promise<string> {
 }
 
 async function reportRawUiTree(
-  target: AndroidTarget,
+  target: Record<string, unknown>,
   xml: string,
   density: number | null,
   maxChars: number | undefined,
@@ -333,7 +360,7 @@ async function reportRawUiTree(
     maxChars,
   );
   const meta = {
-    ...targetData(target),
+    ...target,
     format: "raw" as const,
     density,
     truncated: limited.truncated,
@@ -362,7 +389,7 @@ async function reportRawUiTree(
 }
 
 async function reportCompactUiTree(
-  target: AndroidTarget,
+  target: Record<string, unknown>,
   xml: string,
   density: number | null,
   maxChars: number | undefined,
@@ -376,7 +403,7 @@ async function reportCompactUiTree(
     maxCharsLabel: "--max-chars",
   });
   const meta = {
-    ...targetData(target),
+    ...target,
     format: "compact" as const,
     density,
     ...compact,
@@ -392,6 +419,18 @@ async function reportCompactUiTree(
   return { data: { ...meta, tree }, lines: [...header, tree] };
 }
 
+interface UiTreeReading {
+  target: Record<string, unknown>;
+  xml: string;
+  density: number | null;
+}
+
+async function readAndroidUiTree(opts: AndroidUiTreeOptions): Promise<UiTreeReading> {
+  const target = await resolveAndroidTarget(opts);
+  const xml = await getUiTree({ serial: target.serial });
+  return { target: targetData(target), xml, density: await getScreenDensity({ serial: target.serial }) };
+}
+
 export async function runAndroidUiTree(
   opts: AndroidUiTreeOptions,
 ): Promise<number> {
@@ -403,9 +442,7 @@ export async function runAndroidUiTree(
     if (maxChars !== undefined) {
       assertUiTreeMaxChars(maxChars);
     }
-    const target = await resolveAndroidTarget(opts);
-    const xml = await getUiTree({ serial: target.serial });
-    const density = await getScreenDensity({ serial: target.serial });
+    const { target, xml, density } = await (isPhoneSessionId(opts.session) ? readPhoneUiTree : readAndroidUiTree)(opts);
     return opts.raw === true
       ? reportRawUiTree(target, xml, density, maxChars, opts)
       : reportCompactUiTree(target, xml, density, maxChars, opts);
@@ -508,9 +545,10 @@ function writeAdbResult(
   if (result.stderr !== "") process.stderr.write(result.stderr);
 }
 
-function writeAdbFailure(message: string, opts: AndroidTargetOptions): void {
+function writeAdbFailure(error: unknown, opts: AndroidTargetOptions): void {
+  const message = error instanceof Error ? error.message : String(error);
   if (opts.json === true) {
-    console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+    console.log(JSON.stringify({ ok: false, ...errorData(error), errors: [message] }, null, 2));
     return;
   }
   console.error(`error: ${message}`);
@@ -789,8 +827,7 @@ export async function runAndroidAdb(
     writeAdbResult(result, opts, target);
     return result.ok ? 0 : (result.code ?? 1);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    writeAdbFailure(message, opts);
+    writeAdbFailure(error, opts);
     return 1;
   }
 }

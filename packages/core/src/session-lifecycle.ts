@@ -47,10 +47,16 @@ export interface BrowserLegHandle {
   logDir: string;
 }
 
+export interface PhoneLegHandle {
+  id: string;
+  device: string;
+}
+
 export type LocalSessionSummary =
   | ({ type: "desktop" } & DesktopLegHandle)
   | ({ type: "android" } & AndroidLegHandle)
-  | ({ type: "browser" } & BrowserLegHandle);
+  | ({ type: "browser" } & BrowserLegHandle)
+  | ({ type: "phone" } & PhoneLegHandle);
 
 export interface DesktopLiveStatus {
   xvfbAlive: boolean;
@@ -72,6 +78,10 @@ export interface BrowserLiveStatus {
   egressBridgeAlive?: boolean;
 }
 
+export type PhoneLiveStatus =
+  | { reachable: true; taken: boolean; control: "none" | "agent" | "human"; locked: boolean }
+  | { reachable: false; error: string };
+
 export interface LocalSessionCreateRuntime {
   desktop: {
     create: () => Promise<DesktopLegHandle>;
@@ -82,6 +92,9 @@ export interface LocalSessionCreateRuntime {
   };
   browser: {
     create: () => Promise<BrowserLegHandle>;
+  };
+  phone: {
+    create: () => Promise<PhoneLegHandle>;
   };
 }
 
@@ -94,6 +107,9 @@ export interface LocalSessionStatusRuntime {
   };
   browser: {
     status: (id: string) => Promise<BrowserLiveStatus>;
+  };
+  phone: {
+    status: (id: string) => Promise<PhoneLiveStatus>;
   };
 }
 
@@ -109,6 +125,9 @@ export interface LocalSessionDestroyRuntime {
     destroy: (id: string, options?: LocalSessionDestroyOptions) => Promise<void>;
   };
   browser: {
+    destroy: (id: string, options?: LocalSessionDestroyOptions) => Promise<void>;
+  };
+  phone: {
     destroy: (id: string, options?: LocalSessionDestroyOptions) => Promise<void>;
   };
 }
@@ -141,6 +160,13 @@ export interface LocalSessionTeardownRuntime {
       options?: LocalSessionTeardownOptions,
     ) => Promise<void>;
   };
+  phone?: {
+    teardown: (
+      id: string,
+      finalize: LocalSessionTeardownFinalizer,
+      options?: LocalSessionTeardownOptions,
+    ) => Promise<void>;
+  };
 }
 
 export interface LocalSessionStatusEntry extends Record<string, unknown> {
@@ -153,6 +179,7 @@ export interface LocalSessionStatusEntry extends Record<string, unknown> {
   desktop?: Record<string, unknown>;
   android?: Record<string, unknown>;
   browser?: Record<string, unknown>;
+  phone?: Record<string, unknown>;
   viewer?: Record<string, unknown>;
 }
 
@@ -174,13 +201,10 @@ export interface DestroyLocalSessionsOptions {
   signal?: AbortSignal;
 }
 
+const RECIPES: readonly LocalSessionRecipe[] = ["desktop", "android", "desktop+android", "browser", "phone"];
+
 function assertRecipe(recipe: LocalSessionRecipe): void {
-  if (
-    recipe !== "desktop" &&
-    recipe !== "android" &&
-    recipe !== "desktop+android" &&
-    recipe !== "browser"
-  ) {
+  if (!RECIPES.includes(recipe)) {
     throw new Error(`Unsupported local session recipe: ${String(recipe)}`);
   }
 }
@@ -262,6 +286,10 @@ export async function createLocalSessions(
   }
   if (recipe === "browser") {
     sessions.push(browserSummary(await runtime.browser.create()));
+  }
+  if (recipe === "phone") {
+    const { id, device } = await runtime.phone.create();
+    sessions.push({ id, type: "phone", device });
   }
   if (recipe === "android" || recipe === "desktop+android") {
     try {
@@ -348,7 +376,21 @@ export async function localSessionStatusEntry(
       deviceState: status.deviceState,
     };
   }
+  if (record.phone !== undefined) await addPhoneStatus(entry, record, runtime);
   return entry;
+}
+
+/** An unreachable phone says nothing about the session, so only a phone that answers can call it dead. */
+async function addPhoneStatus(
+  entry: LocalSessionStatusEntry, record: SessionRecord, runtime: LocalSessionStatusRuntime,
+): Promise<void> {
+  if (record.status !== "running") {
+    entry.phone = { ...record.phone };
+    return;
+  }
+  const status = await runtime.phone.status(record.id);
+  if (status.reachable && !status.taken) entry.status = "dead";
+  entry.phone = { ...record.phone, ...status };
 }
 
 function canTeardownLocalSession(
@@ -358,6 +400,7 @@ function canTeardownLocalSession(
   if (record.type === "desktop") return runtime.desktop !== undefined;
   if (record.type === "android") return runtime.android !== undefined;
   if (record.type === "browser") return runtime.browser !== undefined;
+  if (record.type === "phone") return runtime.phone !== undefined;
   return runtime.desktop !== undefined && runtime.android !== undefined;
 }
 
@@ -377,6 +420,10 @@ export async function teardownLocalSession(
   }
   if (record.type === "browser" && runtime.browser !== undefined) {
     await runtime.browser.teardown(record.id, finalize, options);
+    return;
+  }
+  if (record.type === "phone" && runtime.phone !== undefined) {
+    await runtime.phone.teardown(record.id, finalize, options);
     return;
   }
   if (
@@ -453,6 +500,8 @@ export async function destroyLocalSession(
     await invokeDestroy(runtime.browser.destroy, record.id, options);
   } else if (record.type === "android") {
     await invokeDestroy(runtime.android.destroy, record.id, options);
+  } else if (record.type === "phone") {
+    await invokeDestroy(runtime.phone.destroy, record.id, options);
   } else {
     throw new Error(
       `Cannot destroy session ${record.id} of type "${record.type}"`,

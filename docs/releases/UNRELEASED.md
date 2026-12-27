@@ -4,6 +4,10 @@
 
 ## Changes
 
+- An agent can take your own Android phone over your private network, use it with the
+  `android_*` tools and give it back. Pair it once by cable with `phone pair`, then use
+  `session create --type phone`. Experimental, Android 14 or later. See
+  [Use your own phone from an agent](../phone-control.md). (#705)
 - A new session closes by itself after its owner ends and it is idle for 60 minutes. The owner
   is the T3 Code thread, agent process or terminal shell that used it. A session stays open
   while anything uses it or when its owner is unknown. Use `session create --keep`, MCP `keep`

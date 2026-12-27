@@ -233,21 +233,44 @@ jobs:
           # Long enough to rerun one failed shard later.
           retention-days: 7
 
+  # The companion app of docs/phone-control.md. Lint also rejects calls that an
+  # older supported Android does not have.
+  phone-app:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: companion/android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - run: ./gradlew --no-daemon lintDebug testDebugUnitTest assembleDebug
+
   # Branch protection requires the check named `test`. GitHub counts a skipped
   # required check as passed, so this job always runs and fails by itself.
   test:
-    needs: [static-checks, test-shard]
+    needs: [static-checks, test-shard, phone-app]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require the static checks and every shard
+      - name: Require the static checks, every shard and the phone app
         env:
           STATIC_CHECKS: ${{ needs.static-checks.result }}
           TEST_SHARDS: ${{ needs.test-shard.result }}
+          PHONE_APP: ${{ needs.phone-app.result }}
         run: |
-          echo "static checks: $STATIC_CHECKS, test shards: $TEST_SHARDS"
+          echo "static checks: $STATIC_CHECKS, test shards: $TEST_SHARDS, phone app: $PHONE_APP"
           test "$STATIC_CHECKS" = success
           test "$TEST_SHARDS" = success
+          test "$PHONE_APP" = success
 
       - uses: actions/checkout@v4
 

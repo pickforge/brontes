@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">Brontes</string>
+    <string name="hands_description">Lets your paired computer read the screen and act on this phone. Brontes turns this on for a task and off after it.</string>
+    <string name="not_paired">Connect this phone to your computer by cable and run “brontes-lab phone pair”.</string>
+    <string name="paired_with">Paired with %1$s</string>
+    <string name="allow_control">Allow control</string>
+    <string name="car_mode">Car mode</string>
+    <string name="car_mode_until">Car mode until %1$s</string>
+    <string name="car_mode_warning">The phone stays open during this time. Anyone who picks it up can use it.</string>
+    <string name="turn_off">Turn off</string>
+    <string name="forget">Unpair</string>
+    <string name="forget_confirm">Unpair from %1$s?</string>
+    <string name="cancel">Cancel</string>
+    <string name="pair_waiting">Waiting for the computer…</string>
+    <string name="pair_question">Let “%1$s” use this phone?</string>
+    <string name="pair_code">Check that the computer shows %1$s</string>
+    <string name="allow">Allow</string>
+    <string name="not_now">Not now</string>
+    <string name="ready">Ready</string>
+    <string name="control_off">Control is off</string>
+    <string name="wants_phone">%1$s wants to use the phone</string>
+    <string name="unlock_first">Unlock it to continue</string>
+    <string name="channel_link">Connection</string>
+    <string name="channel_ask">Requests to unlock</string>
+    <string name="stop">Stop</string>
+    <string name="give_back">Give back</string>
+    <string name="with_you">With you</string>
+    <string name="finished">Done</string>
+    <string name="step_reading">Reading the screen</string>
+    <string name="step_opening">Opening %1$s</string>
+    <string name="step_tapping">Tapping “%1$s”</string>
+    <string name="step_tapping_plain">Tapping</string>
+    <string name="step_typing">Typing</string>
+    <string name="step_scrolling">Scrolling</string>
+</resources>

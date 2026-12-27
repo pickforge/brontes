@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import { PhoneError } from "@pickforge/lab-android";
 import {
   decodePng,
   encodePng,
@@ -97,6 +98,7 @@ export async function runTool(
     return reportResult(await fn());
   } catch (error) {
     return reportResult({
+      ...(error instanceof PhoneError ? { data: error.data } : {}),
       errors: [error instanceof Error ? error.message : String(error)],
     });
   }
@@ -120,7 +122,7 @@ export interface InlineImageOptions {
 export const DEFAULT_INLINE_IMAGE_TOKENS = 1400;
 const VISION_PATCH_PX = 28;
 const MAX_REPEAT_KEYS = 64;
-const lastInlineImages = new Map<string, { digest: string; path: string }>();
+const lastInlineImages = new Map<string, { digest: string; source: string }>();
 
 /** Vision tokens Claude bills for an image: one per started 28x28 pixel patch. */
 function visionTokens(width: number, height: number): number {
@@ -207,19 +209,26 @@ function pngPixelDigest(raw: Buffer): string {
   return hash.digest("hex");
 }
 
-function inlineSizeExceeded(size: number, filePath: string): InlineImage {
+const imageSource = (filePath: string | undefined): string => filePath ?? "not saved";
+
+/** Where the full image is. A phone screenshot has no file unless the caller asked for one. */
+function fullImageHint(filePath: string | undefined): string {
+  return filePath === undefined ? 'pass "out" to save it' : `read it from ${filePath}`;
+}
+
+function inlineSizeExceeded(size: number, filePath: string | undefined): InlineImage {
   return {
     content: [],
     meta: {
       inlineImage: false,
       inlineImageReason:
         `image is ${size} bytes, over the ` +
-        `${MAX_INLINE_IMAGE_BYTES} byte inline limit; read it from ${filePath}`,
+        `${MAX_INLINE_IMAGE_BYTES} byte inline limit; ${fullImageHint(filePath)}`,
     },
   };
 }
 
-function buildInlinePreview(raw: Buffer, opts: InlineImageOptions, filePath: string): InlineImage {
+function buildInlinePreview(raw: Buffer, opts: InlineImageOptions, filePath: string | undefined): InlineImage {
   if (raw.length < 33 || raw.toString("latin1", 0, 16) !== "\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
     throw new Error("Invalid PNG");
   }
@@ -244,7 +253,7 @@ function buildInlinePreview(raw: Buffer, opts: InlineImageOptions, filePath: str
         inlineImage: false,
         inlineImageUnchanged: true,
         inlineImageReason:
-          `pixels match the previous inline image (${previous.path}); pass inline: true to resend`,
+          `pixels match the previous inline image (${previous.source}); pass inline: true to resend`,
       },
     };
   }
@@ -260,7 +269,7 @@ function buildInlinePreview(raw: Buffer, opts: InlineImageOptions, filePath: str
     if (lastInlineImages.size >= MAX_REPEAT_KEYS) {
       lastInlineImages.delete(lastInlineImages.keys().next().value!);
     }
-    lastInlineImages.set(opts.repeatKey, { digest, path: filePath });
+    lastInlineImages.set(opts.repeatKey, { digest, source: imageSource(filePath) });
   }
   return {
     content: [{ type: "image", data: data.toString("base64"), mimeType: "image/png" }],
@@ -290,7 +299,12 @@ export async function imageContent(
   if (stat.size > MAX_DOWNSCALE_SOURCE_BYTES) {
     return inlineSizeExceeded(stat.size, filePath);
   }
-  const raw = await fs.promises.readFile(filePath);
+  return inlineImage(await fs.promises.readFile(filePath), opts, filePath);
+}
+
+export function inlineImage(raw: Buffer, opts: InlineImageOptions, filePath: string | undefined): InlineImage {
+  if (opts.inline === false) return { content: [], meta: { inlineImage: false } };
+  if (raw.length > MAX_DOWNSCALE_SOURCE_BYTES) return inlineSizeExceeded(raw.length, filePath);
   try {
     return buildInlinePreview(raw, opts, filePath);
   } catch (error) {
@@ -310,7 +324,7 @@ export async function imageContent(
       content: [],
       meta: {
         inlineImage: false,
-        inlineImageReason: `image could not be resized to ${bound} (${detail}); read it from ${filePath}`,
+        inlineImageReason: `image could not be resized to ${bound} (${detail}); ${fullImageHint(filePath)}`,
       },
     };
   }

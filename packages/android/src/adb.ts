@@ -816,6 +816,7 @@ export async function runAdb(
     env?: EnvLike;
     timeoutMs?: number;
     killGraceMs?: number;
+    signal?: AbortSignal;
   },
 ): Promise<RunCommandResult> {
   const args = [...opts.args];

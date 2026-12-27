@@ -32,6 +32,7 @@ const SESSION_TYPES: SessionType[] = [
   "android",
   "desktop+android",
   "browser",
+  "phone",
 ];
 
 function withJson(command: Command): Command {
@@ -54,7 +55,7 @@ function withDesktopSession(command: Command): Command {
 function withAndroidTarget(command: Command): Command {
   return withProjectDir(
     command
-      .option("--session <id>", "android session id")
+      .option("--session <id>", "android or phone session id")
       .option("--serial <serial>", "adb device serial"),
   );
 }
@@ -141,7 +142,7 @@ function registerSessionCommands(program: Command): void {
     withProjectDir(
       session
         .command("create")
-        .description("Create a desktop, browser, and/or Android session")
+        .description("Create a desktop, browser, and/or Android session, or take the paired phone")
         .addOption(
           new Option("--type <type>", "session type")
             .choices(SESSION_TYPES)
@@ -654,6 +655,8 @@ function registerAndroidSessionCommands(android: Command): void {
   ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidScreenshot)));
 }
 
+const CONFIRMED_HELP = "phone only: confirmId of a needs_confirmation refusal, after the person said yes to that action";
+
 function registerAndroidInputCommands(android: Command): void {
   withJson(
     withAndroidTarget(
@@ -661,7 +664,8 @@ function registerAndroidInputCommands(android: Command): void {
         .command("tap")
         .description("Tap at the given coordinates")
         .argument("<x>", "x coordinate")
-        .argument("<y>", "y coordinate"),
+        .argument("<y>", "y coordinate")
+        .option("--confirmed <id>", CONFIRMED_HELP),
     ),
   ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidTap)));
 
@@ -674,7 +678,8 @@ function registerAndroidInputCommands(android: Command): void {
         .argument("<y1>", "start y coordinate")
         .argument("<x2>", "end x coordinate")
         .argument("<y2>", "end y coordinate")
-        .argument("[durationMs]", "duration in milliseconds, 0-10000 (device default 300)"),
+        .argument("[durationMs]", "duration in milliseconds, 0-10000 (device default 300)")
+        .option("--confirmed <id>", CONFIRMED_HELP),
     ),
   ).action(async (x1, y1, x2, y2, durationMs, opts) => {
     const { runAndroidSwipe } = await import("./commands/android.js");
@@ -1241,6 +1246,26 @@ function registerMacosCommands(program: Command): void {
   }
 }
 
+function registerPhoneCommands(program: Command): void {
+  const phone = program.command("phone").description("Use your own Android phone from this PC (experimental)");
+  withJson(
+    phone
+      .command("pair")
+      .description("Pair a phone by cable. The person checks the code and taps Allow on it")
+      .requiredOption("--serial <serial>", "adb serial of the phone")
+      .option("--apk <path>", "install this phone app first"),
+  ).action(lazy(() => import("./commands/phone.js").then((m) => m.runPhonePair)));
+  withJson(
+    phone.command("status").description("Show whether the phone answers and who has it"),
+  ).action(lazy(() => import("./commands/phone.js").then((m) => m.runPhoneStatus)));
+  withJson(
+    phone.command("stop").description("Give the phone back, whichever session has it"),
+  ).action(lazy(() => import("./commands/phone.js").then((m) => m.runPhoneStop)));
+  withJson(
+    phone.command("forget").description("Remove the pairing on both sides"),
+  ).action(lazy(() => import("./commands/phone.js").then((m) => m.runPhoneForget)));
+}
+
 function registerRemoteCommands(program: Command): void {
   const remote = program
     .command("remote")
@@ -1317,6 +1342,7 @@ its own. Use brontes update to install the release.
   registerWatchAndBrowserCommands(program);
   registerRemoteCommands(program);
   registerMacosCommands(program);
+  registerPhoneCommands(program);
   registerDesktopCommands(program);
   registerAndroidCommands(program);
   registerArtifactCommands(program);

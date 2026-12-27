@@ -1,10 +1,14 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
   createAndroidSession,
+  createPhoneSession,
   destroyAndroidSession,
+  destroyPhoneSession,
   getAndroidSessionStatus,
+  getPhoneSessionStatus,
   parseAndroidBackend,
   teardownAndroidSession,
+  teardownPhoneSession,
 } from "@pickforge/lab-android";
 import {
   createBrowserSession,
@@ -148,6 +152,7 @@ function createRuntime(opts: SessionCreateOptions): LocalSessionCreateRuntime {
         });
       },
     },
+    phone: { create: () => createPhoneSession({ projectDir, ...titled }) },
   };
 }
 
@@ -155,13 +160,17 @@ const statusRuntime: LocalSessionStatusRuntime = {
   desktop: { status: (id) => getDesktopSessionStatus(id) },
   browser: { status: (id) => getBrowserSessionStatus(id) },
   android: { status: (id) => getAndroidSessionStatus(id) },
+  phone: { status: (id) => getPhoneSessionStatus(id) },
 };
 
-const destroyRuntime: LocalSessionDestroyRuntime = {
-  desktop: { destroy: (id) => destroyDesktopSession(id) },
-  browser: { destroy: (id) => destroyBrowserSession(id) },
-  android: { destroy: (id) => destroyAndroidSession(id) },
-};
+function destroyRuntime(onNote: (note: string) => void): LocalSessionDestroyRuntime {
+  return {
+    desktop: { destroy: (id) => destroyDesktopSession(id) },
+    browser: { destroy: (id) => destroyBrowserSession(id) },
+    android: { destroy: (id) => destroyAndroidSession(id) },
+    phone: { destroy: (id) => destroyPhoneSession(id, process.env, { onNote }) },
+  };
+}
 
 const reaperRuntime: LocalSessionTeardownRuntime = {
   desktop: {
@@ -176,6 +185,10 @@ const reaperRuntime: LocalSessionTeardownRuntime = {
     teardown: (id, finalize, options) =>
       teardownAndroidSession(id, process.env, {}, finalize, options),
   },
+  phone: {
+    teardown: (id, finalize, options) =>
+      teardownPhoneSession(id, process.env, {}, finalize, options),
+  },
 };
 
 function describeCreated(summary: LocalSessionSummary): string {
@@ -187,6 +200,7 @@ function describeCreated(summary: LocalSessionSummary): string {
   if (summary.type === "browser") {
     return `created browser session ${summary.id} (display ${summary.display})`;
   }
+  if (summary.type === "phone") return `took the phone ${summary.device} in session ${summary.id}`;
   return `created android session ${summary.id} (serial ${summary.serial})`;
 }
 
@@ -246,7 +260,7 @@ async function sessionCreateSettings(opts: SessionCreateOptions): Promise<{ proj
       "--viewer cannot be combined with --vnc-control because watch is read-only",
     );
   }
-  if (opts.viewer === true && opts.type === "android") {
+  if (opts.viewer === true && (opts.type === "android" || opts.type === "phone")) {
     throw new Error("--viewer requires a desktop-capable session type");
   }
   return { projectDir, viewerMode };
@@ -288,7 +302,7 @@ export async function runSessionCreate(
       .catch((error: unknown) => {
         errors.push(`Automatic closing is off for this session: ${error instanceof Error ? error.message : String(error)}`);
       });
-    const watchable = sessions.find((session) => session.type !== "android");
+    const watchable = sessions.find((session) => session.type === "desktop" || session.type === "browser");
     if (autoViewerSuppressed) {
       const reason =
         "viewer.mode=auto was suppressed because --vnc-control creates writable VNC";
@@ -332,6 +346,14 @@ function browserParts(browser: Record<string, unknown> | undefined): string[] {
   return parts;
 }
 
+function phoneParts(phone: Record<string, unknown> | undefined): string[] {
+  if (phone === undefined) return [];
+  const parts = [`phone=${JSON.stringify(phone.device)}`];
+  if (phone.reachable === false) parts.push(`reachable=no (${phone.error})`);
+  if (phone.reachable === true) parts.push(`control=${phone.control}`);
+  return parts;
+}
+
 function autoClosePart({ mode, idleMinutes }: { mode: string; idleMinutes?: number }): string {
   return `auto-close=${idleMinutes === undefined ? mode : `${idleMinutes}m`}`;
 }
@@ -358,6 +380,7 @@ function statusLine(entry: LocalSessionStatusEntry): string {
       `device=${android.deviceState ?? "unknown"}`,
     );
   }
+  parts.push(...phoneParts(entry.phone));
   parts.push(autoClosePart(entry.autoClose as { mode: string; idleMinutes?: number }));
   return parts.join("  ");
 }
@@ -477,16 +500,19 @@ export async function runSessionDestroy(
     } else {
       records.push(...(await listSessions()));
     }
+    const notes: string[] = [];
     const { destroyed, errors } = await destroyLocalSessions(
       records,
-      destroyRuntime,
+      destroyRuntime((note) => notes.push(note)),
     );
     return {
-      data: { destroyed },
-      lines:
-        destroyed.length === 0
+      data: { destroyed, ...(notes.length === 0 ? {} : { notes }) },
+      lines: [
+        ...(destroyed.length === 0
           ? ["no sessions destroyed"]
-          : destroyed.map((sessionId) => `destroyed session ${sessionId}`),
+          : destroyed.map((sessionId) => `destroyed session ${sessionId}`)),
+        ...notes,
+      ],
       errors,
     };
   });

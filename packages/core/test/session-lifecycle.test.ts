@@ -58,6 +58,10 @@ function createRuntime(
       create: vi.fn(async () => browserHandle),
       ...overrides.browser,
     },
+    phone: {
+      create: vi.fn(async () => ({ id: "phone-123456", device: "Pixel" })),
+      ...overrides.phone,
+    },
   };
 }
 
@@ -183,6 +187,7 @@ describe("local session lifecycle", () => {
           deviceState: null,
         })),
       },
+      phone: { status: vi.fn() },
     };
     const entry = await localSessionStatusEntry(
       record({
@@ -240,6 +245,7 @@ describe("local session lifecycle", () => {
           deviceState: "offline",
         })),
       },
+      phone: { status: vi.fn() },
     };
     const entry = await localSessionStatusEntry(
       record({
@@ -296,6 +302,7 @@ describe("local session lifecycle", () => {
       desktop: { destroy: desktopDestroy },
       browser: { destroy: browserDestroy },
       android: { destroy: androidDestroy },
+      phone: { destroy: vi.fn() },
     };
     const result = await destroyLocalSessions(
       [
