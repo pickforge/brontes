@@ -81,6 +81,15 @@ class HandsService : AccessibilityService() {
         }
     }
 
+    private var readUntil = 0L
+
+    /** Android waits up to five seconds for each view of an app that does not answer. */
+    fun startReading() { readUntil = SystemClock.elapsedRealtime() + READ_MS }
+
+    private fun checkTime() {
+        if (SystemClock.elapsedRealtime() > readUntil) throw Refusal("app_not_responding", "The app on the screen does not answer. Wait a moment and read it again.")
+    }
+
     fun step(text: String) = overlay.step(text)
 
     // --- Reading ---
@@ -101,6 +110,7 @@ class HandsService : AccessibilityService() {
     }
 
     private fun write(node: AccessibilityNodeInfo, index: Int, out: StringBuilder, budget: Int, nearCode: Boolean): Int {
+        checkTime()
         if (budget <= 0 || !node.isVisibleToUser) return budget
         fun attr(name: String, value: Any?) = out.append(' ').append(name).append("=\"").append(escape(value?.toString().orEmpty())).append('"')
         out.append("<node")
@@ -415,6 +425,7 @@ class HandsService : AccessibilityService() {
      * layer on top has no control, so the search goes on behind it, as the touch does.
      */
     private fun touched(node: AccessibilityNodeInfo, x: Int, y: Int): List<AccessibilityNodeInfo> {
+        checkTime()
         if (!node.isVisibleToUser || !node.box().contains(x, y)) return emptyList()
         var plain = emptyList<AccessibilityNodeInfo>()
         for (i in node.childCount - 1 downTo 0) {
@@ -437,6 +448,7 @@ class HandsService : AccessibilityService() {
     private fun readAll(root: AccessibilityNodeInfo): String {
         val seen = StringBuilder()
         fun read(node: AccessibilityNodeInfo) {
+            checkTime()
             if (!node.isVisibleToUser) return
             for (words in listOf(node.text, node.contentDescription)) if (!words.isNullOrEmpty()) seen.append(words).append('\n')
             for (i in 0 until node.childCount) node.getChild(i)?.let(::read)
@@ -476,6 +488,7 @@ class HandsService : AccessibilityService() {
         private const val SCREEN_MS = 3_000L
         private const val COVERED_MS = 700L
         private const val LAUNCH_MS = 10_000L
+        private const val READ_MS = 8_000L
         private const val QUIET_MS = 250L
         private const val SETTLE_MS = 1_500L
         private const val CONFIRM_MS = 120_000L

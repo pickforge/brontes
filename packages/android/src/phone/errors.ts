@@ -14,6 +14,7 @@ const MESSAGES: Record<string, string> = {
   no_text_field: "No text field has the focus. Tap the field first.",
   app_not_found: "The phone has no such app, or it has no screen to open. Check the package name.",
   app_not_open: "The app did not come to the front. Read the screen to see what is there.",
+  app_not_responding: "The app on the phone does not answer. Wait a moment and read the screen again.",
   sensitive_field: "This is a password, code or card field. Stop and let the person fill it in.",
   payment_refused: "Brontes never pays, buys or subscribes on the phone, even with a yes. Stop here.",
   unsupported_on_phone: "This tool does not work on a phone session. Use the UI tree, screenshot and input tools instead.",

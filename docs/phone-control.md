@@ -71,6 +71,7 @@ The app enforces these on the phone, whatever the PC sends.
 | `protected_window` | The app hides its screen, or it is the Brontes app itself | Go home or open another app |
 | `no_text_field` | Nothing that takes text has the focus | Tap the field first |
 | `app_not_open` | The app did not come to the front | Read the screen |
+| `app_not_responding` | The app on the screen is frozen or still starting | Wait a moment, read again |
 | `phone_not_ready` | Android did not start the app's accessibility service | Pair again |
 | `app_not_found` | No such app, or it has no screen to open | Check the package name |
 | `sensitive_field` | Password, code or card field | Stop |

@@ -133,6 +133,7 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
     private fun act(op: String, session: String, q: JSONObject): JSONObject {
         app.control.requireAgent(session)
         val hands = HandsService.current()
+        hands.startReading()
         val confirmed = q.optString("confirmed").ifEmpty { null }
         when (op) {
             "tree" -> return hands.tree(session)
