@@ -80,7 +80,8 @@ class Overlay(private val service: HandsService, private val control: Control) {
         own.post {
             val side = if (capsuleParams.gravity and Gravity.BOTTOM == Gravity.BOTTOM) Gravity.TOP else Gravity.BOTTOM
             capsuleParams.gravity = side or Gravity.CENTER_HORIZONTAL
-            if (shown) windows.updateViewLayout(capsule, capsuleParams)
+            if (!shown) return@post done.countDown()
+            windows.updateViewLayout(capsule, capsuleParams)
             // The new place reaches the input dispatcher with the next frame.
             capsule.postOnAnimationDelayed({ done.countDown() }, MOVE_MS)
         }
