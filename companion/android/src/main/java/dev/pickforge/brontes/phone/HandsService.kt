@@ -22,8 +22,6 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import kotlin.math.abs
-import kotlin.math.hypot
 
 /** Reads and touches the screen. Android runs it only while an agent has the phone. */
 class HandsService : AccessibilityService() {
@@ -138,16 +136,8 @@ class HandsService : AccessibilityService() {
     fun swipe(session: String, from: Pair<Int, Int>, to: Pair<Int, Int>, durationMs: Long, confirmed: String?) {
         requireOpenScreen(session)
         val target = reach(from.first, from.second)
-        val dx = to.first - from.first
-        val dy = to.second - from.second
-        val action = when {
-            // Android takes a finger that hardly moves for a tap or a long press.
-            // Lifting it over the control where it landed can still click.
-            hypot(dx.toFloat(), dy.toFloat()) < 3 * ViewConfiguration.get(this).scaledTouchSlop || target.keeps(to) -> if (durationMs < LONG_PRESS_MS) "tap" else "press"
-            abs(dx) <= abs(dy) -> "scroll"
-            dx < 0 -> "swipe left"
-            else -> "swipe right"
-        }
+        val slop = 3 * ViewConfiguration.get(this).scaledTouchSlop
+        val action = Guard.gesture(to.first - from.first, to.second - from.second, slop, durationMs, target.inList, target.keeps(to))
         permit(session, target, action, confirmed)
         step(getString(R.string.step_scrolling))
         stroke(session, from.first, from.second, to.first, to.second, durationMs)
@@ -454,7 +444,6 @@ class HandsService : AccessibilityService() {
     companion object {
         private const val MAX_NODES = 5_000
         private const val TAP_MS = 60L
-        private const val LONG_PRESS_MS = 300L
         private const val PART_MS = 150L
         private const val SCREEN_MS = 3_000L
         private const val COVERED_MS = 700L

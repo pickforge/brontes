@@ -70,6 +70,18 @@ class GuardTest {
         assertEquals(REFUSE_PAYMENT, Guard.control("Total\nFinalizar compra", "", row = true))
         assertEquals(CONFIRM, Guard.control("Excluir esta conversa\nAna", "", row = true))
         assertEquals(REFUSE_PAYMENT, Guard.control("Pagar com Pix\nR$ 50", "", row = true))
+        assertEquals(REFUSE_PAYMENT, Guard.control("Finalizar compra agora\nR$ 50", "", row = true))
         assertEquals(CONFIRM, Guard.control("Excluir esta conversa e todos os arquivos dela", ""))
+    }
+
+    @Test fun aGestureIsJudgedByWhatAndroidMakesOfIt() {
+        fun gesture(dx: Int, dy: Int, ms: Long = 200, inList: Boolean = false, keeps: Boolean = false) = Guard.gesture(dx, dy, 60, ms, inList, keeps)
+        assertEquals("tap", gesture(0, 1))
+        assertEquals("press", gesture(0, 1, ms = 600))
+        assertEquals("tap", gesture(0, 90, keeps = true))
+        assertEquals("swipe left", gesture(-800, 0, inList = true, keeps = true))
+        assertEquals("tap", gesture(-90, 0, keeps = true))
+        assertEquals("swipe right", gesture(800, 10))
+        assertEquals("scroll", gesture(10, -700, inList = true))
     }
 }

@@ -1,0 +1,26 @@
+---
+read_when: changing the phone companion app, phone sessions or their protocol
+paths:
+  - "companion/android/**"
+  - "packages/android/src/phone/**"
+  - "packages/mcp-server/src/tools/phone.ts"
+  - "packages/cli/src/commands/phone.ts"
+  - "docs/phone-control.md"
+---
+
+# Phone control
+
+- Judge a gesture by where it lands and lifts, not by its name. A swipe of a few pixels, or one that ends on the same control, is a tap to Android and must pass the same guard.
+  _Session review · 2026-12-27_ _Enforced:_ review
+- Fail closed when Android cannot name the front app. During a transition the window root is null, and a guard that skips null lets a bank or the Brontes app through.
+  _Session review · 2026-12-27_ _Enforced:_ review
+- Take addresses only from networks with `TRANSPORT_VPN`. Mobile carriers also use 100.64.0.0/10.
+  _Session review · 2026-12-27_ _Enforced:_ review
+- Keep binder calls such as the keyguard check outside the lock that a human touch needs. On a busy phone the touch waited more than 500 ms.
+  _Session review · 2026-12-27_ _Enforced:_ review
+- Derive the accessibility switch from the session, never from the caller. A late release or a slow start otherwise leaves it on, which some banking apps report as fraud.
+  _Session review · 2026-12-27_ _Enforced:_ review
+- Set `directBootAware` on each component and use device protected storage explicitly. Test a restart with a PIN before the first unlock.
+  _Session review · 2026-12-27_ _Enforced:_ review
+- Tell a finger from an injected touch by its device id. The accessibility flag is also set on real touches in Android 15.
+  _Session review · 2026-12-27_ _Enforced:_ review

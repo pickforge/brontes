@@ -2,10 +2,14 @@ package dev.pickforge.brontes.phone
 
 import java.text.Normalizer
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
 
 /** What the agent may do with a control or an app. Pure, so it runs in plain unit tests. */
 object Guard {
     enum class Verdict { ALLOW, CONFIRM, REFUSE_PAYMENT }
+
+    private const val LONG_PRESS_MS = 300L
 
     /** A label longer than this is content, such as a message in a list, not the name of an action. */
     private const val MAX_ACTION_WORDS = 5
@@ -98,11 +102,30 @@ object Guard {
         if (lines.isEmpty()) return Verdict.CONFIRM
         val limit = if (row && lines.size > 1) MAX_ROW_WORDS else MAX_ACTION_WORDS
         // "Delete this chat" is an order however long it gets. "Ana has to delete this" is not.
-        val orders = lines.filter { it.size <= limit || it.first() in PAYMENT || it.first() in CONFIRM }
+        val orders = lines.filter { line ->
+            line.size <= limit || line.first() in PAYMENT || line.first() in CONFIRM || PAYMENT_PHRASES.any(line.joinToString(" ")::startsWith)
+        }
         return when {
             orders.any { it.any(PAYMENT::contains) || PAYMENT_PHRASES.any(it.joinToString(" ")::contains) } -> Verdict.REFUSE_PAYMENT
             orders.any { it.any(CONFIRM::contains) && it.joinToString(" ") !in HARMLESS } -> Verdict.CONFIRM
             else -> Verdict.ALLOW
+        }
+    }
+
+    /**
+     * What Android makes of a finger that moves by [dx] and [dy]. [slop] is the distance below which it
+     * is no movement, [keeps] says that it lifts over the control where it landed, which can still click.
+     */
+    fun gesture(dx: Int, dy: Int, slop: Int, durationMs: Long, inList: Boolean, keeps: Boolean): String {
+        val moves = hypot(dx.toFloat(), dy.toFloat()) >= slop
+        val sideways = abs(dx) > abs(dy)
+        val side = if (dx < 0) "swipe left" else "swipe right"
+        return when {
+            // A list row is as wide as the list, so this swipe ends where it began and still moves the row.
+            moves && sideways && inList -> side
+            !moves || keeps -> if (durationMs < LONG_PRESS_MS) "tap" else "press"
+            sideways -> side
+            else -> "scroll"
         }
     }
 
