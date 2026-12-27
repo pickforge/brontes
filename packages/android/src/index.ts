@@ -426,6 +426,7 @@ export {
   getPhoneSessionStatus,
   isPhoneSessionId,
   teardownPhoneSession,
+  dropEndedPhoneSession,
   withPhoneSession,
   type CreatePhoneSessionOptions,
   type PhoneSessionOpOptions,

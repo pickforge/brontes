@@ -17,6 +17,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.UUID
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
@@ -38,7 +39,9 @@ class HandsService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        val left = ready
         ready = CompletableFuture()
+        left.cancel(false) // Whoever still waits for this service stops waiting.
         gone.complete(Unit)
         if (::overlay.isInitialized) overlay.remove()
         super.onDestroy()
@@ -63,7 +66,7 @@ class HandsService : AccessibilityService() {
         // The keys are noise, unless the keyboard shows something that covers the app.
         val covered = front()?.root?.isVisibleToUser != true
         for (window in appWindows().filter { covered || it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }) {
-            window.root?.let { left = write(it, 0, xml, left) }
+            window.root?.let { left = write(it, 0, xml, left, Guard.mentionsCode(readAll(it))) }
         }
         xml.append("</hierarchy>")
         return JSONObject().put("xml", xml.toString())
@@ -71,17 +74,17 @@ class HandsService : AccessibilityService() {
             .put("package", front()?.root?.packageName ?: JSONObject.NULL)
     }
 
-    private fun write(node: AccessibilityNodeInfo, index: Int, out: StringBuilder, budget: Int): Int {
+    private fun write(node: AccessibilityNodeInfo, index: Int, out: StringBuilder, budget: Int, nearCode: Boolean): Int {
         if (budget <= 0 || !node.isVisibleToUser) return budget
         fun attr(name: String, value: Any?) = out.append(' ').append(name).append("=\"").append(escape(value?.toString().orEmpty())).append('"')
         out.append("<node")
         attr("index", index)
-        attr("text", if (isSecret(node)) "" else node.text?.toString()?.let(Guard::hideCode))
+        attr("text", if (isSecret(node)) "" else node.text?.toString()?.let { Guard.hideCode(it, nearCode) })
         attr("hint", node.hintText)
         attr("resource-id", node.viewIdResourceName)
         attr("class", node.className)
         attr("package", node.packageName)
-        attr("content-desc", node.contentDescription?.toString()?.let(Guard::hideCode))
+        attr("content-desc", node.contentDescription?.toString()?.let { Guard.hideCode(it, nearCode) })
         attr("checkable", node.isCheckable)
         @Suppress("DEPRECATION") // Its replacement needs Android 16.
         attr("checked", node.isChecked)
@@ -97,7 +100,7 @@ class HandsService : AccessibilityService() {
         attr("bounds", "[${box.left},${box.top}][${box.right},${box.bottom}]")
         out.append('>')
         var left = budget - 1
-        for (i in 0 until node.childCount) node.getChild(i)?.let { left = write(it, i, out, left) }
+        for (i in 0 until node.childCount) node.getChild(i)?.let { left = write(it, i, out, left, nearCode) }
         out.append("</node>")
         return left
     }
@@ -139,7 +142,8 @@ class HandsService : AccessibilityService() {
         val dy = to.second - from.second
         val action = when {
             // Android takes a finger that hardly moves for a tap or a long press.
-            hypot(dx.toFloat(), dy.toFloat()) < 3 * ViewConfiguration.get(this).scaledTouchSlop -> if (durationMs < LONG_PRESS_MS) "tap" else "press"
+            // Lifting it over the control where it landed can still click.
+            hypot(dx.toFloat(), dy.toFloat()) < 3 * ViewConfiguration.get(this).scaledTouchSlop || target.keeps(to) -> if (durationMs < LONG_PRESS_MS) "tap" else "press"
             abs(dx) <= abs(dy) -> "scroll"
             dx < 0 -> "swipe left"
             else -> "swipe right"
@@ -257,7 +261,10 @@ class HandsService : AccessibilityService() {
 
     // --- Guards ---
 
-    private class Target(val label: String, val viewId: String, val app: String, val place: String, val keyboard: Boolean, val inList: Boolean, val field: Boolean, val screen: String)
+    private class Target(val label: String, val viewId: String, val app: String, val place: String, val keyboard: Boolean, val inList: Boolean, val field: Boolean, val screen: String, val box: Rect?, val large: Boolean) {
+        /** A map or a canvas is one big control without a name. Moving inside it is only moving. */
+        fun keeps(point: Pair<Int, Int>) = box?.contains(point.first, point.second) == true && !(large && label.isEmpty())
+    }
 
     /** What the person was asked about. A yes counts only for exactly this. */
     private data class Question(val action: String, val place: String, val label: String, val screen: Int)
@@ -379,6 +386,7 @@ class HandsService : AccessibilityService() {
             keyboard = window?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD,
             inList = path.any { (it.collectionInfo?.rowCount ?: 0) != 0 || it.collectionItemInfo != null },
             field = control?.isEditable == true, screen = root?.let(::readAll).orEmpty(),
+            box = control?.box(), large = control != null && control.box().height() > resources.displayMetrics.heightPixels / 3,
         )
     }
 
@@ -466,13 +474,17 @@ class HandsService : AccessibilityService() {
             ready.get(5, TimeUnit.SECONDS)
         } catch (_: TimeoutException) {
             null
+        } catch (_: CancellationException) {
+            null
         }
 
-        fun current(): HandsService = ready.getNow(null) ?: throw Refusal("phone_not_ready", "The accessibility service stopped. Take the phone again.")
+        private fun open() = ready.takeIf { it.isDone && !it.isCancelled }?.getNow(null)
 
-        fun redraw() { ready.getNow(null)?.let { if (it::overlay.isInitialized) it.overlay.draw() } }
+        fun current(): HandsService = open() ?: throw Refusal("phone_not_ready", "The accessibility service stopped. Take the phone again.")
 
-        fun finish() { ready.getNow(null)?.let { if (it::overlay.isInitialized) it.overlay.remove() } }
+        fun redraw() { open()?.overlay?.draw() }
+
+        fun finish() { open()?.overlay?.remove() }
 
         private fun AccessibilityNodeInfo.box() = Rect().also(::getBoundsInScreen)
 

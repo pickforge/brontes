@@ -57,6 +57,9 @@ class GuardTest {
     @Test fun oneTimeCodesAreHiddenAndOtherNumbersStay() {
         assertEquals("Seu código é •••••• ", Guard.hideCode("Seu código é 482913 "))
         assertEquals("Your verification code: •••-•••", Guard.hideCode("Your verification code: 123-456"))
+        assertTrue(Guard.mentionsCode("Código de verificação\n482913"))
+        assertEquals("••••••", Guard.hideCode("482913", nearCode = true))
+        assertEquals("Sala 1204", Guard.hideCode("Sala 1204", nearCode = true))
         assertEquals("Reunião às 14:30, sala 1204", Guard.hideCode("Reunião às 14:30, sala 1204"))
     }
 
@@ -65,5 +68,8 @@ class GuardTest {
         assertEquals(CONFIRM, Guard.control("Excluir\nEsta ação não pode ser desfeita", ""))
         assertEquals(ALLOW, Guard.control("Ana\nPreciso pagar o aluguel\n14:02", "", row = true))
         assertEquals(REFUSE_PAYMENT, Guard.control("Total\nFinalizar compra", "", row = true))
+        assertEquals(CONFIRM, Guard.control("Excluir esta conversa\nAna", "", row = true))
+        assertEquals(REFUSE_PAYMENT, Guard.control("Pagar com Pix\nR$ 50", "", row = true))
+        assertEquals(CONFIRM, Guard.control("Excluir esta conversa e todos os arquivos dela", ""))
     }
 }

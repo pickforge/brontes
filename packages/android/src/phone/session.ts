@@ -92,9 +92,14 @@ export async function withPhoneSession<T>(id: string, env: EnvLike, use: () => P
   try {
     return await withAgentPermit(id, env, use);
   } catch (error) {
-    if (error instanceof PhoneError && error.code === "not_taken") await destroyPhoneSession(id, env, { env }).catch(() => {});
+    await dropEndedPhoneSession(id, env, error);
     throw error;
   }
+}
+
+/** Removes the record when `error` says that the phone ended the session. */
+export async function dropEndedPhoneSession(id: string, env: EnvLike, error: unknown): Promise<void> {
+  if (error instanceof PhoneError && error.code === "not_taken") await destroyPhoneSession(id, env, { env }).catch(() => {});
 }
 
 export interface PhoneSessionOpOptions {

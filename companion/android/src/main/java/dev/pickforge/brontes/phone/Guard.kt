@@ -97,22 +97,29 @@ object Guard {
         val lines = label.lines().map(::split).filter { it.isNotEmpty() }
         if (lines.isEmpty()) return Verdict.CONFIRM
         val limit = if (row && lines.size > 1) MAX_ROW_WORDS else MAX_ACTION_WORDS
-        val short = lines.filter { it.size <= limit }
+        // "Delete this chat" is an order however long it gets. "Ana has to delete this" is not.
+        val orders = lines.filter { it.size <= limit || it.first() in PAYMENT || it.first() in CONFIRM }
         return when {
-            short.any { it.any(PAYMENT::contains) || PAYMENT_PHRASES.any(it.joinToString(" ")::contains) } -> Verdict.REFUSE_PAYMENT
-            short.any { it.any(CONFIRM::contains) && it.joinToString(" ") !in HARMLESS } -> Verdict.CONFIRM
+            orders.any { it.any(PAYMENT::contains) || PAYMENT_PHRASES.any(it.joinToString(" ")::contains) } -> Verdict.REFUSE_PAYMENT
+            orders.any { it.any(CONFIRM::contains) && it.joinToString(" ") !in HARMLESS } -> Verdict.CONFIRM
             else -> Verdict.ALLOW
         }
     }
 
     /** Messages and notifications show one-time codes. The agent sees that there is one, not which. */
-    fun hideCode(text: String): String {
-        val words = split(text)
-        val joined = words.joinToString(" ")
-        val about = words.any(SECRET::contains) || words.any(CODE::contains) || SECRET_PHRASES.any(joined::contains)
+    fun hideCode(text: String, nearCode: Boolean = false): String {
+        val about = mentionsCode(text) || (nearCode && BARE_CODE.matches(text.trim()))
         return if (about) text.replace(DIGITS) { found -> found.value.replace(Regex("\\d"), "•") } else text
     }
 
+    /** Whether a window talks about a code, whose digits may stand in a view of their own. */
+    fun mentionsCode(text: String): Boolean {
+        val words = split(text)
+        val joined = words.joinToString(" ")
+        return words.any(SECRET::contains) || words.any(CODE::contains) || SECRET_PHRASES.any(joined::contains)
+    }
+
+    private val BARE_CODE = Regex("(?:\\d[ -]?){3,9}\\d")
     private val CODE = words("code", "codigo", "verification", "verificacao")
     private val DIGITS = Regex("(?<!\\d)(?:\\d[ -]?){3,9}\\d(?!\\d)")
 

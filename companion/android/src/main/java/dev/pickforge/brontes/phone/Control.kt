@@ -45,18 +45,20 @@ class Control(private val context: Context, private val store: Store) {
     private val power get() = context.getSystemService(PowerManager::class.java)
     val locked get() = keyguard.isDeviceLocked || keyguard.isKeyguardLocked
 
-    fun status(): JSONObject = synchronized(lock) {
-        JSONObject()
-            .put("allowed", store.allowed).put("locked", locked).put("screenOn", power.isInteractive)
-            .put("carModeUntil", carModeUntil ?: JSONObject.NULL).put("session", session ?: JSONObject.NULL)
+    fun status(): JSONObject {
+        val phone = JSONObject().put("allowed", store.allowed).put("locked", locked).put("screenOn", power.isInteractive)
+        return synchronized(lock) {
+            phone.put("carModeUntil", carModeUntil ?: JSONObject.NULL).put("session", session ?: JSONObject.NULL)
             .put("control", holder.name.lowercase())
+        }
     }
 
     /** One at a time, so a slow start never overlaps the next session. Stop does not wait for it. */
     fun take(id: String, name: String) = synchronized(starting) {
         if (!claim(id, name)) return@synchronized
         try {
-            if (!startHands() && !startHands()) {
+            if (!startHands() && !(has(id) && startHands())) {
+                if (!has(id)) throw Refusal("not_taken", "The person stopped the session.")
                 throw Refusal("phone_not_ready", "Android did not start the accessibility service. Pair the phone again.")
             }
         } catch (error: Exception) {
@@ -64,10 +66,12 @@ class Control(private val context: Context, private val store: Store) {
             throw if (error is SecurityException) Refusal("phone_not_ready", "The phone lost a permission. Pair it again.") else error
         }
         // The person may have pressed Stop meanwhile. That release already switched the service off.
-        synchronized(lock) { if (session != id) throw Refusal("not_taken", "The person stopped the session.") }
+        if (!has(id)) throw Refusal("not_taken", "The person stopped the session.")
         Notices.clearUnlock(context)
         onChange()
     }
+
+    private fun has(id: String) = synchronized(lock) { session == id }
 
     /** False when [id] already has the phone. */
     private fun claim(id: String, name: String): Boolean = synchronized(lock) {
@@ -87,11 +91,18 @@ class Control(private val context: Context, private val store: Store) {
     }
 
     /** Throws unless [id] has the phone right now. Checked before and between the parts of an input. */
-    fun requireAgent(id: String) = synchronized(lock) {
+    fun requireAgent(id: String) {
+        requireHolder(id)
+        // Asking Android can take long, and a finger must never wait for this lock meanwhile.
+        val closed = locked
+        requireHolder(id)
+        if (closed) throw Refusal("phone_locked", "The phone is locked. Ask the person to unlock it.")
+    }
+
+    private fun requireHolder(id: String) = synchronized(lock) {
         if (session != id) throw Refusal("not_taken", "This session no longer has the phone.")
         lastUse = SystemClock.elapsedRealtime()
         if (holder != Holder.AGENT) throw Refusal("human_control_active", "The person is using the phone. Wait until they give it back.")
-        if (locked) throw Refusal("phone_locked", "The phone is locked. Ask the person to unlock it.")
     }
 
     fun humanTouched() = change { if (holder == Holder.AGENT) holder = Holder.HUMAN }

@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { getPhoneTakeover, isPhoneSessionId, waitForPhoneReturn } from "@pickforge/lab-android";
+import { dropEndedPhoneSession, getPhoneTakeover, isPhoneSessionId, waitForPhoneReturn } from "@pickforge/lab-android";
 import { checkHumanLeaseBusy, getSession, getTakeoverStatus, resolveDesktopCapableSession } from "@pickforge/lab-core";
 import { runTakeoverWatchdogLoop } from "@pickforge/lab-desktop-linux";
 import {
@@ -29,7 +29,10 @@ async function phoneTakeoverStatus(id: string): Promise<CommandResult> {
 async function phoneTakeoverWait(id: string, timeoutMs: number): Promise<CommandResult> {
   await assertSession(id);
   const startedAt = Date.now();
-  const returned = await waitForPhoneReturn(id, { timeoutMs });
+  const returned = await waitForPhoneReturn(id, { timeoutMs }).catch(async (error: unknown) => {
+    await dropEndedPhoneSession(id, process.env, error);
+    throw error;
+  });
   const data = { sessionId: id, outcome: returned ? "returned" : "timeout", waitedMs: Date.now() - startedAt, screenshot: null };
   return returned
     ? { data, lines: [`session ${id} is back under agent control`] }

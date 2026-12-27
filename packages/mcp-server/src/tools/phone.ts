@@ -3,6 +3,7 @@ import path from "node:path";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   callPhone,
+  dropEndedPhoneSession,
   getPhoneScreenshot,
   getPhoneTakeover,
   getPhoneUiTree,
@@ -164,6 +165,7 @@ export async function phoneTakeoverWait(
     if (!await waitForPhoneReturn(session, { env: ctx.env, signal, timeoutMs })) return report("timeout");
   } catch (error) {
     if (signal.aborted) return report("cancelled");
+    await dropEndedPhoneSession(session, ctx.env, error);
     throw error;
   }
   try {

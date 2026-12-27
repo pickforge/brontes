@@ -61,7 +61,7 @@ class Overlay(private val service: HandsService, private val control: Control) {
         }
         shown = true
         draw()
-        visible()
+        border.postOnAnimationDelayed(visible, STATE_MS) // The border has faded in by then.
     }
 
     fun remove() = onOwnThread {

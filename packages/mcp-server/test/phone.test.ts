@@ -139,6 +139,13 @@ it("waits for the person to give the phone back", async () => {
   expect((await call("request_takeover", { session, message: "help" })).errors[0]).toContain("touching its screen");
 });
 
+it("forgets the session when the person ends it during a wait", async () => {
+  const session = await takePhone();
+  phone.on.wait = () => ({ error: { code: "not_taken" } });
+  expect(await call("takeover_wait", { session })).toMatchObject({ ok: false, code: "not_taken" });
+  expect((await call("session_status")).sessions).toEqual([]);
+});
+
 it("lets status and destroy finish when the phone is gone", async () => {
   const session = await takePhone();
   phone.on.release = () => ({});
