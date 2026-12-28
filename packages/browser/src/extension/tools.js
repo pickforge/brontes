@@ -206,12 +206,16 @@ function snapshot(action, args) {
     if (text) return text.trim();
     return element.matches("button,a,summary") ? element.innerText.trim() : "";
   }
-  // The address a link leads to. A long one is left out whole: a cut address leads elsewhere.
+  // The address a link leads to, as the browser resolved it. One with a secret or too long is left out whole:
+  // a cut address leads elsewhere.
+  const secret = /token|secret|passw|api[_-]?key|bearer|credential|cookie|sess|csrf|xsrf|jwt|signature|^(?:[th]?otp|o?auth|authorization|code|sid|key|sig)$/i;
   function address(element) {
     if (element.localName !== "a" || !element.hasAttribute("href")) return;
     try {
-      const url = new URL(element.getAttribute("href"), element.baseURI);
+      const url = new URL(element.href);
       if (!["https:", "http:"].includes(url.protocol)) return;
+      const names = [url.search, url.hash.replace(/^#[^=&]*\?|^#/, "")].flatMap((part) => [...new URLSearchParams(part).keys()]);
+      if (names.some((name) => secret.test(name))) return;
       url.username = url.password = "";
       return url.href.length <= 2048 ? url.href : undefined;
     } catch { return; }
