@@ -5,7 +5,10 @@ import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PixelFormat
@@ -34,6 +37,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.view.animation.PathInterpolator
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import java.util.concurrent.CountDownLatch
@@ -42,7 +46,7 @@ import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-/** The border and the capsule. They exist only while an agent session is open. */
+/** The border, the cursor and the capsule. They exist only while an agent session is open. */
 class Overlay(private val service: HandsService, private val control: Control, private val store: Store) {
     private val windows = service.getSystemService(WindowManager::class.java)
     /** Reading the screen can keep the main thread busy. A finger must not wait for that. */
@@ -50,7 +54,21 @@ class Overlay(private val service: HandsService, private val control: Control, p
     private val own = Handler(thread.looper)
     private val border = BorderView(service)
     private val capsule = CapsuleView(service)
+    private val cursor = CursorView(service)
+    /** The border and the cursor cover the whole screen and take no touch, so one window holds both. */
+    private val glass = FrameLayout(service).apply {
+        addView(border)
+        addView(cursor)
+    }
     private var shown = false
+
+    /** Open until the cursor reaches the point the agent is about to touch. */
+    @Volatile private var landed = CountDownLatch(0)
+
+    /** The lock screen follows, and the cursor must not lie on it. */
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = cursor.reset()
+    }
 
     private val borderParams = params(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
         flags = flags or LayoutParams.FLAG_NOT_TOUCHABLE or LayoutParams.FLAG_KEEP_SCREEN_ON
@@ -87,22 +105,26 @@ class Overlay(private val service: HandsService, private val control: Control, p
         capsule.begin(control.title)
         moveTo(rest())
         try {
-            windows.addView(border, borderParams)
+            windows.addView(glass, borderParams)
             windows.addView(capsule, capsuleParams)
         } catch (_: WindowManager.BadTokenException) {
             return@onOwnThread
         }
         shown = true
+        service.registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), null, own)
         draw()
         border.postOnAnimationDelayed(visible, STATE_MS) // The border has faded in by then.
     }
 
     fun remove() = onOwnThread {
+        // Android drops it by itself when it destroys the service first, and then this throws.
+        if (shown) runCatching { service.unregisterReceiver(screenOff) }
         shown = false
         held = false
         settle?.cancel()
         own.removeCallbacks(tick)
-        for (view in listOf(border, capsule)) runCatching { windows.removeViewImmediate(view) }
+        landed.countDown()
+        for (view in listOf(glass, capsule)) runCatching { windows.removeViewImmediate(view) }
         thread.quitSafely()
     }
 
@@ -209,6 +231,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
     /** After the screen turned or a foldable opened. */
     fun place() = onOwnThread {
         if (!shown) return@onOwnThread
+        cursor.reset() // Its point belongs to the old shape of the screen.
         settle?.cancel()
         // They belong to the old shape of the screen.
         controls = emptyList()
@@ -254,6 +277,46 @@ class Overlay(private val service: HandsService, private val control: Control, p
             capsule.postOnAnimationDelayed({ done.countDown() }, MOVE_MS)
         }
         if (asked) done.await(1, TimeUnit.SECONDS)
+    }
+
+    // --- Cursor ---
+
+    /** The cursor starts toward a point as soon as the agent knows it, while the checks still run. */
+    fun point(x: Int, y: Int, text: Boolean = false) {
+        val done = CountDownLatch(1)
+        landed = done
+        if (!own.post { if (shown && control.holder == Control.Holder.AGENT) cursor.aim(x, y, text, done) else done.countDown() }) done.countDown()
+    }
+
+    /** Waits a moment for the cursor to be there. With reduced motion it already is. */
+    fun awaitCursor() {
+        if (ValueAnimator.areAnimatorsEnabled()) landed.await(ARRIVE_MS, TimeUnit.MILLISECONDS)
+    }
+
+    fun fingerDown(x: Int, y: Int) {
+        own.post { if (shown && control.holder == Control.Holder.AGENT) cursor.down(x, y) }
+    }
+
+    fun fingerMove(x: Float, y: Float, ms: Long) {
+        own.post { if (shown && control.holder == Control.Holder.AGENT) cursor.drag(x, y, ms) }
+    }
+
+    fun fingerUp() {
+        own.post { cursor.up() }
+    }
+
+    /** A picture of the screen must not show the cursor. Waits only when it is there. */
+    fun <T> unseen(picture: () -> T): T {
+        val gone = CountDownLatch(1)
+        val asked = own.post {
+            if (!shown || !cursor.conceal(gone::countDown)) gone.countDown()
+        }
+        if (asked) gone.await(PICTURE_S, TimeUnit.SECONDS)
+        try {
+            return picture()
+        } finally {
+            own.post { cursor.reveal() }
+        }
     }
 
     /** Whether the gesture that [began] then ended because the person took hold of the capsule, not of the app. */
@@ -345,6 +408,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
     }
 
     fun draw() = onOwnThread {
+        if (control.holder != Control.Holder.AGENT) cursor.dismiss()
         if (!shown || pressed) return@onOwnThread
         val changed = capsule.show(control.holder == Control.Holder.AGENT)
         glow()
@@ -674,6 +738,10 @@ class Overlay(private val service: HandsService, private val control: Control, p
         const val PRESS_MS = 190L
         const val STATE_MS = 360L
         const val MOVE_MS = 48L
+        /** The longest an agent waits for the cursor before it touches. */
+        const val ARRIVE_MS = 220L
+        /** A busy phone can be late with the frame that takes the cursor off a picture. */
+        const val PICTURE_S = 2L
         const val RING_MS = 1_100L
         const val BEAT_MS = 1_800L
     }

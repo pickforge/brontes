@@ -317,12 +317,14 @@ class HandsService : AccessibilityService() {
     fun screenshot(session: String): JSONObject {
         overlay.look(getString(R.string.step_reading), commandAt)
         requireOpenScreen(session)
-        val shot = try {
-            capture { done -> takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, done) }
-        } catch (failure: CaptureFailed) {
-            if (failure.code != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) throw failure
-            SystemClock.sleep(SCREENSHOT_INTERVAL_MS)
-            capture { done -> takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, done) }
+        val shot = overlay.unseen {
+            try {
+                capture { done -> takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, done) }
+            } catch (failure: CaptureFailed) {
+                if (failure.code != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) throw failure
+                SystemClock.sleep(SCREENSHOT_INTERVAL_MS)
+                capture { done -> takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, done) }
+            }
         }
         val png = ByteArrayOutputStream()
         val size = shot.hardwareBuffer.use { buffer ->
@@ -337,9 +339,11 @@ class HandsService : AccessibilityService() {
     // --- Acting ---
 
     fun tap(session: String, x: Int, y: Int, confirmed: String?, asked: String) {
+        overlay.point(x, y)
         requireOpenScreen(session)
         val target = reach(x, y)
         permit(session, target, "tap", confirmed, asked)
+        overlay.awaitCursor()
         requireFree(session)
         step(tapping(target.label))
         stroke(session, x, y, x, y, TAP_MS)
@@ -359,11 +363,13 @@ class HandsService : AccessibilityService() {
     }
 
     fun swipe(session: String, from: Pair<Int, Int>, to: Pair<Int, Int>, durationMs: Long, confirmed: String?) {
+        overlay.point(from.first, from.second)
         requireOpenScreen(session)
         val target = reach(from.first, from.second)
         val slop = 3 * ViewConfiguration.get(this).scaledTouchSlop
         val action = Guard.gesture(to.first - from.first, to.second - from.second, slop, durationMs, target.inList, target.keeps(to))
         permit(session, target, action, confirmed)
+        overlay.awaitCursor()
         requireFree(session)
         step(R.string.step_browsing)
         stroke(session, from.first, from.second, to.first, to.second, durationMs)
@@ -385,6 +391,7 @@ class HandsService : AccessibilityService() {
         val start = field.textSelectionStart.takeIf { it in 0..old.length } ?: old.length
         val end = field.textSelectionEnd.takeIf { it in start..old.length } ?: start
         val next = old.replaceRange(start, end, text)
+        field.box().let { overlay.point(it.centerX(), it.centerY(), text = true) }
         requireFree(session)
         step(R.string.step_typing)
         val done = field.performAction(
@@ -453,22 +460,28 @@ class HandsService : AccessibilityService() {
         val at = { part: Int -> (x1 + (x2 - x1) * part / parts.toFloat()) to (y1 + (y2 - y1) * part / parts.toFloat()) }
         var last: StrokeDescription? = null
         requireFree(session)
-        for (part in 0 until parts) {
-            try {
-                control.requireAgent(session)
-            } catch (refusal: Refusal) {
-                last?.let { finish(it, at(part), at(parts)) }
-                throw refusal
+        overlay.fingerDown(x1, y1)
+        try {
+            for (part in 0 until parts) {
+                try {
+                    control.requireAgent(session)
+                } catch (refusal: Refusal) {
+                    last?.let { finish(it, at(part), at(parts)) }
+                    throw refusal
+                }
+                val began = SystemClock.elapsedRealtime()
+                val next = extend(last, at(part), at(part + 1), durationMs / parts, more = part < parts - 1)
+                if (x1 != x2 || y1 != y2) at(part + 1).let { overlay.fingerMove(it.first, it.second, next.duration) }
+                if (!send(next)) {
+                    // Android cancels our gesture when a finger lands, sometimes without reporting the touch.
+                    if (overlay.tookFinger(began)) throw capsuleMoved()
+                    control.humanTouched()
+                    control.requireAgent(session)
+                }
+                last = next
             }
-            val began = SystemClock.elapsedRealtime()
-            val next = extend(last, at(part), at(part + 1), durationMs / parts, more = part < parts - 1)
-            if (!send(next)) {
-                // Android cancels our gesture when a finger lands, sometimes without reporting the touch.
-                if (overlay.tookFinger(began)) throw capsuleMoved()
-                control.humanTouched()
-                control.requireAgent(session)
-            }
-            last = next
+        } finally {
+            overlay.fingerUp() // Also when the stroke is refused or cut short.
         }
     }
 
