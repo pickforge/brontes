@@ -147,14 +147,18 @@ class Overlay(private val service: HandsService, private val control: Control, p
         }
     }
 
-    /** Where the person left the capsule, or the middle of the bottom edge. */
+    /**
+     * Where the person left the capsule, or the middle of the bottom edge. Its button stays in place
+     * when the words get longer or shorter, because a finger may already be on its way there.
+     */
     private fun home(size: Size, area: Placement.Area): Point {
-        val left = store.capsule ?: return Point((area.left + area.right - size.width) / 2, area.bottom - size.height)
+        val left = store.capsule ?: return Point(((area.left + area.right + service.dp(USUAL_WIDTH)) / 2 - size.width).coerceAtLeast(area.left), area.bottom - size.height)
         return Point(left.x(size.width, area), left.y(size.height, area))
     }
 
     /** Its home, or the nearest place where it is in nobody's way. */
     private fun rest(): Rect {
+        capsule.buttonFirst(store.capsule?.right == false)
         val size = size()
         val area = area()
         val home = home(size, area)
@@ -385,6 +389,21 @@ class Overlay(private val service: HandsService, private val control: Control, p
             for (view in listOf(ring, label, time, action)) addView(view)
         }
 
+        private var buttonOnLeft = false
+
+        /** The button stands at the edge of the screen that holds the capsule. */
+        fun buttonFirst(left: Boolean) {
+            if (left == buttonOnLeft) return
+            buttonOnLeft = left
+            if (stops) offerStop()
+            requestLayout()
+            if (!isLaidOut) return
+            for (view in listOf(ring, label, time, action)) {
+                view.alpha = 0f
+                view.glide(STATE_MS) { alpha(1f) }
+            }
+        }
+
         private fun shownParts() = listOf(ring, label, time).filter { it.visibility != GONE }
 
         override fun onMeasure(widthSpec: Int, heightSpec: Int) {
@@ -405,18 +424,19 @@ class Overlay(private val service: HandsService, private val control: Control, p
         private var limit = 0
 
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-            val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
-            fun put(view: View, start: Int) {
-                val x = if (rtl) width - start - view.measuredWidth else start
+            fun put(view: View, x: Int) {
                 val y = (height - view.measuredHeight) / 2
                 view.layout(x, y, x + view.measuredWidth, y + view.measuredHeight)
             }
-            var x = context.dp(EDGE)
-            for (view in shownParts()) {
+            val gap = context.dp(GAP)
+            val parts = shownParts().let { if (layoutDirection == LAYOUT_DIRECTION_RTL) it.reversed() else it }
+            // The words keep their distance to the button while the capsule grows or shrinks.
+            var x = if (buttonOnLeft) action.measuredWidth else width - action.measuredWidth - parts.sumOf { it.measuredWidth + gap } + gap
+            for (view in parts) {
                 put(view, x)
-                x += view.measuredWidth + context.dp(GAP)
+                x += view.measuredWidth + gap
             }
-            put(action, width - action.measuredWidth)
+            put(action, if (buttonOnLeft) 0 else width - action.measuredWidth)
         }
 
         fun begin(title: String) {
@@ -469,16 +489,19 @@ class Overlay(private val service: HandsService, private val control: Control, p
             action.setPadding(side, 0, side, 0)
         }
 
-        private fun button(start: Int) = InsetDrawable(context.pill(R.color.marble), start, context.dp(SLIM + ROOM), context.dp(ROOM), context.dp(SLIM + ROOM))
+        /** [inner] is the room between the pill and the words. */
+        private fun button(inner: Int): Drawable = inset(context.pill(R.color.marble), inner, context.dp(ROOM), context.dp(SLIM + ROOM))
+
+        private fun inset(shape: Drawable, inner: Int, outer: Int, top: Int) =
+            if (buttonOnLeft) InsetDrawable(shape, outer, top, inner, top) else InsetDrawable(shape, inner, top, outer, top)
 
         /** A square in a circle at the end of the room that a finger needs. */
         private fun stopIcon(): Drawable {
             val circle = context.dp(MIN_TOUCH - 2 * (SLIM + ROOM))
-            val start = context.dp(MIN_TOUCH) - circle - context.dp(ROOM)
+            val inner = context.dp(MIN_TOUCH) - circle - context.dp(ROOM)
             val square = GradientDrawable().apply { setColor(context.getColor(R.color.on_marble)); cornerRadius = context.dp(2).toFloat() }
             val edge = (circle - context.dp(SQUARE)) / 2
-            val top = context.dp(SLIM + ROOM) + edge
-            return LayerDrawable(arrayOf(button(start), InsetDrawable(square, start + edge, top, context.dp(ROOM) + edge, top)))
+            return LayerDrawable(arrayOf(button(inner), inset(square, inner + edge, context.dp(ROOM) + edge, context.dp(SLIM + ROOM) + edge)))
                 .apply { paddingMode = LayerDrawable.PADDING_MODE_STACK } // The circle must not push the square out.
         }
 
@@ -522,6 +545,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
 
     private companion object {
         const val CAPSULE_WIDTH = 256
+        const val USUAL_WIDTH = 200
         const val MIN_TOUCH = 48
         const val EDGE_MARGIN = 8
         const val SURFACE = 3
