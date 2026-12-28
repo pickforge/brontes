@@ -45,6 +45,7 @@ import {
   type DeviceStateChange,
   type DisplayPreset,
   type FoldAction,
+  type PhoneActivity,
   type RotationDegrees,
 } from "@pickforge/lab-android";
 import { HumanControlActiveError, holdSessionUse, listSessions, redactSecrets } from "@pickforge/lab-core";
@@ -74,11 +75,15 @@ export interface AndroidTargetOptions extends BaseCliOptions {
   session?: string;
   serial?: string;
   waitReady?: string;
+  /** Phone only: what the agent does until its next command. */
+  meanwhile?: PhoneActivity;
 }
 
 export interface AndroidGestureOptions extends AndroidTargetOptions {
   /** Phone only: the confirmId of a refusal the person has since said yes to. */
   confirmed?: string;
+  /** Phone only: the label of the control, when the person's own request already named this action. */
+  asked?: string;
 }
 
 function waitReadySecondsOf(opts: AndroidTargetOptions): number | undefined {

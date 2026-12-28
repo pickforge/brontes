@@ -26,3 +26,15 @@ paths:
   _Session review · 2026-12-27_ _Enforced:_ review
 - Never ask a window for its root in a loop while an app starts. The question holds the start up for five seconds. Wait for window events, then ask once.
   _Session review · 2026-12-27_ _Enforced:_ review
+- Do not tell which app is in front from the last window event. The home screen may report itself after the app it opened, and the start then waited for its full time limit. Match the id of the front window with the ids in the reports, without asking the app.
+  _Session review · 2026-12-28_ _Enforced:_ review
+- Guard every overlay call in a service callback. Android can deliver a configuration change before the service has connected.
+  _Session review · 2026-12-28_ _Enforced:_ review
+- Compare the whole label, with its numbers and their order, when an earlier yes stands for a control. A yes for "Delete 2 photos" must not reach "Delete 20 photos".
+  _PR review · 2026-12-28_ _Enforced:_ test
+- End an interrupted gesture where the approved one would have ended. Lifted halfway, a slow scroll that began on a button is a tap on it.
+  _PR review · 2026-12-28_ _Enforced:_ review
+- Android writes money with a no-break space, as in "R$ 50,00". Match `\p{Zs}` beside `\s`.
+  _PR review · 2026-12-28_ _Enforced:_ test
+- An error text for an agent must not teach it to confirm its own action. Say who has to say yes.
+  _PR review · 2026-12-28_ _Enforced:_ test

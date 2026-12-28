@@ -9,6 +9,44 @@ import kotlin.math.hypot
 object Guard {
     enum class Verdict { ALLOW, CONFIRM, REFUSE_PAYMENT }
 
+    /** What a control does to other people or things, for the word the capsule shows. */
+    enum class Deed(vararg val words: String) {
+        LIKE("like", "curtir"), SEND("send", "enviar", "envie"), POST("post", "postar", "publish", "publicar", "tweet"),
+        FOLLOW("follow", "seguir"), SHARE("share", "compartilhar"), DELETE("delete", "excluir", "apagar", "deletar"),
+    }
+
+    fun deed(label: String): Deed? = split(label).firstOrNull()?.let { word -> Deed.entries.find { word in it.words } }
+
+    /**
+     * Whether [asked], the label that the person's own request was about, still names this control. The
+     * words must be the same, so a yes for "Send to Ana" does not reach Bruno and a list of actions
+     * covers none. A like only needs its action, because its label counts the others. Permissions and
+     * installs, and money on the [screen], always need a new yes.
+     */
+    fun covers(asked: String, label: String, screen: String): Boolean {
+        if (onlyLikes(label)) return split(uncounted(asked)).let { given -> given.any(Deed.LIKE.words::contains) && split(uncounted(label)).containsAll(given) }
+        val words = split(label)
+        return words.any(CONFIRM::contains) && words.none(SYSTEM::contains) && words == split(asked) && !mentionsMoney(screen)
+    }
+
+    /** "Like this post" and "Like comment" only like, but "Like and post" and "Like and share" do more. */
+    private fun onlyLikes(label: String): Boolean {
+        val words = split(label.replace("&", " and "))
+        return deed(label) == Deed.LIKE && words.withIndex().all { (at, word) ->
+            word !in CONFIRM || word in Deed.LIKE.words || word in LIKED && words[at - 1] !in setOf("and", "or", "e", "ou")
+        }
+    }
+
+    /** Without the number of likes, which changes between two readings. */
+    private fun uncounted(text: String) = text.replace(COUNT, " ")
+
+    /** An amount, or a price without its currency next to a word such as "Pix". */
+    private fun mentionsMoney(text: String): Boolean {
+        val words = split(text)
+        return MONEY.containsMatchIn(text) || PAYMENT_PHRASES.any(words.joinToString(" ")::contains) ||
+            words.any(PAYMENT::contains) && PRICE.containsMatchIn(text)
+    }
+
     private const val LONG_PRESS_MS = 300L
 
     /** A label longer than this is content, such as a message in a list, not the name of an action. */
@@ -25,6 +63,16 @@ object Guard {
         "place order", "order now", "fazer pedido", "finalizar pedido", "finalizar compra", "confirmar pedido",
         "transfer money", "send money", "enviar dinheiro", "start trial", "add funds", "add card", "adicionar cartao",
     )
+    private val SYSTEM = words(
+        "install", "instalar", "uninstall", "desinstalar", "allow", "permitir", "grant", "conceder", "accept", "aceitar",
+        "reset", "redefinir", "restaurar",
+    )
+    private val LIKED = words("post", "comment", "reply", "tweet")
+    private val COUNT = Regex("\\b\\d[\\d.,]*[\\s\\p{Zs}]?(?:(?:[kmb]|mil|mi)\\b)?", RegexOption.IGNORE_CASE)
+    private val PRICE = Regex("\\d[.,]\\d{2}(?!\\d)")
+
+    /** Android writes "R$ 50" with a space that does not break the line, which `\s` does not match. */
+    private val MONEY = Regex("(?:[$€£¥₹]|\\b(?:BRL|USD|EUR|GBP)\\b)[\\s\\p{Zs}]{0,2}\\d|\\d[\\s\\p{Zs}]{0,2}(?:[$€£¥₹]|\\b(?:BRL|USD|EUR|GBP|real|reais|dollars?|d[oó]lar(?:es)?|euros?|pounds?|libras?)\\b)", RegexOption.IGNORE_CASE)
     private val CONFIRM = words(
         "send", "enviar", "envie", "enviando", "post", "postar", "publish", "publicar", "tweet", "reply", "responder",
         "comment", "comentar", "share", "compartilhar", "forward", "encaminhar", "delete", "excluir", "apagar",
@@ -106,6 +154,8 @@ object Guard {
             line.size <= limit || line.first() in PAYMENT || line.first() in CONFIRM || PAYMENT_PHRASES.any(line.joinToString(" ")::startsWith)
         }
         return when {
+            // "Send R$ 50 to Ana" sends money, whatever the button calls it.
+            orders.any { it.any(CONFIRM::contains) } && MONEY.containsMatchIn(label) -> Verdict.REFUSE_PAYMENT
             orders.any { it.any(PAYMENT::contains) || PAYMENT_PHRASES.any(it.joinToString(" ")::contains) } -> Verdict.REFUSE_PAYMENT
             orders.any { it.any(CONFIRM::contains) && it.joinToString(" ") !in HARMLESS } -> Verdict.CONFIRM
             else -> Verdict.ALLOW

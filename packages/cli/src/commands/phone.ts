@@ -10,6 +10,7 @@ import {
   PhoneError,
   removePhonePairing,
   withPhoneSession,
+  type PhoneActivity,
   type SwipeGesture,
 } from "@pickforge/lab-android";
 import {
@@ -81,6 +82,8 @@ interface PhoneTargetOptions extends BaseCliOptions {
   session?: string;
   serial?: string;
   confirmed?: string;
+  asked?: string;
+  meanwhile?: PhoneActivity;
 }
 
 async function onPhone<T>(opts: PhoneTargetOptions, use: (session: string) => Promise<T>): Promise<T> {
@@ -89,10 +92,10 @@ async function onPhone<T>(opts: PhoneTargetOptions, use: (session: string) => Pr
   return withPhoneSession(id, process.env, () => use(id));
 }
 
-/** `fields` go to the phone and, without the confirmation, into the report. */
+/** `fields` go to the phone and into the report, the rest only to the phone. */
 function sendInput(opts: PhoneTargetOptions, op: string, fields: Record<string, unknown>, line: string): Promise<CommandResult> {
   return onPhone(opts, async (session) => {
-    await callPhone(op, { session, ...fields, confirmed: opts.confirmed });
+    await callPhone(op, { session, ...fields, confirmed: opts.confirmed, asked: opts.asked, meanwhile: opts.meanwhile });
     return { data: { sessionId: session, ...fields }, lines: [`${line} on the phone`] };
   });
 }
@@ -123,7 +126,7 @@ export function phoneType(opts: PhoneTargetOptions, text: string): Promise<Comma
 
 export function phoneLaunch(opts: PhoneTargetOptions, packageName: string, activity: string | undefined): Promise<CommandResult> {
   return onPhone(opts, async (session) => {
-    await callPhone("launch", { session, package: packageName, activity });
+    await callPhone("launch", { session, package: packageName, activity, meanwhile: opts.meanwhile });
     return { data: { sessionId: session, packageName }, lines: [`launched ${packageName} on the phone`] };
   });
 }
@@ -145,7 +148,7 @@ export function readPhoneUiTree(
   opts: PhoneTargetOptions,
 ): Promise<{ target: Record<string, unknown>; xml: string; density: number | null }> {
   return onPhone(opts, async (session) => {
-    const tree = await getPhoneUiTree(session);
+    const tree = await getPhoneUiTree(session, { meanwhile: opts.meanwhile });
     return { target: { sessionId: session, package: tree.package }, xml: tree.xml, density: tree.density };
   });
 }

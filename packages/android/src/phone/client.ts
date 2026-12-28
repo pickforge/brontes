@@ -19,6 +19,10 @@ const INPUT_OPS = new Set(["tap", "swipe", "type", "back", "home", "launch"]);
 /** Reads, and the release of one named session, are safe to send again. */
 const REPEATABLE_OPS = new Set(["status", "tree", "screenshot", "release"]);
 
+/** What an agent may say it does after a command. The phone shows it in the person's language. */
+export const PHONE_ACTIVITIES = ["watching", "listening", "reading", "waiting"] as const;
+export type PhoneActivity = typeof PHONE_ACTIVITIES[number];
+
 export interface PhoneCallOptions {
   env?: EnvLike;
   signal?: AbortSignal;
@@ -122,8 +126,8 @@ export interface PhoneUiTree {
   package: string;
 }
 
-export async function getPhoneUiTree(session: string, opts: PhoneCallOptions = {}): Promise<PhoneUiTree> {
-  const data = await callPhone("tree", { session }, opts);
+export async function getPhoneUiTree(session: string, opts: PhoneCallOptions & { meanwhile?: PhoneActivity } = {}): Promise<PhoneUiTree> {
+  const data = await callPhone("tree", { session, meanwhile: opts.meanwhile }, opts);
   const xml = typeof data.xml === "string" ? data.xml.trim() : "";
   if (!xml.startsWith("<?xml") && !xml.startsWith("<hierarchy")) throw new PhoneError("bad_answer");
   const density = typeof data.density === "number" && data.density > 0 ? data.density : null;

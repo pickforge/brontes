@@ -9,6 +9,7 @@ const MESSAGES: Record<string, string> = {
   phone_not_ready: "Android did not start the phone app's accessibility service. The phone must be paired again by cable.",
   not_taken: "This session no longer has the phone. Do not take it again unless the person asks.",
   human_control_active: "The person is using the phone. Wait with takeover_wait (brontes-lab takeover wait) until they give it back.",
+  capsule_moved: "The person was moving the Brontes capsule. Read the screen and go on.",
   blocked_app: "Banks, wallets, passwords and authenticators are off limits, and the session has ended. Stop here.",
   protected_window: "This app hides its screen. Stop and let the person do this part.",
   no_text_field: "No text field has the focus. Tap the field first.",
@@ -76,7 +77,8 @@ function confirmationNeeded(error: Record<string, unknown>): PhoneError {
   const control = label === "" ? "a control without a readable name" : `"${label}"`;
   return new PhoneError(
     "needs_confirmation",
-    `Ask the person before using ${control} in ${app || "this app"}. After a yes to exactly that, repeat with confirmed "${confirmId}".`,
+    `Ask the person before using ${control} in ${app || "this app"}. After a yes to exactly that, repeat with confirmed "${confirmId}".` +
+      (label === "" ? "" : " For a tap only: if their own request already named exactly this and you did not pass asked, repeat it with asked set to this label instead."),
     { label, app, confirmId },
   );
 }

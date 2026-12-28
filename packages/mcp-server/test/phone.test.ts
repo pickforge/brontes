@@ -163,6 +163,22 @@ it("hands a refused action to the agent and sends it once the person said yes", 
   expect(await call("android_tap", { session, x: 5, y: 6, confirmed: refused.confirmId })).toMatchObject({ ok: true, x: 5, y: 6 });
 });
 
+it("passes on what the person asked for and what the agent does next", async () => {
+  const session = await takePhone();
+  phone.on.tap = ({ asked }) => asked === "Like" ? {} : { error: { code: "needs_confirmation", label: "Like", app: "Videos", confirmId: "c-1" } };
+  phone.on.tree = () => ({ xml: '<hierarchy><node text="Hello" bounds="[0,0][9,9]" /></hierarchy>', density: 420, package: "com.example" });
+  expect(await call("android_tap", { session, x: 5, y: 6, asked: "Like", meanwhile: "watching" })).toMatchObject({ ok: true, x: 5, y: 6 });
+  expect(phone.requests.at(-1)).toMatchObject({ op: "tap", asked: "Like", meanwhile: "watching" });
+  await call("android_swipe", { session, fromX: 1, fromY: 9, toX: 1, toY: 1, meanwhile: "watching" });
+  await call("android_launch_app", { session, packageName: "com.example", meanwhile: "waiting" });
+  await call("android_get_ui_tree", { session, meanwhile: "reading" });
+  expect(phone.requests.slice(-3).map(({ op, meanwhile }) => [op, meanwhile])).toEqual([["swipe", "watching"], ["launch", "waiting"], ["tree", "reading"]]);
+  const refused = await call("android_tap", { session, x: 5, y: 6 });
+  expect(refused.errors[0]).toMatch(/^Ask the person before using "Like" in Videos.*did not pass asked/);
+  phone.on.tap = () => ({ error: { code: "needs_confirmation", label: "", app: "Videos", confirmId: "c-2" } });
+  expect((await call("android_tap", { session, x: 5, y: 6, asked: "Like" })).errors[0]).not.toContain("asked");
+});
+
 it("waits for the person to give the phone back", async () => {
   const session = await takePhone();
   let turns = 0;

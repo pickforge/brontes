@@ -8,6 +8,9 @@
   `android_*` tools and give it back. Pair it once by cable with `phone pair`, then use
   `session create --type phone`. Experimental, Android 14 or later. See
   [Use your own phone from an agent](../phone-control.md). (#705)
+- The capsule on the phone is smaller, says what the agent does and for how many
+  milliseconds, and can be dragged to either side. An action that you already asked for in
+  your own words no longer needs a second yes. (#705)
 - `use` and MCP `use_place` pick where a task runs: your phone, your PC or an isolated
   computer. The answer names the place, and `auto` never picks your PC. (#705)
 - A new session closes by itself after its owner ends and it is idle for 60 minutes. The owner

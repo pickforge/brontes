@@ -643,7 +643,8 @@ function registerAndroidSessionCommands(android: Command): void {
         .option(
           "--wait-ready <seconds>",
           "wait until guest lowmemorykiller is quiet before launching (0 or omitted: no wait)",
-        ),
+        )
+        .addOption(meanwhileOption()),
     ),
   ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidLaunchApp)));
 
@@ -659,6 +660,12 @@ function registerAndroidSessionCommands(android: Command): void {
 }
 
 const CONFIRMED_HELP = "phone only: confirmId of a needs_confirmation refusal, after the person said yes to that action";
+const ASKED_HELP = 'phone only: the label of the control, such as "Like" or "Send to Ana", when the person\'s own request already named this exact action';
+
+function meanwhileOption(): Option {
+  return new Option("--meanwhile <activity>", "phone only: what you do until the next command, shown to the person")
+    .choices(["watching", "listening", "reading", "waiting"]);
+}
 
 function registerAndroidInputCommands(android: Command): void {
   withJson(
@@ -668,7 +675,9 @@ function registerAndroidInputCommands(android: Command): void {
         .description("Tap at the given coordinates")
         .argument("<x>", "x coordinate")
         .argument("<y>", "y coordinate")
-        .option("--confirmed <id>", CONFIRMED_HELP),
+        .option("--confirmed <id>", CONFIRMED_HELP)
+        .option("--asked <label>", ASKED_HELP)
+        .addOption(meanwhileOption()),
     ),
   ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidTap)));
 
@@ -682,7 +691,8 @@ function registerAndroidInputCommands(android: Command): void {
         .argument("<x2>", "end x coordinate")
         .argument("<y2>", "end y coordinate")
         .argument("[durationMs]", "duration in milliseconds, 0-10000 (device default 300)")
-        .option("--confirmed <id>", CONFIRMED_HELP),
+        .option("--confirmed <id>", CONFIRMED_HELP)
+        .addOption(meanwhileOption()),
     ),
   ).action(async (x1, y1, x2, y2, durationMs, opts) => {
     const { runAndroidSwipe } = await import("./commands/android.js");
@@ -719,7 +729,8 @@ function registerAndroidDiagnosticCommands(android: Command): void {
         .description("Dump the compact UI hierarchy (or raw XML with --raw)")
         .option("--raw", "return the raw uiautomator XML instead of the compact tree")
         .option("--max-chars <n>", "maximum output length (1000-1000000)")
-        .option("--out <path>", "write the UI tree to a file instead of stdout"),
+        .option("--out <path>", "write the UI tree to a file instead of stdout")
+        .addOption(meanwhileOption()),
     ),
   ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidUiTree)));
 
