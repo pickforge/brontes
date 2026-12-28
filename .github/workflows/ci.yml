@@ -57,11 +57,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check for design drift
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: sh scripts/design-check.sh --base "${PR_BASE_SHA:-HEAD~1}"
-
       - name: Install PickCheck
         run: |
           archive="pickcheck-x86_64-unknown-linux-gnu.tar.xz"
@@ -120,10 +115,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
           node-version: "20.19.0"
+
+      # `test` needs this job, so new drift blocks the merge. A push compares with everything it
+      # brought, and accepts a looser design-system.json that the owner already merged.
+      - name: Check for design drift
+        run: sh scripts/design-check.sh --base "$BASE" $ACCEPTED
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD' }}
+          ACCEPTED: ${{ github.event_name != 'pull_request' && '--accepted' || '' }}
 
       - uses: oven-sh/setup-bun@v2
         with:
