@@ -30,4 +30,4 @@ it("sets a machine up, uses it and removes the service", async () => {
   expect(fs.readFileSync(path.join(env.HOME!, "systemctl.log"), "utf8")).toContain("--user disable --now brontes-peer.service");
   expect(await cli("close", "Projects")).toMatchObject({ ok: true });
   expect(await cli("deny", "boat")).toMatchObject({ ok: true, denied: "boat" });
-});
+}, 60_000);

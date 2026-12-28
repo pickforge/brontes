@@ -16,7 +16,8 @@ brontes-lab peer open ~/Projects         # optional: a folder they may read
 brontes-lab peer start                   # answer now and after every login
 ```
 
-`peer stop` removes the service. `deny` and `close` undo `allow` and `open`.
+`peer stop` removes the service. `deny` and `close` undo `allow` and `open`. `deny` also
+drops the messages that wait for that machine.
 Without a login, as on a server, turn on `loginctl enable-linger`.
 
 Both machines have to allow each other. Only you do that: no MCP tool can allow a

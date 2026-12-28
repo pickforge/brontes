@@ -62,12 +62,13 @@ export async function allowPeer(peer: PeerRef, env: EnvLike = process.env): Prom
   await savePeerConfig({ ...config, allowed: [...config.allowed.filter(({ id, name }) => id !== peer.id && name !== peer.name), peer] }, env);
 }
 
-/** `id` is the machine that has this name now. It may have had another one when it was allowed. */
+/** `id` is the machine that has this name now. Without it, the name from the day it was allowed counts. What waits for it goes too. */
 export async function denyPeer(name: string, env: EnvLike = process.env, id?: string): Promise<void> {
   const config = await readPeerConfig(env);
-  const allowed = config.allowed.filter((known) => known.id !== (id ?? name) && known.name !== name);
-  if (allowed.length === config.allowed.length) throw new Error(`"${name}" is not allowed on this machine`);
-  await savePeerConfig({ ...config, allowed }, env);
+  const peer = config.allowed.find((known) => id === undefined ? known.name === name : known.id === id);
+  if (peer === undefined) throw new Error(`"${name}" is not allowed on this machine`);
+  await savePeerConfig({ ...config, allowed: config.allowed.filter((known) => known !== peer) }, env);
+  await fs.promises.rm(path.join(peersDir(env), "outbox", peer.id), { recursive: true, force: true });
 }
 
 /** How other machines name an open folder. */

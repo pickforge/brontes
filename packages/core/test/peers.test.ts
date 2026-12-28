@@ -159,11 +159,15 @@ it("follows a machine that was renamed or replaced", async () => {
   const { message, paths } = await prepareMessage({ text: "hi" }, pc);
   await pushMessage(target, { message, paths, dir: "" });
   expect(await readInbox({}, boat)).toMatchObject([{ from: { name: "pc-new" } }]);
+  await allowPeer({ id: "nOther9", name: "pc-new" }, boat);
+  await queueMessage(PC, { text: "waits" }, boat);
   await denyPeer("pc-new", boat, PC.id);
+  expect((await readPeerConfig(boat)).allowed.map(({ id }) => id)).toEqual(["nOther9"]);
+  expect(await pendingMessages(PC.id, boat)).toEqual([]);
   await expect(listPeerFiles(target)).rejects.toThrow("does not allow this machine");
   await allowPeer({ id: "nOld1", name: "pc" }, boat);
   await allowPeer(PC, boat);
-  expect((await readPeerConfig(boat)).allowed).toEqual([{ id: PC.id, name: "pc", address: PC.address }]);
+  expect((await readPeerConfig(boat)).allowed.map(({ id }) => id)).toEqual(["nOther9", PC.id]);
 });
 
 it("refuses to send keys and logins", async () => {

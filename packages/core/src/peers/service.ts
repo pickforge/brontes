@@ -5,7 +5,7 @@ import { runCommand } from "../proc.js";
 import { helloPeer, NotSaved, PeerRefused, PeerUnreachable, pullMessage, pushMessage, type PeerTarget } from "./client.js";
 import { dropPending, moveOnce, pendingMessages, prepareMessage, queueMessage, requireSendable, sweepMail, type OutgoingInput } from "./mailbox.js";
 import { startPeerServer } from "./server.js";
-import { readPeerConfig } from "./store.js";
+import { readPeerConfig, type PeerRef } from "./store.js";
 import { findNode, readTailnet, type Tailnet, type TailnetNode } from "./tailnet.js";
 
 const LOOK_MS = 15_000;
@@ -16,11 +16,14 @@ const LOCALSEND_MS = 180_000;
 
 export type Delivery = "delivered" | "queued";
 
+async function isAllowed(peer: PeerRef, env: EnvLike): Promise<boolean> {
+  return (await readPeerConfig(env)).allowed.some(({ id }) => id === peer.id);
+}
+
 /** Resolves a name to a machine that this one allows. */
 export async function allowedPeer(query: string, env: EnvLike = process.env): Promise<TailnetNode> {
   const node = findNode(await readTailnet(), query);
-  const { allowed } = await readPeerConfig(env);
-  if (!allowed.some(({ id }) => id === node.id)) throw new Error(`${node.name} is not allowed here. The person can run: brontes-lab peer allow ${node.name}`);
+  if (!(await isAllowed(node, env))) throw new Error(`${node.name} is not allowed here. The person can run: brontes-lab peer allow ${node.name}`);
   return node;
 }
 
@@ -98,7 +101,7 @@ export async function runPeerService({ env = process.env, signal, log = () => {}
   const { self } = await readTailnet();
   const server = await startPeerServer({ address: self.address, env });
   log(`listening on ${self.address}:${server.port}`);
-  const pulling = new Set<string>();
+  const pulling = new Map<string, TailnetNode>();
   try {
     while (!signal.aborted) {
       await sweepMail(env).catch((error: Error) => log(error.message));
@@ -106,8 +109,12 @@ export async function runPeerService({ env = process.env, signal, log = () => {}
       if (tailnet !== undefined && tailnet.self.address !== self.address) throw new Error("The private network address changed");
       for (const peer of await reachable(tailnet, env)) {
         void retryPending(peer, env, log);
-        if (pulling.has(peer.id)) continue;
-        pulling.add(peer.id);
+        const known = pulling.get(peer.id);
+        if (known !== undefined) {
+          Object.assign(known, peer); // It may have a new name since the collecting began.
+          continue;
+        }
+        pulling.set(peer.id, peer);
         void pullAll(peer, env, signal, log).finally(() => pulling.delete(peer.id));
       }
       await sleep(LOOK_MS, undefined, { signal }).catch(() => {});
@@ -130,6 +137,7 @@ async function retryPending(peer: PeerTarget, env: EnvLike, log: (line: string) 
   retrying.add(peer.id);
   try {
     for (const item of await pendingMessages(peer.id, env)) {
+      if (!(await isAllowed(peer, env))) return;
       await moveOnce(item.message.id, async () => {
         await pushMessage(peer, item);
         await dropPending(peer.id, item.message.id, env);
@@ -149,8 +157,7 @@ async function pullAll(peer: PeerTarget, env: EnvLike, signal: AbortSignal, log:
   const failed = new Map<string, number>();
   try {
     while (!signal.aborted) {
-      const { allowed } = await readPeerConfig(env);
-      if (!allowed.some(({ id }) => id === peer.id)) return;
+      if (!(await isAllowed(peer, env))) return;
       const skip = [...failed].filter(([, until]) => until > Date.now()).map(([id]) => id).slice(-MAX_SKIPPED);
       const id = await pullMessage(peer, env, { waitMs: PULL_WAIT_MS, skip, signal }).catch((error: unknown) => {
         // One message that does not fit must not hold the others back.
