@@ -9,7 +9,10 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.Region
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Base64
 import android.view.Display
@@ -22,9 +25,11 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Reads and touches the screen. Android runs it only while an agent has the phone. */
 class HandsService : AccessibilityService() {
@@ -37,6 +42,8 @@ class HandsService : AccessibilityService() {
         // An agent only gets the phone after the border is on the screen.
         val waiting = ready
         overlay.show { waiting.complete(this) }
+        front()?.let { answered += it.id }
+        lookSoon()
     }
 
     override fun onDestroy() {
@@ -45,18 +52,28 @@ class HandsService : AccessibilityService() {
         left.cancel(false) // Whoever still waits for this service stops waiting.
         gone.complete(Unit)
         if (::overlay.isInitialized) overlay.remove()
+        eyes.looper.quit()
         super.onDestroy()
     }
 
     override fun onInterrupt() = Unit
 
     override fun onConfigurationChanged(newConfig: Configuration) {
-        if (::overlay.isInitialized) overlay.place()
+        if (!::overlay.isInitialized) return
+        overlay.place()
+        lookSoon()
     }
 
     /** A blocked app must never find the service on, so leaving is faster than answering the PC. */
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val pkg = event.packageName?.toString()
+        // An app sends these itself, so it has started. Android sends the ones about windows.
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) answered += event.windowId
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (pkg != packageName) lookSoon() // The clock in the capsule is a change too.
+            return
+        }
+        lookSoon()
         val shown = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         if (shown && pkg != null && blocked(pkg)) control.release()
         synchronized(screen) {
@@ -66,6 +83,62 @@ class HandsService : AccessibilityService() {
         }
         // Right after a give back, the app in front is still the choice of the person.
         if (control.holder == Control.Holder.AGENT && control.turn == turn) appInFront()?.let { agentApp = it }
+    }
+
+    // --- Room for the person ---
+
+    /** An app that does not answer holds up only this thread. */
+    private val eyes = Handler(HandlerThread("brontes-eyes").apply { start() }.looper)
+    private val looking = AtomicBoolean()
+    @Volatile private var nextLook = 0L
+
+    /** Windows whose app has started. Asking another one for its content could hold its start up. */
+    private val answered = ConcurrentHashMap.newKeySet<Int>()
+
+    /** Something changed, so the capsule may now lie on a button that was not there before. */
+    private fun lookSoon() {
+        if (!looking.compareAndSet(false, true)) return
+        val wait = maxOf(LOOK_MS, nextLook - SystemClock.elapsedRealtime())
+        if (!eyes.postDelayed(::look, wait)) looking.set(false)
+    }
+
+    private fun look() {
+        looking.set(false)
+        val quiet = awaitQuiet(LOOK_AGAIN_MS)
+        if (commanded) return // The end of the command asks again.
+        if (!quiet) return lookSoon()
+        val began = SystemClock.elapsedRealtime()
+        // The screen can change while this reads it. That change then asks for another look.
+        val controls = runCatching { controls() }.getOrNull()
+        val now = SystemClock.elapsedRealtime()
+        // The app answers on the thread that draws it, so a slow one is asked less often.
+        nextLook = now + maxOf(LOOK_AGAIN_MS, 5 * (now - began))
+        if (controls == null) lookSoon() else if (!commanded) overlay.keepClear(controls)
+    }
+
+    /** Where the person can tap, without what it says. Null when the app takes too long to tell. */
+    private fun controls(): List<Rect>? {
+        val end = SystemClock.elapsedRealtime() + LOOK_LIMIT_MS
+        val found = ArrayList<Rect>()
+        var left = MAX_NODES
+        fun read(node: AccessibilityNodeInfo): Boolean {
+            if (SystemClock.elapsedRealtime() > end || --left < 0) return false
+            if (!node.isVisibleToUser) return true
+            if (isControl(node)) found += node.box()
+            return (0 until node.childCount).all { i -> node.getChild(i)?.let(::read) != false }
+        }
+        clearCache()
+        for (window in appWindows()) {
+            if (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                val keys = Region().also(window::getRegionInScreen).bounds
+                // The keyboard is taller than a button, but every part of it is one.
+                val part = dp(KEY_ROW)
+                for (top in keys.top until keys.bottom step part) found += Rect(keys.left, top, keys.right, minOf(top + part, keys.bottom))
+            } else if (window.id in answered) {
+                if (window.root?.let(::read) == false) return null
+            }
+        }
+        return found
     }
 
     private val screen = Object()
@@ -138,10 +211,12 @@ class HandsService : AccessibilityService() {
     fun startReading() { readUntil = SystemClock.elapsedRealtime() + READ_MS }
 
     private var commandAt = 0L
+    @Volatile private var commanded = false
 
     /** The time a step shows counts from the command, with the checks before the touch. */
     fun startCommand() {
         commandAt = SystemClock.elapsedRealtime()
+        commanded = true
         startReading()
     }
 
@@ -163,6 +238,8 @@ class HandsService : AccessibilityService() {
             else -> R.string.step_thinking
         }
         overlay.step(getString(text), SystemClock.elapsedRealtime())
+        commanded = false
+        lookSoon()
     }
 
     /** While the person holds the capsule nothing moves under their finger. */
@@ -480,7 +557,10 @@ class HandsService : AccessibilityService() {
             val known = apps.isNotEmpty() && apps.all { it.root?.packageName != null }
             val waited = SystemClock.elapsedRealtime() - start
             // A keyboard or a dialog may cover the whole app and stay there.
-            if (known && (waited > COVERED_MS || front()?.root?.isVisibleToUser == true)) return
+            if (known && (waited > COVERED_MS || front()?.root?.isVisibleToUser == true)) {
+                answered += apps.map { it.id }
+                return
+            }
             if (waited > SCREEN_MS) throw Refusal("protected_window", "Android does not say which app is open. Go home or open another app.")
             SystemClock.sleep(60)
         }
@@ -613,6 +693,10 @@ class HandsService : AccessibilityService() {
 
     companion object {
         private const val MAX_NODES = 5_000
+        private const val LOOK_MS = 300L
+        private const val LOOK_AGAIN_MS = 1_000L
+        private const val LOOK_LIMIT_MS = 1_500L
+        private const val KEY_ROW = 48
         private const val TAP_MS = 60L
         private const val FINISH_MS = 20L
         private const val PART_MS = 150L
