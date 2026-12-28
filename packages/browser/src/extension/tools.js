@@ -208,7 +208,7 @@ function snapshot(action, args) {
   }
   // The address a link leads to, as the browser resolved it. One with a secret or too long is left out whole:
   // a cut address leads elsewhere.
-  const secret = /token|secret|passw|api[_-]?key|bearer|credential|cookie|sess|csrf|xsrf|jwt|signature|^(?:[th]?otp|o?auth|authorization|code|sid|key|sig)$/i;
+  const secret = /token|secret|passw|api[_-]?key|bearer|credential|cookie|sess|csrf|xsrf|jwt|signature|hmac|(?<![a-z])(?:[th]?otp|sig)(?![a-z])|^(?:o?auth|authorization|code|sid|key)$/i;
   function address(element) {
     if (element.localName !== "a" || !element.hasAttribute("href")) return;
     try {

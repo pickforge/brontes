@@ -252,7 +252,11 @@ async function invokeTool(record: SessionRecord, env: EnvLike, name: string, arg
     if (!isObject(response)) return toolError("Invalid extension response");
     if (typeof response.error === "string") return toolError(sanitizeErrorText(response.error));
     if (name !== "wait_for" || response.found === true) {
-      const structuredContent = redactStructuredValue(response);
+      const structuredContent = redactStructuredValue(response) as Record<string, unknown>;
+      // An address with a part redacted leads elsewhere.
+      if (name === "take_snapshot" && typeof structuredContent.snapshot === "string") {
+        structuredContent.snapshot = structuredContent.snapshot.replace(/ url="[^"\n]*\[REDACTED\][^"\n]*"/g, " ");
+      }
       return { content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent };
     }
     if (Date.now() >= deadline) return toolError("Timed out waiting for visible text");
