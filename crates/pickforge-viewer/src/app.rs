@@ -13,7 +13,6 @@ use crate::protocol::{
     self, Backend, Command, Event, HostMode, Line, LineReader, MobileGestureCmd,
     MobileGestureKindCmd, Mode, StatusCode,
 };
-use crate::pulse::Pulse;
 use crate::scale::Scaler;
 use crate::session_copy;
 use crate::ui::{
@@ -21,6 +20,7 @@ use crate::ui::{
     RequestCard, StripState, StripStatus, Text, TitleStrip, Tooltip,
 };
 use crate::{procstat, EXIT_DISPLAY, EXIT_NO_WINDOW_SYSTEM};
+use pickforge_cursor::{mark, Material, Shape, Step};
 use pickforge_ui_tokens::{controls::Indicator, DurationsMs};
 use softbuffer::{Context, Surface};
 use std::collections::HashMap;
@@ -61,8 +61,10 @@ const PASTE_READ_LIMIT: Duration = Duration::from_secs(2);
 const HOVER_ANIM_DURATION: Duration = Duration::from_millis(140);
 /// Frame interval while the hover highlight is animating (~60 fps, #535).
 const HOVER_ANIM_FRAME: Duration = Duration::from_millis(16);
-/// The busy mark's redraw interval.
+/// The redraw interval while only the busy mark turns.
 const SPIN_FRAME: Duration = Duration::from_millis(33);
+/// The redraw interval of a running mobile gesture and a fading badge.
+const ANIM_FRAME: Duration = Duration::from_millis(16);
 /// How long a thumbnail's activity dot stays lit after a live frame arrives (#535).
 const ACTIVITY_WINDOW: Duration = Duration::from_secs(2);
 /// A pointer resting this long on an icon button shows its name.
@@ -175,6 +177,14 @@ struct ActiveMobileGesture {
     next_frame: Instant,
 }
 
+/// A completed agent click. The cursor holds it briefly; its ring runs on.
+#[derive(Debug, Clone, Copy)]
+struct Click {
+    pos: (i32, i32),
+    start: Instant,
+    held: bool,
+}
+
 struct MobileOverlayCtx {
     image: Rect,
     session: (u32, u32),
@@ -235,11 +245,7 @@ impl ActiveMobileGesture {
                 chip: self.cmd.label.clone(),
                 agent,
             },
-            MobileGestureKindCmd::Tap => MobileGesture::Tap {
-                center,
-                progress,
-                agent,
-            },
+            MobileGestureKindCmd::Tap => MobileGesture::Tap { center, agent },
             MobileGestureKindCmd::LongPress => MobileGesture::LongPress {
                 center,
                 progress,
@@ -517,21 +523,26 @@ struct App {
     cursor: Option<Arc<CursorImage>>,
     cursor_pos: (i32, i32),
     cursor_glide: Option<cursor::Glide>,
+    /// The session or human cursor on the image.
+    sprite: cursor::Sprite,
+    /// When the sprite's next frame is due. `None` while it rests.
+    cursor_frame: Option<Instant>,
+    /// Jump to the next position without a trail.
+    cursor_warp: bool,
     reduced_motion: bool,
     snap_next_cursor: bool,
-    cursor_drawn: Option<Rect>,
     cursor_moved: Option<Instant>,
-    /// When the busy mark is next redrawn, and its turn origin.
-    next_spin: Instant,
-    spin_epoch: Instant,
     host_cursor_hidden: bool,
     next_badge: Instant,
     next_step: Instant,
     step: u64,
-    /// The ring of the last completed agent click, while it runs.
-    pulse: Option<Pulse>,
+    /// The last completed agent click.
+    click: Option<Click>,
     /// Active viewer-side Brontes mobile cursor gesture (never painted on-device).
     mobile_gesture: Option<ActiveMobileGesture>,
+    /// The cursor that acts out mobile gestures.
+    touch: crate::ui::mobile_cursor::Touch,
+    touch_frame: Option<Instant>,
 
     pointer: Option<(f64, f64)>,
     hover: Option<Button>,
@@ -655,18 +666,20 @@ impl App {
             cursor: None,
             cursor_pos: (0, 0),
             cursor_glide: None,
+            sprite: cursor::Sprite::new(),
+            cursor_frame: None,
+            cursor_warp: false,
             reduced_motion: std::env::var("PICKFORGE_VIEWER_REDUCED_MOTION").as_deref() == Ok("1"),
             snap_next_cursor: false,
-            cursor_drawn: None,
             cursor_moved: None,
-            next_spin: Instant::now(),
-            spin_epoch: Instant::now(),
             host_cursor_hidden: false,
             next_badge: Instant::now(),
             next_step: Instant::now(),
             step: 0,
-            pulse: None,
+            click: None,
             mobile_gesture: None,
+            touch: crate::ui::mobile_cursor::Touch::new(),
+            touch_frame: None,
             pointer: None,
             hover: None,
             pressed: None,
@@ -956,6 +969,8 @@ impl App {
     fn on_cursor_moved(&mut self, x: f64, y: f64) {
         self.pointer = Some((x, y));
         if self.controller.forwarding(self.mode) {
+            // The person's cursor is the only pointer they see.
+            self.cursor_frame = None;
             self.request_redraw();
         }
         self.update_hover();
@@ -968,6 +983,7 @@ impl App {
     fn on_cursor_left(&mut self) {
         self.pointer = None;
         if self.controller.forwarding(self.mode) {
+            self.cursor_frame = None;
             self.request_redraw();
         }
         self.entering = false;
@@ -1126,6 +1142,7 @@ impl App {
                 .then(|| Scaler::new(self.session.0, self.session.1, image.w, image.h));
             self.scaled.resize((image.w * image.h) as usize, 0);
             self.rescale_all = true;
+            self.touch.forget();
         }
         if let Some(surface) = &mut self.surface {
             if let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {
@@ -1134,8 +1151,11 @@ impl App {
                 }
             }
         }
-        self.cursor_drawn = None;
+        self.cursor_warp = true;
         self.update_hover();
+        let now = Instant::now();
+        self.sync_cursor(now);
+        self.sync_touch(now);
         self.damage_all();
     }
 
@@ -2246,12 +2266,24 @@ impl App {
     }
 
     fn clear_agent_motion(&mut self) {
-        self.pulse = None;
+        self.click = None;
         if self.mobile_gesture.as_ref().is_some_and(|g| g.cmd.agent) {
             self.mobile_gesture = None;
         }
         self.cursor_moved = None;
         self.cursor_glide = None;
+        let touch = self.touch.sprite.drawn();
+        for r in [self.sprite.drawn(), touch] {
+            self.damage_rows(r.y, r.bottom());
+        }
+        // Grant renewals and notes come here while the person controls;
+        // their own cursor stays. A pause or an end clears it in sync_cursor.
+        if !(self.controller.controlling() && self.sprite.material() == Material::Marble) {
+            self.sprite.clear();
+        }
+        if self.mobile_gesture.is_none() {
+            self.touch.sprite.clear();
+        }
     }
 
     fn start_mobile_gesture(&mut self, cmd: MobileGestureCmd, now: Instant) {
@@ -2265,7 +2297,56 @@ impl App {
             duration,
             next_frame: now,
         });
+        if let Some(gesture) = self.touch_gesture(now) {
+            self.touch
+                .start(&gesture, duration, now, self.reduced_motion);
+        }
+        self.drive_touch(now);
+        self.sync_touch(now);
         self.damage_rows(self.image.y, self.image.bottom());
+    }
+
+    fn touch_gesture(&self, now: Instant) -> Option<crate::ui::mobile_cursor::MobileGesture> {
+        self.mobile_gesture
+            .as_ref()?
+            .to_overlay(self.session, self.image, now)
+    }
+
+    fn drive_touch(&mut self, now: Instant) {
+        let Some(progress) = self.mobile_gesture.as_ref().map(|g| g.progress(now)) else {
+            return;
+        };
+        if let Some(gesture) = self.touch_gesture(now) {
+            let (scale, reduced) = (self.metrics.scale, self.reduced_motion);
+            self.touch.drive(&gesture, progress, scale, now, reduced);
+        }
+    }
+
+    /// Repaints the touch cursor. True while it needs more frames.
+    fn sync_touch(&mut self, now: Instant) -> bool {
+        let old = self.touch.sprite.drawn();
+        if self.image.is_empty() || self.user_hidden || self.ended {
+            self.touch.sprite.clear();
+            self.damage_rows(old.y, old.bottom());
+            return false;
+        }
+        let (step, changed) = self.touch.sprite.advance(self.image, now);
+        if changed {
+            for r in [old, self.touch.sprite.drawn()] {
+                self.damage_rows(r.y, r.bottom());
+            }
+        }
+        step != Step::Rest
+    }
+
+    fn tick_touch(&mut self, now: Instant) -> Option<Instant> {
+        if self.touch_frame.is_some_and(|at| now < at) {
+            return self.touch_frame;
+        }
+        self.drive_touch(now);
+        let more = self.sync_touch(now);
+        self.touch_frame = more.then(|| now + cursor::FRAME);
+        self.touch_frame
     }
 
     fn tick_mobile_gesture(&mut self, now: Instant) -> Option<Instant> {
@@ -2274,14 +2355,17 @@ impl App {
             if active.done(now) {
                 (true, true, None)
             } else if now >= active.next_frame {
-                active.next_frame = (now + HOVER_ANIM_FRAME).min(active.started + active.duration);
+                active.next_frame = (now + ANIM_FRAME).min(active.started + active.duration);
                 (false, true, Some(active.next_frame))
             } else {
                 (false, false, Some(active.next_frame))
             }
         };
         if done {
+            self.drive_touch(now);
             self.mobile_gesture = None;
+            self.touch.lift();
+            self.touch_frame = None;
         }
         if frame_due {
             self.damage_rows(self.image.y, self.image.bottom());
@@ -2289,56 +2373,49 @@ impl App {
         next_frame
     }
 
-    /// Shows a ring at a session pixel. There is none while the human holds
+    /// Presses the cursor at a session pixel and rings there. Away from the
+    /// cursor only the ring shows. There is none while the human holds
     /// control or after the session ended.
     fn start_pulse(&mut self, x: u32, y: u32, now: Instant) {
-        if self.controller.controlling()
-            || self.ended
-            || self.control.is_paused()
-            || self.reduced_motion
-        {
+        if self.controller.controlling() || self.ended || self.control.is_paused() {
             return;
         }
-        let Some(next) = Pulse::new(x, y, self.session, now) else {
+        if self.session.0 == 0 || self.session.1 == 0 {
             log("ignored a pulse for a session without pixels");
             return;
-        };
-        self.damage_pulse();
+        }
+        // A point past the edge moves to the edge, as X moves the pointer there.
+        let (x, y) = (x.min(self.session.0 - 1), y.min(self.session.1 - 1));
+        let pos = (x as i32, y as i32);
+        let here = self.cursor.is_some() && pos == self.cursor_pos;
         // A late pulse for an earlier action cannot rewind a newer move.
-        if next.at(self.cursor_pos) {
-            self.cursor_glide = None;
+        if here && self.cursor_glide.take().is_some() {
+            self.cursor_warp = true;
         }
-        self.pulse = Some(next);
+        self.sprite.release();
+        self.click = Some(Click {
+            pos,
+            start: now,
+            held: here,
+        });
         self.cursor_moved = Some(now);
-        if let Some(r) = self.cursor_rect() {
-            self.damage_rows(r.y, r.bottom());
+        self.sync_cursor(now);
+        if here && self.cursor_hot(now).is_some() {
+            self.sprite.press(now);
+        } else if !self.image.is_empty() {
+            // The middle of the session pixel.
+            let at = geometry::view_point(
+                self.image,
+                self.session.0,
+                self.session.1,
+                x as f64 + 0.5,
+                y as f64 + 0.5,
+            );
+            self.sprite.ring(at, self.metrics.scale, now);
         }
-        self.damage_pulse();
-    }
-
-    fn damage_pulse(&mut self) {
-        if let Some(pulse) = &self.pulse {
-            let rect = pulse.bounds(self.image, self.session, self.metrics.scale);
-            self.damage_rows(rect.y, rect.bottom());
-        }
-    }
-
-    /// Redraws a running pulse at the frame rate and clears it at the end.
-    /// Returns when the next frame is due.
-    fn tick_pulse(&mut self, now: Instant) -> Option<Instant> {
-        let pulse = self.pulse.as_mut()?;
-        let done = pulse.done(now);
-        if done || pulse.frame_due(now) {
-            self.damage_pulse();
-        }
-        if done {
-            self.pulse = None;
-            // The pressed mark ends with the pulse.
-            if let Some(r) = self.cursor_rect() {
-                self.damage_rows(r.y, r.bottom());
-            }
-        }
-        self.pulse.as_ref().map(Pulse::next_frame)
+        self.sync_cursor(now);
+        self.cursor_frame = None;
+        self.request_redraw();
     }
 
     /// The status pill text: the host's status first, then a control note.
@@ -2387,9 +2464,6 @@ impl App {
     }
 
     fn update_cursor(&mut self, image: Option<Arc<CursorImage>>, pos: (i32, i32)) {
-        if let Some(rect) = self.cursor_drawn {
-            self.damage_rows(rect.y, rect.bottom());
-        }
         let watching = !self.control.is_paused() && !self.controller.controlling() && !self.ended;
         if !watching || image.is_none() || self.banner.is_some() {
             self.cursor_glide = None;
@@ -2397,10 +2471,11 @@ impl App {
             let now = Instant::now();
             self.cursor_moved = Some(now);
             // Host events can also arrive before the matching X11 capture.
-            self.cursor_glide = if self.reduced_motion
-                || self.snap_next_cursor
-                || self.pulse.is_some_and(|p| p.at(pos))
-            {
+            let clicked = self
+                .click
+                .is_some_and(|c| c.pos == pos && now < c.start + cursor::RING);
+            self.cursor_warp |= clicked;
+            self.cursor_glide = if self.reduced_motion || self.snap_next_cursor || clicked {
                 None
             } else {
                 cursor::Glide::new(self.displayed_cursor(now), pos, now)
@@ -2409,9 +2484,8 @@ impl App {
         self.snap_next_cursor = self.control.is_paused();
         self.cursor = image;
         self.cursor_pos = pos;
-        if let Some(rect) = self.cursor_rect() {
-            self.damage_rows(rect.y, rect.bottom());
-        }
+        self.sync_cursor(Instant::now());
+        self.cursor_frame = None;
     }
 
     fn displayed_cursor(&self, now: Instant) -> (f64, f64) {
@@ -2421,86 +2495,92 @@ impl App {
             .map_or((pos.0 as f64, pos.1 as f64), |g| g.position(pos, now))
     }
 
-    fn tick_cursor(&mut self, now: Instant) -> Option<Instant> {
-        let glide = self.cursor_glide.as_mut()?;
-        if now < glide.next_frame {
-            return Some(glide.next_frame);
-        }
-        if now >= glide.end() {
-            self.cursor_glide = None;
-        } else {
-            glide.next_frame = (now + crate::pulse::FRAME).min(glide.end());
-        }
-        // draw() marks both old and new pointer rows for repaint.
-        if let Some(rect) = self.cursor_rect() {
-            if Some(rect.intersect(&self.image)) != self.cursor_drawn {
-                self.request_redraw();
-            }
-        }
-        self.cursor_glide.as_ref().map(|g| g.next_frame)
-    }
-
-    fn cursor_rect(&self) -> Option<Rect> {
+    /// Where the cursor's tip is in the window, if one shows.
+    fn cursor_hot(&self, now: Instant) -> Option<(f64, f64)> {
         if self.image.is_empty() || self.user_hidden || self.banner.is_some() || self.ended {
             return None;
         }
-        let (x, y) = if self.session_pointer().is_some() {
-            self.pointer?
-        } else {
-            self.cursor.as_ref()?;
-            let (x, y) = self.displayed_cursor(Instant::now());
-            geometry::view_point(self.image, self.session.0, self.session.1, x, y)
-        };
-        Some(cursor::bounds(
-            x.round() as i32,
-            y.round() as i32,
-            self.metrics,
+        if self.session_pointer().is_some() {
+            return self.pointer;
+        }
+        self.cursor.as_ref()?;
+        let (x, y) = self.displayed_cursor(now);
+        Some(geometry::view_point(
+            self.image,
+            self.session.0,
+            self.session.1,
+            x,
+            y,
         ))
     }
 
-    /// The shape the session cursor shows. A link is pressed while a click
-    /// pulse runs at the pointer. Capture samples buttons only on motion, so
-    /// a held button cannot mark it.
-    fn cursor_shape(&self) -> cursor::Shape {
-        let shape = self.cursor.as_ref().map_or(cursor::Shape::Arrow, |c| {
-            cursor::Shape::of(&c.pixels, c.width)
-        });
-        if shape == cursor::Shape::Link && self.pulse.is_some_and(|p| p.at(self.cursor_pos)) {
-            cursor::Shape::Pressed
-        } else {
-            shape
+    /// Feeds the sprite and repaints it. True while it needs more frames.
+    fn sync_cursor(&mut self, now: Instant) -> bool {
+        if let Some(click) = &mut self.click {
+            if click.held && now >= click.start + cursor::PRESS {
+                click.held = false;
+                self.sprite.release();
+            }
         }
+        let old = self.sprite.drawn();
+        if self.image.is_empty()
+            || self.user_hidden
+            || self.banner.is_some()
+            || self.ended
+            || self.control.is_paused()
+        {
+            self.sprite.clear();
+            self.damage_rows(old.y, old.bottom());
+            return false;
+        }
+        if let Some(hot) = self.cursor_hot(now) {
+            // The agent's kite has the dark core, the person's the marble one.
+            let material = if self.controller.controlling() {
+                Material::Marble
+            } else {
+                Material::Obsidian
+            };
+            self.sprite.style(material, self.reduced_motion);
+            let shape = self
+                .cursor
+                .as_ref()
+                .and_then(|c| mark::read(&c.pixels, c.width as usize))
+                .unwrap_or_default();
+            let warp = std::mem::take(&mut self.cursor_warp);
+            self.sprite.place(hot, self.metrics.scale, shape, warp, now);
+        } else {
+            self.sprite.hide();
+        }
+        let (step, changed) = self.sprite.advance(self.image, now);
+        if changed {
+            for r in [old, self.sprite.drawn()] {
+                self.damage_rows(r.y, r.bottom());
+            }
+        }
+        step != Step::Rest
     }
 
-    /// The overlay's badge age, shape and busy turn at `now`.
-    fn cursor_look(&self, now: Instant) -> cursor::Look {
-        let age = self
-            .cursor_moved
-            .map_or(Duration::MAX, |at| now.saturating_duration_since(at));
-        let spin = if self.reduced_motion {
-            0.0
-        } else {
-            let turns = now.saturating_duration_since(self.spin_epoch).as_secs_f32();
-            turns.fract() * std::f32::consts::TAU
-        };
-        cursor::Look {
-            agent_age: (!self.controller.controlling()).then_some(age),
-            shape: self.cursor_shape(),
-            spin,
+    fn tick_cursor(&mut self, now: Instant) -> Option<Instant> {
+        let release = self
+            .click
+            .filter(|c| c.held)
+            .map(|c| c.start + cursor::PRESS);
+        let due = release.is_some_and(|at| now >= at);
+        if !due && self.cursor_frame.is_some_and(|at| now < at) {
+            return [self.cursor_frame, release].into_iter().flatten().min();
         }
-    }
-
-    /// Turns the busy mark once a second. Reduced motion keeps it still.
-    fn tick_spin(&mut self, now: Instant) -> Option<Instant> {
-        if self.reduced_motion || self.cursor_shape() != cursor::Shape::Busy {
-            return None;
+        if self.cursor_glide.as_ref().is_some_and(|g| now >= g.end()) {
+            self.cursor_glide = None;
         }
-        let rect = self.cursor_rect()?;
-        if now >= self.next_spin {
-            self.damage_rows(rect.y, rect.bottom());
-            self.next_spin = now + SPIN_FRAME;
-        }
-        Some(self.next_spin)
+        let more = self.sync_cursor(now);
+        let spinning = self.cursor_glide.is_none()
+            && !self.controller.controlling()
+            && self.sprite.shape() == Shape::Busy
+            && !self.sprite.has_clicks();
+        self.cursor_frame = (more || self.cursor_glide.is_some())
+            .then(|| now + if spinning { SPIN_FRAME } else { cursor::FRAME });
+        let release = release.filter(|_| !due);
+        [self.cursor_frame, release].into_iter().flatten().min()
     }
 
     fn tick_badge(&mut self, now: Instant) -> Option<Instant> {
@@ -2509,10 +2589,9 @@ impl App {
             return Some(start);
         }
         if now >= self.next_badge {
-            if let Some(r) = self.cursor_rect() {
-                self.damage_rows(r.y, r.bottom());
-            }
-            self.next_badge = now + crate::pulse::FRAME;
+            let r = self.sprite.drawn();
+            self.damage_rows(r.y, r.bottom());
+            self.next_badge = now + ANIM_FRAME;
             if now >= start + cursor::FADE {
                 self.cursor_moved = None;
                 return None;
@@ -2554,17 +2633,8 @@ impl App {
 
         self.rescale_dirty_rows();
 
-        let cursor = self.cursor_rect();
-        let cursor_rect = cursor.map(|r| r.intersect(&self.image));
-        if cursor_rect != self.cursor_drawn {
-            for r in [self.cursor_drawn, cursor_rect].into_iter().flatten() {
-                self.add_damage(r.y, r.bottom());
-            }
-            self.cursor_drawn = cursor_rect;
-        }
-
         let (y0, y1) = self.damage.take().unwrap_or((0, h as i32));
-        self.compose(y0, y1, cursor);
+        self.compose(y0, y1);
 
         let Some(surface) = self.surface.as_mut() else {
             return;
@@ -2651,7 +2721,7 @@ impl App {
     }
 
     /// Repaint only damaged rows, including the overlays above them.
-    fn compose(&mut self, y0: i32, y1: i32, cursor: Option<Rect>) {
+    fn compose(&mut self, y0: i32, y1: i32) {
         let (w, h) = (self.size.width, self.size.height);
         let frame = Rect::new(0, 0, w, h);
         let clip = Rect::new(0, y0, w, (y1 - y0) as u32);
@@ -2660,7 +2730,12 @@ impl App {
         let border_status = self.thumbnail_border();
         let hover_t = self.hover_anim.value;
         let m = self.metrics;
-        let look = self.cursor_look(now);
+        let badge = self
+            .cursor_hot(now)
+            .and(self.sprite.hot())
+            .zip(self.cursor_moved)
+            .filter(|_| !self.controller.controlling())
+            .map(|(hot, at)| (hot, now.saturating_duration_since(at)));
         let gutter = self.control_gutter();
         let hold = gutter.and_then(|_| self.controller.hold_display(now));
         let focus_ring = self.focus_rect();
@@ -2677,14 +2752,16 @@ impl App {
         if !self.user_hidden {
             canvas.blit(self.image, &self.scaled, self.image.w as usize);
             canvas.clip = clip.intersect(&self.image);
-            if let Some(ring) = self
-                .pulse
-                .and_then(|p| p.ring(self.image, self.session, m.scale, now))
-            {
-                cursor::ripple(&mut canvas, ring);
-            }
-            if let Some(rect) = cursor {
-                cursor::draw(&mut canvas, &mut self.text, m, rect, self.image, look);
+            self.sprite.draw(&mut canvas);
+            if let Some((hot, age)) = badge {
+                let shape = self.sprite.shape();
+                cursor::label(
+                    &mut canvas,
+                    &mut self.text,
+                    m,
+                    (hot, self.image),
+                    (age, shape),
+                );
             }
             draw_mobile_overlay(
                 &mut canvas,
@@ -2698,6 +2775,7 @@ impl App {
                     reduced_motion: self.reduced_motion,
                 },
             );
+            self.touch.sprite.draw(&mut canvas);
         }
         // Hidden cards have no banner or control bar.
         let control_clip = gutter.map_or(clip, |area| clip.intersect(&area));
@@ -2916,15 +2994,14 @@ impl ApplicationHandler<UserEvent> for App {
             self.refresh_x11_pause(now),
             self.check_paste_read(now),
             self.controller.deadline(),
-            self.tick_pulse(now),
             self.tick_mobile_gesture(now),
             self.tick_cursor(now),
+            self.tick_touch(now),
             self.tick_hover(now),
             self.tick_tooltip(now),
             self.tick_activity(now),
             self.tick_presence(now),
             self.tick_badge(now),
-            self.tick_spin(now),
             self.tick_mode_switch(now),
         ]
         .into_iter()

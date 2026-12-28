@@ -1,6 +1,5 @@
 use super::*;
 use crate::control;
-use crate::pulse;
 
 fn app() -> App {
     app_with(None, None)
@@ -31,9 +30,9 @@ fn app_with(label: Option<&str>, title: Option<&str>) -> App {
 #[test]
 fn same_geometry_cursor_updates_damage_old_and_new_rows() {
     let mut app = app();
-    app.size = PhysicalSize::new(100, 100);
-    app.image = Rect::new(0, 0, 100, 100);
-    app.cursor_drawn = Some(Rect::new(20, 30, 10, 10));
+    app.size = PhysicalSize::new(100, 300);
+    app.image = Rect::new(0, 0, 100, 300);
+    app.reduced_motion = true;
     let cursor = Arc::new(CursorImage {
         width: 10,
         height: 10,
@@ -51,17 +50,22 @@ fn same_geometry_cursor_updates_damage_old_and_new_rows() {
         shared.cursor_changed = true;
     }
     app.on_capture();
-    assert_eq!(app.damage.take(), Some((9, 77)));
+    // The session is 100 rows tall in a 300 row image.
+    assert_eq!(app.damage.take(), Some((66, 134)));
 
-    app.shared.lock().unwrap().cursor_pos = (20, 50);
+    app.shared.lock().unwrap().cursor_pos = (20, 60);
     app.shared.lock().unwrap().cursor_changed = true;
     app.on_capture();
-    assert_eq!(app.damage.take(), Some((29, 97)));
+    assert_eq!(app.damage.take(), Some((66, 224)));
 
+    // A cursor that goes away damages its rows once, then costs nothing.
     app.shared.lock().unwrap().cursor = None;
     app.shared.lock().unwrap().cursor_changed = true;
     app.on_capture();
-    assert_eq!(app.damage, Some((30, 40)));
+    assert_eq!(app.damage.take(), Some((74, 224)));
+    let now = Instant::now() + Duration::from_secs(1);
+    assert_eq!(app.tick_cursor(now), None);
+    assert_eq!(app.damage, None);
 }
 
 #[test]
@@ -83,6 +87,7 @@ fn agent_motion_retargets_until_click_or_hide_and_never_replays() {
     app.update_cursor(cursor.clone(), (90, 90));
     let start = app.cursor_moved.unwrap();
     let first = app.tick_cursor(start).unwrap();
+    assert_eq!(first, start + cursor::FRAME);
     let (x, y) = app.displayed_cursor(first);
     assert!(x > 0.0 && x < 90.0 && x == y);
     assert_eq!(app.cursor_pos, (90, 90), "the real target never lags");
@@ -92,7 +97,7 @@ fn agent_motion_retargets_until_click_or_hide_and_never_replays() {
     app.start_pulse(90, 90, Instant::now());
     assert!(app.cursor_glide.is_some(), "late click on the old target");
     app.start_pulse(5, 95, Instant::now());
-    assert_eq!(app.tick_cursor(Instant::now()), None);
+    assert!(app.cursor_glide.is_none(), "the matching click snaps");
     assert_eq!(app.displayed_cursor(Instant::now()), (5.0, 95.0));
 
     app.start_pulse(85, 20, Instant::now());
@@ -105,11 +110,16 @@ fn agent_motion_retargets_until_click_or_hide_and_never_replays() {
     app.occluded = false;
     app.update_pause();
     app.update_cursor(cursor.clone(), (95, 80));
-    assert!(app.cursor_glide.is_none() && app.pulse.is_none());
+    assert!(app.cursor_glide.is_none() && app.click.is_none());
 
     app.update_cursor(cursor.clone(), (10, 10));
     let end = app.cursor_glide.as_ref().unwrap().end();
-    assert_eq!(app.tick_cursor(end), None, "idle has no cursor timer");
+    // The glide ends, the springs settle, then there is no cursor timer.
+    let mut at = end;
+    while let Some(next) = app.tick_cursor(at) {
+        at = next;
+        assert!(at < end + Duration::from_secs(3), "never rests");
+    }
     app.cursor_moved = None;
     app.snap_next_cursor = true;
     app.update_cursor(cursor.clone(), (30, 40));
@@ -263,61 +273,56 @@ fn hover_reports_thumbnail_changes_once() {
 #[test]
 fn pulse_damages_only_its_rows_and_draws_inside_the_image() {
     let mut app = app();
-    app.size = PhysicalSize::new(100, 132);
+    app.size = PhysicalSize::new(100, 232);
     app.relayout();
     app.bar = None;
     app.strip = None;
     app.status = None;
-    app.image = Rect::new(0, 32, 100, 100);
-    app.canvas = vec![palette::SURFACE; 100 * 132];
-    app.scaled = vec![0x0010_2030; 100 * 100];
+    app.image = Rect::new(0, 32, 100, 200);
+    app.canvas = vec![palette::SURFACE; 100 * 232];
+    app.scaled = vec![0x0010_2030; 100 * 200];
     app.damage = None;
     let start = Instant::now();
     app.start_pulse(50, 50, start);
     let (y0, y1) = app.damage.take().expect("pulse damage");
-    assert!(
-        (32..=62).contains(&y0) && y1 >= 103 && y1 - y0 <= 70,
-        "{y0}..{y1}"
-    );
+    assert!(y0 >= 32 && y1 <= 232 && y1 - y0 <= 114, "{y0}..{y1}");
 
-    app.compose(0, 132, None);
-    // The ring starts at a 3 pixel radius around the pixel center (50.5, 82.5).
-    let ember = app.canvas[82 * 100 + 53];
-    assert!((ember >> 16) & 0xff > 0xc0, "{ember:06x}");
-    assert!(app.canvas[82 * 100 + 50] >> 16 < 0x40, "subtle tint");
+    // Half a frame in, the ring is around the middle of the session pixel.
+    let mut at = start;
+    while at < start + Duration::from_millis(32) {
+        at = app.tick_cursor(at).unwrap();
+    }
+    app.compose(0, 232);
+    let (cx, cy) = (app.image.x + 50, app.image.y + 100);
+    let red = |x: i32, y: i32| (app.canvas[(y * 100 + x) as usize] >> 16) & 0xff;
+    assert!((3..14).any(|r| red(cx + r, cy) > 0x80), "ember ring");
     assert_eq!(app.canvas[40 * 100 + 10], 0x0010_2030);
 
-    // Frames are paced, and the end clears the ring with one last damage.
-    assert_eq!(app.tick_pulse(start), Some(start + pulse::FRAME));
-    app.damage = None;
-    assert_eq!(
-        app.tick_pulse(start + pulse::FRAME / 2),
-        Some(start + pulse::FRAME)
-    );
-    assert_eq!(app.damage, None);
-    assert_eq!(app.tick_pulse(start + pulse::DURATION), None);
-    assert_eq!(app.damage, Some((y0, y1)));
-    assert!(app.pulse.is_none());
+    // The end clears the ring with one last damage.
+    let mut last = None;
+    while let Some(next) = app.tick_cursor(at) {
+        last = app.damage.take().or(last);
+        at = next;
+    }
+    assert!(at >= start + cursor::RING);
+    assert!(app.damage.take().or(last).is_some());
+    assert!(app.sprite.drawn().is_empty());
 }
 
 #[test]
-fn pulse_moves_a_point_past_the_edge_and_ignores_ended_sessions() {
+fn pulse_moves_a_point_past_the_edge_and_ignores_the_human_and_ended_sessions() {
     let mut app = app();
     app.size = PhysicalSize::new(100, 100);
     app.image = Rect::new(0, 0, 100, 100);
-    let now = Instant::now();
-    app.start_pulse(100, 5, now);
-    let ring = app
-        .pulse
-        .as_ref()
-        .unwrap()
-        .ring(app.image, app.session, 1.0, now);
-    assert_eq!(ring.unwrap().center, (99.5, 5.5));
-    app.pulse = None;
+    app.reduced_motion = true;
+    app.start_pulse(100, 5, Instant::now());
+    assert_eq!(app.click.unwrap().pos, (99, 5));
+    assert!(!app.sprite.drawn().is_empty(), "a still ring shows");
+    app.clear_agent_motion();
     app.damage = None;
     app.ended = true;
     app.start_pulse(5, 5, Instant::now());
-    assert!(app.pulse.is_none() && app.damage.is_none());
+    assert!(app.click.is_none() && app.damage.is_none());
 }
 
 /// A focused window on a test display that counts key presses.
@@ -389,6 +394,39 @@ fn controlling(display: u32) -> App {
     app.on_command(grant("L1"));
     assert!(app.controller.controlling());
     app
+}
+
+#[test]
+fn the_persons_cursor_survives_a_renewal_and_follows_the_pointer_at_once() {
+    use crate::test_common::{xvfb_ready, Xvfb};
+    if !xvfb_ready("person_cursor") {
+        return;
+    }
+    let display = Xvfb::start("640x480x24");
+    let mut app = controlling(display.display);
+    app.size = PhysicalSize::new(400, 400);
+    app.relayout();
+    let middle = (
+        (app.image.x + app.image.w as i32 / 2) as f64,
+        (app.image.y + app.image.h as i32 / 2) as f64,
+    );
+    app.on_cursor_moved(middle.0, middle.1);
+    let mut at = Instant::now();
+    while let Some(next) = app.tick_cursor(at) {
+        at = next;
+    }
+    assert!(!app.sprite.drawn().is_empty());
+
+    // The host renews the grant: the cursor must not fade out and back in.
+    app.on_command(grant("L1"));
+    assert_eq!(app.tick_cursor(at), None);
+    assert!(!app.sprite.drawn().is_empty());
+
+    // A pointer move does not wait for a pending frame.
+    app.cursor_frame = Some(at + SPIN_FRAME);
+    app.on_cursor_moved(middle.0 + 4.0, middle.1);
+    app.tick_cursor(at);
+    assert_eq!(app.sprite.hot(), Some((middle.0 + 4.0, middle.1)));
 }
 
 fn reading(app: &mut App, id: u64, lease: &str) {
