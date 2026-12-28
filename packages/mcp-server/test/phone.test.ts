@@ -117,6 +117,8 @@ it("picks the place, names it and never picks the PC by itself", async () => {
   expect(pc).toMatchObject({ ok: true, place: "pc", drive: { command: "brontes-use", args: ["--mode", "host"] } });
   expect(JSON.stringify(pc)).not.toContain("private");
   expect(fs.readFileSync(asked, "utf8")).toBe("--mode helium status\n--mode host status\n");
+  writeScript(path.join(dirs.binDir, "brontes-use"), `echo '{"ok":true}'; exit 3`);
+  expect((await call("use_place", { place: "pc", task: "desktop-app" })).errors[0]).toContain("does not answer");
   expect((await call("session_status")).sessions).toHaveLength(1);
   const before = phone.requests.length;
   expect((await call("use_place", { place: "phone", task: "desktop-app" })).errors[0]).toContain("cannot run a desktop app");

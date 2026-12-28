@@ -1,6 +1,6 @@
 import type { EnvLike } from "./paths.js";
 import { findOnPath } from "./path-lookup.js";
-import { runCommand } from "./proc.js";
+import { runCommand, type RunCommandResult } from "./proc.js";
 import type { SessionType } from "./session.js";
 
 /** Where a task can run: the person's own phone or PC, or a computer made for it. */
@@ -51,25 +51,30 @@ export interface PcPlace {
 }
 
 /** Checks that the PC can be driven now. It takes nothing and opens no session. */
-export async function usePc(mode: "helium" | "host", env: EnvLike = process.env): Promise<PcPlace> {
+export async function usePc(
+  mode: "helium" | "host",
+  env: EnvLike = process.env,
+  signal?: AbortSignal,
+): Promise<PcPlace> {
   const binary = findOnPath(PC_COMMAND, env);
   if (binary === null) throw new Error(`${PC_COMMAND} is not installed, so Brontes cannot use this PC. Use an isolated computer`);
   const args = ["--mode", mode];
-  const { stdout } = await runCommand(binary, [...args, "status"], { env, timeoutMs: PC_STATUS_TIMEOUT_MS });
-  const problem = pcProblem(stdout, mode);
+  const result = await runCommand(binary, [...args, "status"], { env, cleanEnv: true, signal, timeoutMs: PC_STATUS_TIMEOUT_MS });
+  signal?.throwIfAborted();
+  const problem = pcProblem(result, mode);
   if (problem !== undefined) throw new Error(`${problem}. Tell the person and offer an isolated computer`);
   return { place: "pc", drive: { command: PC_COMMAND, args } };
 }
 
 /** Only known flags are read. The rest of the status describes the person's PC and stays out of the answer. */
-function pcProblem(stdout: string, mode: "helium" | "host"): string | undefined {
+function pcProblem({ ok, stdout }: RunCommandResult, mode: "helium" | "host"): string | undefined {
   let status: Record<string, unknown> | null = null;
   try {
     status = JSON.parse(stdout);
   } catch {
     // Reported below as no answer.
   }
-  if (status?.ok === true) return undefined;
+  if (ok && status?.ok === true) return undefined;
   if (mode === "host" || status === null) return "The Brontes service of this PC does not answer";
   if (status.policy_valid === false) return "The browser policy of this PC is broken";
   if (status.extension_connected === false) return "The browser of this PC is not connected to Brontes";

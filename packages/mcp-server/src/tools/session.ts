@@ -407,7 +407,7 @@ function registerUsePlaceTool(server: McpServer, ctx: ServerContext): void {
     ({ place, task, ...options }, extra) =>
       runTool(async () => {
         const chosen = choosePlace(place, task, options.url);
-        if (chosen.place === "pc") return { data: { ...await usePc(chosen.mode, ctx.env) } };
+        if (chosen.place === "pc") return { data: { ...await usePc(chosen.mode, ctx.env, extra.mcpReq.signal) } };
         const sessions = await createSessions(ctx, { ...options, type: chosen.type }, {
           onProgress: progressReporter(extra),
           signal: extra.mcpReq.signal,
