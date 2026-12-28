@@ -38,6 +38,13 @@ class PlacementTest {
         assertTrue("$x", x in 104..158 || x in 422..476)
     }
 
+    @Test fun itFindsTheOnlyGapAmongManyButtons() {
+        val buttons = (0..11).flatMap { i ->
+            listOf(0 to 130, 140 to 230 + 2 * i, 340 + 2 * i to 460, 704 to 768).map { (left, right) -> Placement.Area(left, 56 * i - 4, right, 56 * i + 60) }
+        }
+        assertEquals(460 to 624, Placement.clear(290 to 624, 200, 48, Placement.Area(0, 0, 780, 672), buttons))
+    }
+
     @Test fun inAListItStaysUnlessTheAgentTouchesThere() {
         val rows = (100 until 2300 step 150).map { Placement.Area(0, it, 968, it + 150) }
         val home = 154 to 2183

@@ -1,6 +1,5 @@
 package dev.pickforge.brontes.phone
 
-import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -44,23 +43,29 @@ data class Placement(val right: Boolean, val fraction: Float) {
             if (now == 0) return home
             val right = maxOf(area.left, area.right - width)
             val lowest = area.top + room(height, area)
-            // The nearest free place touches a control or lines up with home. The steps are for a full screen.
+            fun distance(at: Pair<Int, Int>) = hypot((at.first - home.first).toFloat(), (at.second - home.second).toFloat())
+            val columns = listOf(home.first, area.left, (area.left + right) / 2, right)
+            // The nearest free place is in line with home, at an edge of the screen or at an edge of a control.
             val near = controls + listOfNotNull(touch)
-            // Only the nearest edges, because a web page can have hundreds of controls.
-            fun edges(all: List<Int>, from: Int, range: IntRange) = all.filter { it in range }.distinct().sortedBy { abs(it - from) }.take(EDGES)
-            val columns = edges(near.flatMap { listOf(it.left - width, it.right) }, home.first, area.left..right) +
-                listOf(home.first, area.left, (area.left + right) / 2, right)
-            val rows = edges(near.flatMap { listOf(it.top - height, it.bottom) }, home.second, area.top..lowest) +
-                home.second + (area.top..lowest step maxOf(1, height / 4)) + lowest
-            val places = columns.distinct().flatMap { x -> rows.distinct().map { x to it } }.filterNot(::touched)
-                .sortedBy { hypot((it.first - home.first).toFloat(), (it.second - home.second).toFloat()) }
-            val best = places.firstOrNull { at -> controls.none { covered(at, it) > 0 } } ?: places.minByOrNull(::hidden) ?: return home
+            val upwards = near.sortedByDescending { it.bottom }
+            val downwards = near.sortedBy { it.top }
+            fun free(x: Int): List<Pair<Int, Int>> {
+                fun blocks(y: Int, box: Area) = x < box.right && x + width > box.left && y < box.bottom && y + height > box.top
+                val up = upwards.fold(home.second) { y, box -> if (blocks(y, box)) box.top - height else y }
+                val down = downwards.fold(home.second) { y, box -> if (blocks(y, box)) box.bottom else y }
+                return listOf(up, down).filter { it in area.top..lowest }.map { x to it }
+            }
+            val edges = near.flatMap { listOf(it.left - width, it.right) }.filter { it in area.left..right }
+            (columns + edges).distinct().flatMap(::free).minByOrNull(::distance)?.let { return it }
+
+            val rows = (area.top..lowest step maxOf(1, height / 4)) + lowest
+            val best = columns.distinct().flatMap { x -> rows.map { x to it } }.filterNot(::touched)
+                .sortedBy(::distance).minByOrNull(::hidden) ?: return home
             val least = hidden(best)
-            return if (least == 0 || now - least >= WORTH_MOVING) best else home
+            return if (now - least >= WORTH_MOVING) best else home
         }
 
         private const val WORTH_MOVING = 3
-        private const val EDGES = 24
 
         private fun room(height: Int, area: Area) = maxOf(0, area.bottom - area.top - height)
     }
