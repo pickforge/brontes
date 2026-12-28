@@ -64,7 +64,8 @@ class HandsService : AccessibilityService() {
             if (shown && pkg != null) windowApps[event.windowId] = pkg
             screen.notifyAll()
         }
-        if (control.holder == Control.Holder.AGENT) appInFront()?.let { agentApp = it }
+        // Right after a give back, the app in front is still the choice of the person.
+        if (control.holder == Control.Holder.AGENT && control.turn == turn) appInFront()?.let { agentApp = it }
     }
 
     private val screen = Object()
@@ -74,7 +75,7 @@ class HandsService : AccessibilityService() {
     /** The app in front when the agent last had the phone. */
     @Volatile private var agentApp: String? = null
     private var origin: String? = null
-    private var turn = -1
+    @Volatile private var turn = -1
 
     /**
      * Before the agent acts: which app the person left open, to go back to it at the end. After a give
@@ -84,6 +85,7 @@ class HandsService : AccessibilityService() {
         val now = control.turn
         if (now == turn) return
         val first = turn < 0
+        val left = agentApp
         turn = now // One try. Later the app in front may be the agent's.
         var pkg: String? = null
         // An app that is still starting has nothing to read yet.
@@ -91,7 +93,7 @@ class HandsService : AccessibilityService() {
         val found = pkg ?: return
         // It was open before this service, so no window event told about it.
         if (blocked(found)) throw blockedApp(session)
-        if (first || found != agentApp) origin = found
+        if (first || found != left) origin = found
     }
 
     /** The agent is done, so the person finds the phone as they handed it over. Nothing moves after [until]. */
