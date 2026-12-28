@@ -336,6 +336,7 @@ impl Cursor {
         ]);
         for s in all {
             if reduced {
+                self.painting |= s.value != s.target;
                 s.snap(s.target);
             } else if s.value != s.target || s.velocity != 0.0 {
                 s.step(dt);

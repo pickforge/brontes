@@ -170,21 +170,23 @@ fn colors(material: Material) -> Colors2 {
 #[derive(Default)]
 pub struct Painter {
     buf: Vec<[f32; 4]>,
+    /// The strongest light and dark of the trail at each pixel.
+    beam: Vec<[f32; 2]>,
 }
 
-struct Canvas<'a> {
-    buf: &'a mut [[f32; 4]],
+struct Canvas<'a, const N: usize = 4> {
+    buf: &'a mut [[f32; N]],
     w: usize,
     h: usize,
 }
 
-impl Canvas<'_> {
+impl<const N: usize> Canvas<'_, N> {
     /// Calls `shade` for each pixel within `x0..x1` by `y0..y1`.
     #[inline]
     fn each(
         &mut self,
         (x0, y0, x1, y1): (f32, f32, f32, f32),
-        mut shade: impl FnMut(f32, f32, &mut [f32; 4]),
+        mut shade: impl FnMut(f32, f32, &mut [f32; N]),
     ) {
         let cut = |v: f32, max: usize| v.clamp(0.0, max as f32) as usize;
         let (xa, xb) = (cut(x0.floor(), self.w), cut(x1.ceil(), self.w));
@@ -231,7 +233,15 @@ impl Painter {
         if cursor.shown.value > 0.0 {
             let bodies = Bodies::of(cursor);
             let pose = Pose::of(cursor, scale);
-            trail(cursor, &pose, &mut canvas, hot, scale, vignette);
+            trail(
+                cursor,
+                &pose,
+                &mut canvas,
+                &mut self.beam,
+                hot,
+                scale,
+                vignette,
+            );
             head(cursor, &bodies, &pose, &mut canvas, hot, scale);
         }
         for (pixel, out) in self.buf.iter().zip(out.iter_mut()) {
@@ -284,6 +294,7 @@ fn trail(
     cursor: &Cursor,
     pose: &Pose,
     canvas: &mut Canvas,
+    beam: &mut Vec<[f32; 2]>,
     hot: (f32, f32),
     scale: f32,
     vignette: impl Fn(f32, f32) -> f32,
@@ -313,35 +324,43 @@ fn trail(
         );
     }
     let wide = 8.5 * unit;
-    canvas.each(
-        (area.0 - wide, area.1 - wide, area.2 + wide, area.3 + wide),
-        |x, y, pixel| {
-            let (mut light, mut dark) = (0.0f32, 0.0f32);
-            for (i, pair) in points.windows(2).enumerate() {
-                let (a, b) = (pair[0], pair[1]);
-                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                let len = dx * dx + dy * dy;
-                let t = if len < 1e-6 {
-                    0.0
-                } else {
-                    (((x - a.0) * dx + (y - a.1) * dy) / len).clamp(0.0, 1.0)
-                };
-                let (ex, ey) = (x - a.0 - t * dx, y - a.1 - t * dy);
-                let left = 1.0 - (i as f32 + t) / PARTS as f32;
-                let near = (ex * ex + ey * ey) / (wide * wide * (0.25 + 0.75 * left));
-                if near < 1.0 {
-                    let fall = (1.0 - near) * (1.0 - near);
-                    dark = dark.max(fall * left * left);
-                    light = light.max(fall * fall * fall * left * left);
-                }
+    let around = |a: (f32, f32), b: (f32, f32)| {
+        (
+            a.0.min(b.0) - wide,
+            a.1.min(b.1) - wide,
+            a.0.max(b.0) + wide,
+            a.1.max(b.1) + wide,
+        )
+    };
+    let (w, h) = (canvas.w, canvas.h);
+    beam.clear();
+    beam.resize(w * h, [0.0; 2]);
+    let mut mask = Canvas { buf: beam, w, h };
+    for (i, pair) in points.windows(2).enumerate() {
+        let (a, b) = (pair[0], pair[1]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = dx * dx + dy * dy;
+        let per = if len < 1e-6 { 0.0 } else { 1.0 / len };
+        mask.each(around(a, b), |x, y, [light, dark]| {
+            let t = (((x - a.0) * dx + (y - a.1) * dy) * per).clamp(0.0, 1.0);
+            let (ex, ey) = (x - a.0 - t * dx, y - a.1 - t * dy);
+            let left = 1.0 - (i as f32 + t) / PARTS as f32;
+            let near = (ex * ex + ey * ey) / (wide * wide * (0.25 + 0.75 * left));
+            if near < 1.0 {
+                let fall = (1.0 - near) * (1.0 - near);
+                *dark = dark.max(fall * left * left);
+                *light = light.max(fall * fall * fall * left * left);
             }
-            if dark > 0.004 {
-                let fade = strength * vignette(x, y);
-                over(pixel, OBSIDIAN, 0.26 * dark * fade);
-                over(pixel, MARBLE, 0.50 * light * fade);
-            }
-        },
-    );
+        });
+    }
+    canvas.each(around((area.0, area.1), (area.2, area.3)), |x, y, pixel| {
+        let [light, dark] = beam[y as usize * w + x as usize];
+        if dark > 0.004 {
+            let fade = strength * vignette(x, y);
+            over(pixel, OBSIDIAN, 0.26 * dark * fade);
+            over(pixel, MARBLE, 0.50 * light * fade);
+        }
+    });
 }
 
 fn head(
@@ -375,6 +394,8 @@ fn head(
     let reach = SHADOW_REACH;
     let (near, far) = ((13.0 + reach) * unit, (30.0 + reach) * unit);
 
+    let limit = reach.max((1.0 + soft.max(3.0 * scale)) * pose.inverse) + drop * pose.inverse;
+
     let distance = |x: f32, y: f32| {
         let (u, v) = pose.unit(x - hot.0, y - hot.1);
         (u, v, bodies.at(u, v))
@@ -383,9 +404,13 @@ fn head(
         (hot.0 - near, hot.1 - near, hot.0 + far, hot.1 + far),
         |x, y, pixel| {
             let (u, v, d) = distance(x, y);
+            let sealed = seal.as_ref().map(|s| s.at(u, v));
+            // Nothing reaches this far: not the shadow, the heat or a blurred edge.
+            if d.min(sealed.unwrap_or(f32::MAX)) > limit {
+                return;
+            }
             let (su, sv, below) = distance(x, y - drop);
             let mut shadow = (1.0 - below.max(0.0) / reach).max(0.0).powi(2);
-            let sealed = seal.as_ref().map(|s| s.at(u, v));
             if let Some(s) = &seal {
                 let own = (1.0 - s.at(su, sv).max(0.0) / reach).max(0.0).powi(2);
                 shadow = shadow.max(own * s.alpha);

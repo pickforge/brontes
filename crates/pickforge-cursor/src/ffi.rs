@@ -94,6 +94,25 @@ pub unsafe extern "C" fn brontes_cursor_read_mark(
     catch_unwind(|| mark::read(pixels, width).map_or(-1, |s| s as i32)).unwrap_or(-1)
 }
 
+/// Writes the CSS name of a shape as a C string.
+///
+/// # Safety
+/// `out` points to `len` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn brontes_cursor_name(id: u8, out: *mut u8, len: usize) -> bool {
+    let Some((name, _)) = Shape::from_id(id).map(Shape::names) else {
+        return false;
+    };
+    if out.is_null() || name.len() >= len {
+        return false;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(name.as_ptr(), out, name.len());
+        *out.add(name.len()) = 0;
+    }
+    true
+}
+
 /// `snap` shows the shape at once. An unknown id shows the arrow.
 #[no_mangle]
 pub extern "C" fn brontes_cursor_shape(handle: *mut Handle, id: u8, snap: bool) {

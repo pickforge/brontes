@@ -101,6 +101,14 @@ fn reduced_motion_shows_the_result_at_once() {
     still.advance(5.0);
     assert_eq!(paint(&cursor), paint(&still));
     assert_eq!(cursor.advance(0.02), Step::Rest);
+
+    // A release after a long hold still needs an image.
+    cursor.press(Button::Main, 0.1);
+    cursor.advance(1.0);
+    cursor.advance(1.1);
+    cursor.release();
+    assert_eq!(cursor.advance(1.2), Step::Paint);
+    assert_eq!(cursor.advance(1.3), Step::Rest);
 }
 
 #[test]

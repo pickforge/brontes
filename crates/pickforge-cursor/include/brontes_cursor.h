@@ -26,6 +26,8 @@ void           brontes_cursor_free(BrontesCursor*);
 void           brontes_cursor_configure(BrontesCursor*, BrontesCursorConfig config);
 // The shape id of a theme image, or -1 for any other image.
 int32_t        brontes_cursor_read_mark(const uint32_t* pixels, size_t len, size_t width);
+// Writes the CSS name of a shape. False when it is unknown or too long.
+bool           brontes_cursor_name(uint8_t id, char* out, size_t len);
 void           brontes_cursor_shape(BrontesCursor*, uint8_t id, bool snap);
 void           brontes_cursor_move(BrontesCursor*, double x, double y, double t);
 // Moves without a trail.
