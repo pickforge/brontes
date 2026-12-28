@@ -98,6 +98,7 @@ const state = {
   kbdHideTimer: null,
   bannerKind: "status",
   ackBannerTimer: null,
+  lateSend: null,
 };
 
 function isLocalHubHost() {
@@ -526,6 +527,8 @@ function sendWs(obj) {
 
 function sendInput(action) {
   if (!state.controlling || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+  // Anything else sent can move the remote focus, and a late word must not reach the next field.
+  if (action.kind !== "move") state.lateSend = null;
   state.seq += 1;
   sendWs({
     type: "input",
@@ -1676,8 +1679,6 @@ els.btnKeyboard.addEventListener("click", () => {
 
 els.btnZoomReset.addEventListener("click", resetZoom);
 
-let lateSend = null;
-
 function sendComposeText() {
   const text = els.composeInput.value;
   if (!text) return;
@@ -1690,16 +1691,17 @@ els.composeForm.addEventListener("submit", (ev) => {
   sendComposeText();
   // The Enter key keeps focus in the field, and what is typed next must wait for its own submit.
   const tapped = document.activeElement !== els.composeInput;
-  lateSend = state.t3Embed && tapped
+  state.lateSend = state.t3Embed && tapped
     ? { target: captureControlTarget(), until: performance.now() + T3_LATE_TEXT_MS }
     : null;
 });
 els.composeInput.addEventListener("input", () => {
-  const late = lateSend;
-  lateSend = null;
+  const late = state.lateSend;
+  state.lateSend = null;
   if (late && performance.now() < late.until && isSameControlTarget(late.target)) sendComposeText();
 });
-els.composeInput.addEventListener("pointerdown", () => { lateSend = null; });
+els.composeInput.addEventListener("pointerdown", () => { state.lateSend = null; });
+window.addEventListener("keydown", () => { state.lateSend = null; }, true);
 
 els.btnPaste.addEventListener("click", async () => {
   try {

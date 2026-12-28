@@ -1327,25 +1327,36 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
 
         // T3's phone viewer can deliver the composed word after the tap on Enviar; text typed later must wait.
         const typed = () => daemonCalls.filter((c) => c.op === "typeText").map((c) => c.text);
-        const press = (id: string) => evalJs(`(() => {
-          const el = document.querySelector(${JSON.stringify(id)});
-          el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-          el.focus();
-          el.click();
-        })()`);
+        const press = async (sel: string) => {
+          const at = await evalJs<{ x: number; y: number }>(`(() => {
+            const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+          })()`);
+          for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+        };
+        const key = (k: string, code: number, text?: string) =>
+          send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k, code: k, windowsVirtualKeyCode: code, text });
+        const enviar = "#compose-form button[type=submit]";
         await press("#btn-keyboard");
+        await press("#compose-input");
         daemonCalls.length = 0;
-        await press("#compose-form button[type=submit]");
-        await evalJs(`document.getElementById("compose-input").focus()`);
+        await press(enviar);
         await send("Input.insertText", { text: "ação" });
         await vi.waitFor(() => expect(typed()).toEqual(["ação"]));
-        await press("#compose-form button[type=submit]");
+        await press(enviar);
         await press("#compose-input");
         await send("Input.insertText", { text: "depois" });
-        await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
-        await send("Input.insertText", { text: "novo" });
+        await key("Enter", 13, "\r");
         await vi.waitFor(() => expect(typed()).toEqual(["ação", "depois"]));
-        expect(await evalJs(`document.getElementById("compose-input").value`)).toBe("novo");
+        // A quick key can move the remote focus, so a word that lands after it stays in the bar.
+        await press(enviar);
+        await press('[data-key="Tab"]');
+        await send("Input.insertText", { text: "no" });
+        await press(enviar);
+        await key("Shift", 16);
+        await send("Input.insertText", { text: "vo" });
+        await vi.waitFor(() => expect(typed()).toEqual(["ação", "depois", "no"]));
+        expect(await evalJs(`document.getElementById("compose-input").value`)).toBe("vo");
       } finally {
         cdp.close();
       }
