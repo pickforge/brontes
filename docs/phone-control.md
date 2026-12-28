@@ -94,7 +94,7 @@ The app enforces these on the phone, whatever the PC sends.
 | `phone_not_ready` | Android did not start the app's accessibility service | Pair again |
 | `app_not_found` | No such app, or it has no screen to open | Check the package name |
 | `sensitive_field` | Password, code or card field | Stop |
-| `payment_refused` | Pay, buy, subscribe | Stop. A yes does not change this |
+| `payment_refused` | Pay, buy, subscribe, send an amount | Stop. A yes does not change this |
 | `needs_confirmation` | Send, post, delete, call, or a control without a readable name | See below |
 | `unsupported_on_phone` | The tool needs ADB | Use another tool |
 | `outcome_unknown` | The connection broke after an input was sent | Read the screen before you repeat it |
@@ -103,11 +103,13 @@ The app enforces these on the phone, whatever the PC sends.
 | `bad_request`, `bad_answer` | One side did not understand the other | Update the app and Brontes |
 
 The person's own request can be the yes. "Open TikTok and like two videos" names the
-action, so tap with `asked: "Like"`, the action word on the control, and nobody is asked
-again. For a message or a deletion the request must also name what and to whom. The phone
-checks that `asked` names every action on the control under the finger, so a button that
-turned into "Delete" is still refused. `asked` works for a tap on a control with a readable
-name, never for a long press, a payment or something that only the screen asks for.
+action, so tap with `asked: "Like"`, the label of the control as you read it, and nobody is
+asked again. For a message or a deletion the request must also name what and to whom. The
+phone compares `asked` with the control under the finger, so "Send to Ana" does not reach
+Bruno, a button that turned into "Delete" is refused, and so is a list of actions. A like needs only its action word,
+because its label counts the others. `asked` works for a tap on a control with a readable
+name, never for a long press, an install, a permission or a plain "OK", and not to send
+from a screen that shows an amount of money. The phone cannot check what the person said.
 
 Otherwise `needs_confirmation` returns the control's `label`, the `app` and a `confirmId`.
 Ask the person. After a yes to that exact action, repeat the call with

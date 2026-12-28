@@ -47,7 +47,11 @@ class SwapText(context: Context, sizeSp: Float, color: Int, private val digits: 
         change = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = if (digits) DIGIT_MS else WORD_MS
             interpolator = FORGE
-            addUpdateListener { progress = it.animatedValue as Float; invalidate() }
+            addUpdateListener {
+                progress = it.animatedValue as Float
+                if (progress == 1f && old.length > text.length) requestLayout() // Gives the room of the longer text back.
+                invalidate()
+            }
             start()
         }
     }
@@ -60,7 +64,7 @@ class SwapText(context: Context, sizeSp: Float, color: Int, private val digits: 
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val metrics = paint.fontMetrics
-        val room = if (digits) maxOf(paint.measureText(text), paint.measureText(old)) else paint.measureText(text)
+        val room = if (digits && progress < 1f) maxOf(paint.measureText(text), paint.measureText(old)) else paint.measureText(text)
         setMeasuredDimension(resolveSize(ceil(room).toInt(), widthSpec), resolveSize(ceil(metrics.descent - metrics.ascent).toInt(), heightSpec))
     }
 

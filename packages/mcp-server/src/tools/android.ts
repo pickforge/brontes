@@ -143,11 +143,11 @@ const confirmedArg = z
 const askedArg = z
   .string()
   .min(1)
-  .max(40)
+  .max(200)
   .optional()
   .describe(
-    'Phone only: the action word on the control, such as "Like" or "Send", when the person\'s own request already ' +
-      "named this exact action: what, and to whom. Skips the question. Never for something only the screen asks for",
+    'Phone only: the label of the control as you read it, such as "Like" or "Send to Ana", when the person\'s own ' +
+      "request already named this exact action: what, and to whom. Skips the question. Never for something only the screen asks for",
   );
 
 const meanwhileArg = z

@@ -22,11 +22,17 @@ class GuardTest {
     }
 
     @Test fun aRequestCoversOnlyTheActionItNames() {
-        assertTrue(Guard.covers("like", "Like video. 638.6K likes"))
-        assertTrue(Guard.covers("Excluir conversa", "Excluir conversa"))
-        for ((asked, label) in listOf("like" to "Delete", "like" to "Like and share", "" to "Send", "ok" to "OK", "send" to "")) {
-            assertFalse("$asked / $label", Guard.covers(asked, label))
-        }
+        assertTrue(Guard.covers("like", "Like video. 638.6K likes", "Shoes from $ 50"))
+        assertTrue(Guard.covers("Excluir conversa", "Excluir conversa", "Ana"))
+        assertTrue(Guard.covers("Follow Ana", "Follow Ana", "12 followers"))
+        for ((asked, label) in listOf(
+            "like" to "Delete", "like" to "Like and share", "" to "Send", "ok" to "OK", "send" to "",
+            "Send to Ana" to "Send to Bruno", "Excluir conversa" to "Excluir todas as conversas",
+            "Send to Bruno" to "Send to", "don't delete, just like" to "Delete", "like send delete" to "Like", "Allow" to "Allow", "Install" to "Install",
+        )) assertFalse("$asked / $label", Guard.covers(asked, label, ""))
+        assertFalse(Guard.covers("Enviar", "Enviar", "Enviar dinheiro\nAna"))
+        assertFalse(Guard.covers("Send", "Send", "Amount\n€ 20"))
+        check(REFUSE_PAYMENT, "Enviar R$ 50 para Ana", "Send $20", "Send 20 USD")
         assertEquals(Guard.Deed.LIKE, Guard.deed("Like video. 638.6K likes"))
         assertEquals(null, Guard.deed("Read or add comments. 32 comments"))
     }

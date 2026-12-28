@@ -133,6 +133,8 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
     private fun act(op: String, session: String, q: JSONObject): JSONObject {
         app.control.requireAgent(session)
         val hands = HandsService.current()
+        // Before the clock starts: the time the person holds the capsule is not the agent's.
+        if (op !in READS) hands.awaitCapsule()
         hands.startCommand()
         var meanwhile = ""
         try {
@@ -147,7 +149,6 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
             "tree" -> return hands.tree(session)
             "screenshot" -> return hands.screenshot(session)
         }
-        hands.awaitCapsule()
         val confirmed = q.optString("confirmed").ifEmpty { null }
         when (op) {
             "tap" -> hands.tap(session, q.getInt("x"), q.getInt("y"), confirmed, q.optString("asked"))
@@ -204,6 +205,7 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         private const val REJECT_MS = 1_000L
         /** One hand: input from every connection runs in order. SIDE_OPS keep answering meanwhile. */
         private val INPUTS = Executors.newSingleThreadExecutor()
+        private val READS = setOf("tree", "screenshot")
         private val SIDE_OPS = setOf("status", "release", "wait", "forget")
     }
 }

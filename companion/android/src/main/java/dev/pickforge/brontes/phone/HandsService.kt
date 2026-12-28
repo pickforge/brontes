@@ -60,14 +60,14 @@ class HandsService : AccessibilityService() {
         if (shown && pkg != null && blocked(pkg)) control.release()
         synchronized(screen) {
             lastChange = SystemClock.elapsedRealtime()
-            if (shown && pkg != null) shownApps += pkg
+            if (shown && pkg != null) windowApps[event.windowId] = pkg
             screen.notifyAll()
         }
     }
 
     private val screen = Object()
     private var lastChange = 0L
-    private val shownApps = HashSet<String>()
+    private val windowApps = HashMap<Int, String>()
 
     /**
      * Asking a window for its content while its app starts holds the start up for five seconds. So wait
@@ -81,7 +81,7 @@ class HandsService : AccessibilityService() {
                 val quiet = lastChange + QUIET_MS - now
                 if (quiet <= 0 && ready()) return true
                 if (now >= end) return false
-                screen.wait((if (quiet > 0) minOf(quiet, end - now) else end - now).coerceAtLeast(1))
+                screen.wait(minOf(if (quiet > 0) quiet else ASK_AGAIN_MS, end - now).coerceAtLeast(1))
             }
         }
     }
@@ -126,6 +126,12 @@ class HandsService : AccessibilityService() {
             if (SystemClock.elapsedRealtime() > end) throw capsuleMoved()
             SystemClock.sleep(30)
         }
+    }
+
+    /** The last check before something happens on the screen. */
+    private fun requireFree(session: String) {
+        control.requireAgent(session)
+        if (overlay.held) throw capsuleMoved()
     }
 
     private fun capsuleMoved() = Refusal("capsule_moved", "The person moved the capsule. Read the screen and go on.")
@@ -206,6 +212,7 @@ class HandsService : AccessibilityService() {
         requireOpenScreen(session)
         val target = reach(x, y)
         permit(session, target, "tap", confirmed, asked)
+        requireFree(session)
         step(tapping(target.label))
         stroke(session, x, y, x, y, TAP_MS)
     }
@@ -229,6 +236,7 @@ class HandsService : AccessibilityService() {
         val slop = 3 * ViewConfiguration.get(this).scaledTouchSlop
         val action = Guard.gesture(to.first - from.first, to.second - from.second, slop, durationMs, target.inList, target.keeps(to))
         permit(session, target, action, confirmed)
+        requireFree(session)
         step(R.string.step_browsing)
         stroke(session, from.first, from.second, to.first, to.second, durationMs)
     }
@@ -250,7 +258,7 @@ class HandsService : AccessibilityService() {
         val start = field.textSelectionStart.takeIf { it in 0..old.length } ?: old.length
         val end = field.textSelectionEnd.takeIf { it in start..old.length } ?: start
         val next = old.replaceRange(start, end, text)
-        control.requireAgent(session)
+        requireFree(session)
         val done = field.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next) },
@@ -268,7 +276,7 @@ class HandsService : AccessibilityService() {
 
     /** Leaving a protected screen is always possible. */
     fun global(session: String, action: Int) {
-        control.requireAgent(session)
+        requireFree(session)
         step(R.string.step_browsing)
         performGlobalAction(action)
     }
@@ -280,27 +288,27 @@ class HandsService : AccessibilityService() {
         if (blocked(pkg)) throw blockedApp(session)
         if (activity != null) intent.setClassName(pkg, if (activity.startsWith(".")) pkg + activity else activity)
         step(getString(R.string.step_opening, label(pkg)))
+        clearCache()
         val open = front()?.root?.packageName == pkg
-        synchronized(screen) { shownApps.clear() }
+        requireFree(session)
         try {
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Exception) {
             throw Refusal("app_not_found", "Android could not open this screen.")
         }
         // An app that is already open may have nothing new to show.
-        val shown = awaitQuiet(if (open) SETTLE_MS else LAUNCH_MS) { pkg in shownApps }
+        val shown = awaitQuiet(if (open) SETTLE_MS else LAUNCH_MS) { inFront(pkg) } || inFront(pkg)
         control.requireAgent(session)
-        if (!open && !(shown && awaitFront(pkg))) throw Refusal("app_not_open", "The app did not come to the front. Read the screen.")
+        if (!open && !shown) throw Refusal("app_not_open", "The app did not come to the front. Read the screen.")
     }
 
-    /** The home screen may still report itself after the app, so the last report does not say who is in front. */
-    private fun awaitFront(pkg: String): Boolean {
-        repeat(FRONT_TRIES) {
-            clearCache()
-            if (front()?.root?.packageName == pkg) return true
-            SystemClock.sleep(60)
-        }
-        return false
+    /**
+     * Asks only Android, never the app, which may still be starting. The home screen can report itself
+     * after the app, so the last report alone does not say who is in front.
+     */
+    private fun inFront(pkg: String): Boolean {
+        clearCache()
+        return synchronized(screen) { windowApps[front()?.id] == pkg }
     }
 
     /**
@@ -311,18 +319,19 @@ class HandsService : AccessibilityService() {
         val parts = ((durationMs + PART_MS - 1) / PART_MS).toInt().coerceAtLeast(1)
         val at = { part: Int -> (x1 + (x2 - x1) * part / parts.toFloat()) to (y1 + (y2 - y1) * part / parts.toFloat()) }
         var last: StrokeDescription? = null
+        requireFree(session)
         for (part in 0 until parts) {
             try {
                 control.requireAgent(session)
-                if (overlay.held) throw capsuleMoved()
             } catch (refusal: Refusal) {
-                last?.let { lift(it, at(part)) }
+                last?.let { finish(it, at(part), at(parts)) }
                 throw refusal
             }
+            val began = SystemClock.elapsedRealtime()
             val next = extend(last, at(part), at(part + 1), durationMs / parts, more = part < parts - 1)
             if (!send(next)) {
                 // Android cancels our gesture when a finger lands, sometimes without reporting the touch.
-                if (overlay.tookFinger()) throw capsuleMoved()
+                if (overlay.tookFinger(began)) throw capsuleMoved()
                 control.humanTouched()
                 control.requireAgent(session)
             }
@@ -336,9 +345,12 @@ class HandsService : AccessibilityService() {
         return last?.continueStroke(path, 0, length, more) ?: StrokeDescription(path, 0, length, more)
     }
 
-    /** Takes the agent's finger off. Android may have done it already and then never answers. */
-    private fun lift(last: StrokeDescription, at: Pair<Float, Float>) {
-        dispatchGesture(GestureDescription.Builder().addStroke(extend(last, at, at, 1, more = false)).build(), null, null)
+    /**
+     * Takes the agent's finger off where the approved gesture ends. Lifted halfway, a slow scroll that
+     * began on a button would be a tap on it. Android may have done it already and then never answers.
+     */
+    private fun finish(last: StrokeDescription, at: Pair<Float, Float>, end: Pair<Float, Float>) {
+        dispatchGesture(GestureDescription.Builder().addStroke(extend(last, at, end, FINISH_MS, more = false)).build(), null, null)
     }
 
     private fun send(stroke: StrokeDescription): Boolean {
@@ -373,7 +385,7 @@ class HandsService : AccessibilityService() {
         if (verdict == Guard.Verdict.REFUSE_PAYMENT) throw Refusal("payment_refused", "Brontes does not pay, buy or subscribe.")
         if (isHarmless(action, verdict, target)) return
         // The person's own request was the yes. A long press or a swipe does more than the label says.
-        if (action == "tap" && Guard.covers(asked, target.label)) return
+        if (action == "tap" && Guard.covers(asked, target.label, target.screen)) return
         val now = Question(action, target.place, target.label, screenHash())
         val time = SystemClock.elapsedRealtime()
         if (question != null && question.id == confirmed && question.question == now && question.until > time) return
@@ -551,12 +563,13 @@ class HandsService : AccessibilityService() {
     companion object {
         private const val MAX_NODES = 5_000
         private const val TAP_MS = 60L
+        private const val FINISH_MS = 20L
         private const val PART_MS = 150L
         private const val SCREEN_MS = 3_000L
         private const val COVERED_MS = 700L
         private const val LAUNCH_MS = 10_000L
-        private const val FRONT_TRIES = 15
         private const val READ_MS = 8_000L
+        private const val ASK_AGAIN_MS = 100L
         private const val QUIET_MS = 250L
         private const val SETTLE_MS = 1_500L
         private const val CAPSULE_MS = 8_000L

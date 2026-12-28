@@ -660,7 +660,7 @@ function registerAndroidSessionCommands(android: Command): void {
 }
 
 const CONFIRMED_HELP = "phone only: confirmId of a needs_confirmation refusal, after the person said yes to that action";
-const ASKED_HELP = 'phone only: the action word on the control, such as "Like", when the person\'s own request already named this exact action';
+const ASKED_HELP = 'phone only: the label of the control, such as "Like" or "Send to Ana", when the person\'s own request already named this exact action';
 
 function meanwhileOption(): Option {
   return new Option("--meanwhile <activity>", "phone only: what you do until the next command, shown to the person")
@@ -676,7 +676,7 @@ function registerAndroidInputCommands(android: Command): void {
         .argument("<x>", "x coordinate")
         .argument("<y>", "y coordinate")
         .option("--confirmed <id>", CONFIRMED_HELP)
-        .option("--asked <word>", ASKED_HELP)
+        .option("--asked <label>", ASKED_HELP)
         .addOption(meanwhileOption()),
     ),
   ).action(lazy(() => import("./commands/android.js").then((m) => m.runAndroidTap)));

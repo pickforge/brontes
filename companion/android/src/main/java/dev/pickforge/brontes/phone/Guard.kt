@@ -18,13 +18,22 @@ object Guard {
     fun deed(label: String): Deed? = split(label).firstOrNull()?.let { word -> Deed.entries.find { word in it.words } }
 
     /**
-     * Whether [asked], the agent's quote of what the person requested, names every action on the control.
-     * If the button changed from "Like" to "Delete" meanwhile, the old request does not cover it.
+     * Whether [asked], the label that the person's own request was about, still names this control. The
+     * words must be the same, so a yes for "Send to Ana" does not reach Bruno and a list of actions
+     * covers none. A like only needs its action, because its label counts the others. Permissions and
+     * installs, and money on the [screen], always need a new yes.
      */
-    fun covers(asked: String, label: String): Boolean {
-        val actions = split(label).filter(CONFIRM::contains)
-        return actions.isNotEmpty() && split(asked).containsAll(actions)
+    fun covers(asked: String, label: String, screen: String): Boolean {
+        val words = split(label).filter { word -> word.none(Char::isDigit) }
+        val actions = words.filter(CONFIRM::contains)
+        if (actions.isEmpty() || actions.any(SYSTEM::contains)) return false
+        val given = split(asked).filter { word -> word.none(Char::isDigit) }
+        if (!words.containsAll(given)) return false
+        if (actions.all(Deed.LIKE.words::contains)) return given.containsAll(actions)
+        return given.containsAll(words) && !mentionsMoney(screen)
     }
+
+    private fun mentionsMoney(text: String) = MONEY.containsMatchIn(text) || split(text).joinToString(" ").let { words -> PAYMENT_PHRASES.any(words::contains) }
 
     private const val LONG_PRESS_MS = 300L
 
@@ -42,6 +51,11 @@ object Guard {
         "place order", "order now", "fazer pedido", "finalizar pedido", "finalizar compra", "confirmar pedido",
         "transfer money", "send money", "enviar dinheiro", "start trial", "add funds", "add card", "adicionar cartao",
     )
+    private val SYSTEM = words(
+        "install", "instalar", "uninstall", "desinstalar", "allow", "permitir", "grant", "conceder", "accept", "aceitar",
+        "reset", "redefinir", "restaurar",
+    )
+    private val MONEY = Regex("(?:[$€£¥₹]|\\b(?:BRL|USD|EUR|GBP)\\b)\\s?\\d|\\d\\s?(?:[€£]|\\b(?:BRL|USD|EUR|GBP|reais|dollars|dólares|euros)\\b)", RegexOption.IGNORE_CASE)
     private val CONFIRM = words(
         "send", "enviar", "envie", "enviando", "post", "postar", "publish", "publicar", "tweet", "reply", "responder",
         "comment", "comentar", "share", "compartilhar", "forward", "encaminhar", "delete", "excluir", "apagar",
@@ -123,6 +137,8 @@ object Guard {
             line.size <= limit || line.first() in PAYMENT || line.first() in CONFIRM || PAYMENT_PHRASES.any(line.joinToString(" ")::startsWith)
         }
         return when {
+            // "Send R$ 50 to Ana" sends money, whatever the button calls it.
+            orders.any { it.any(CONFIRM::contains) } && MONEY.containsMatchIn(label) -> Verdict.REFUSE_PAYMENT
             orders.any { it.any(PAYMENT::contains) || PAYMENT_PHRASES.any(it.joinToString(" ")::contains) } -> Verdict.REFUSE_PAYMENT
             orders.any { it.any(CONFIRM::contains) && it.joinToString(" ") !in HARMLESS } -> Verdict.CONFIRM
             else -> Verdict.ALLOW

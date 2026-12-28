@@ -186,7 +186,7 @@ function registerCompactCoreVerbs(
     {
       title: "Observe a Brontes target",
       description:
-        "Inspect desktop: screenshot ({session?, out?, runSlug?, inline?}), region ({session?, x, y, width, height}), windows ({session?}). Inspect android: screenshot ({session?, serial?, out?, runSlug?}), ui_tree ({session?, serial?, maxChars?}), logcat ({session?, serial?, clear?, lines?}).",
+        "Inspect desktop: screenshot ({session?, out?, runSlug?, inline?}), region ({session?, x, y, width, height}), windows ({session?}). Inspect android: screenshot ({session?, serial?, out?, runSlug?}), ui_tree ({session?, serial?, maxChars?, meanwhile?}), logcat ({session?, serial?, clear?, lines?}).",
       inputSchema: {
         target: z.enum(["desktop", "android"]),
         kind: z.enum(["screenshot", "region", "windows", "ui_tree", "logcat"]),
@@ -234,7 +234,7 @@ function registerCompactActAndMetaVerbs(
     {
       title: "Act on a Brontes target",
       description:
-        "Desktop actions: click/double_click/move: {session?, x, y}; drag: {session?, fromX, fromY, toX, toY}; scroll: {session?, deltaX?, deltaY?, x?, y?}; type: {session?, text}; key: {session?, key}; focus: {session?, windowId}; launch: {session?, command, args?, waitWindow?}; exec: {session?, command, args?}; sequence: {session?, steps}; steer: {session?, ...}; record_start/record_stop: {session?}. Android actions: start: {avdName?}; tap: {session?, serial?, x, y, confirmed?}; swipe: {session?, serial?, fromX, fromY, toX, toY, durationMs?, confirmed?}; type: {session?, serial?, text}; back/home: {session?, serial?}; install_apk: {session?, serial?, apkPath}; launch_app: {session?, serial?, packageName}; device_state: {session?, serial?, ...}; run_adb: {session?, serial?, args}.",
+        "Desktop actions: click/double_click/move: {session?, x, y}; drag: {session?, fromX, fromY, toX, toY}; scroll: {session?, deltaX?, deltaY?, x?, y?}; type: {session?, text}; key: {session?, key}; focus: {session?, windowId}; launch: {session?, command, args?, waitWindow?}; exec: {session?, command, args?}; sequence: {session?, steps}; steer: {session?, ...}; record_start/record_stop: {session?}. Android actions: start: {avdName?}; tap: {session?, serial?, x, y, confirmed?, asked?, meanwhile?}; swipe: {session?, serial?, fromX, fromY, toX, toY, durationMs?, confirmed?, meanwhile?}; type: {session?, serial?, text}; back/home: {session?, serial?}; install_apk: {session?, serial?, apkPath}; launch_app: {session?, serial?, packageName, meanwhile?}; device_state: {session?, serial?, ...}; run_adb: {session?, serial?, args}.",
       inputSchema: {
         target: z.enum(["desktop", "android"]),
         action: z.enum([

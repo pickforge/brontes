@@ -82,7 +82,7 @@ export interface AndroidTargetOptions extends BaseCliOptions {
 export interface AndroidGestureOptions extends AndroidTargetOptions {
   /** Phone only: the confirmId of a refusal the person has since said yes to. */
   confirmed?: string;
-  /** Phone only: the action word the person's own request already named. */
+  /** Phone only: the label of the control, when the person's own request already named this action. */
   asked?: string;
 }
 

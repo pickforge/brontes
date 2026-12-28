@@ -48,7 +48,9 @@ class Overlay(private val service: HandsService, private val control: Control, p
     }
     private val capsuleParams = params(0, 0).apply { gravity = Gravity.TOP or Gravity.START }
     private var settle: ValueAnimator? = null
-    private var heldAt = 0L
+
+    /** When the person last put a finger on the capsule. */
+    @Volatile private var heldAt = 0L
 
     /** The person has a finger on the capsule. */
     @Volatile var held = false
@@ -107,7 +109,9 @@ class Overlay(private val service: HandsService, private val control: Control, p
     // --- Place ---
 
     private fun size(): Size {
-        val width = service.dp(CAPSULE_WIDTH)
+        // Larger text gets a wider capsule, as far as the screen goes.
+        val scale = service.resources.configuration.fontScale.coerceAtLeast(1f)
+        val width = area().let { minOf((service.dp(CAPSULE_WIDTH) * scale).toInt(), it.right - it.left) }
         capsule.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         return Size(width, capsule.measuredHeight)
     }
@@ -165,7 +169,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
      */
     fun makeWay(x: Int, y: Int) {
         val done = CountDownLatch(1)
-        own.post {
+        val asked = own.post {
             val size = size()
             val covers = { at: Point -> x in at.x..at.x + size.width && y in at.y..at.y + size.height }
             val home = home()
@@ -178,15 +182,15 @@ class Overlay(private val service: HandsService, private val control: Control, p
             // The new place reaches the input dispatcher with the next frame.
             capsule.postOnAnimationDelayed({ done.countDown() }, MOVE_MS)
         }
-        done.await(1, TimeUnit.SECONDS)
+        if (asked) done.await(1, TimeUnit.SECONDS)
     }
 
-    /** Whether a gesture just ended because the person took hold of the capsule, not of the app. */
-    fun tookFinger(): Boolean {
+    /** Whether the gesture that [began] then ended because the person took hold of the capsule, not of the app. */
+    fun tookFinger(began: Long): Boolean {
         val end = SystemClock.elapsedRealtime() + FINGER_MS
         do {
-            if (held || SystemClock.elapsedRealtime() - heldAt < HELD_MS) return true
             if (control.holder != Control.Holder.AGENT) return false
+            if (heldAt >= began) return true
             SystemClock.sleep(10)
         } while (SystemClock.elapsedRealtime() < end)
         return false
@@ -232,7 +236,6 @@ class Overlay(private val service: HandsService, private val control: Control, p
 
     private fun letGo() {
         settleHome()
-        heldAt = SystemClock.elapsedRealtime()
         held = false
     }
 
@@ -322,13 +325,16 @@ class Overlay(private val service: HandsService, private val control: Control, p
             val lines = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 clipChildren = false
+                setPadding(0, context.dp(4), 0, context.dp(4))
                 addView(now)
                 addView(before)
             }
             val all = LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 clipChildren = false
-                addView(ring, LinearLayout.LayoutParams(context.dp(14), context.dp(14)).apply { marginStart = context.dp(12) })
+                clipToPadding = false
+                setPadding(context.dp(12), 0, 0, 0)
+                addView(ring, LinearLayout.LayoutParams(context.dp(14), context.dp(14)))
                 addView(lines, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = context.dp(8); marginEnd = context.dp(2) })
                 addView(action, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
             }
@@ -350,7 +356,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
         /** False when that step is already running. */
         fun step(text: String, at: Long): Boolean {
             if (text == step) return false
-            if (stops) showBefore(if (counts) step else "", if (counts) at - since else null)
+            if (stops) showBefore(if (counts) step else "", if (counts) (at - since).coerceAtLeast(0) else null)
             step = text
             since = at
             counts = true
@@ -367,7 +373,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
         }
 
         /** Whole tenths of a second, which an eye can follow. A finished step shows every millisecond. */
-        fun showTime() = time.set(written((SystemClock.elapsedRealtime() - since) / 100 * 100))
+        fun showTime() = time.set(written((SystemClock.elapsedRealtime() - since).coerceAtLeast(0) / 100 * 100))
 
         private fun written(ms: Long) = String.format(resources.configuration.locales[0], "%,d ms", ms)
 
@@ -379,8 +385,10 @@ class Overlay(private val service: HandsService, private val control: Control, p
             action.text = context.getString(if (agent) R.string.stop else R.string.give_back)
             if (agent) {
                 // The time the person had the phone is not the agent's.
-                if (counts) begin(context.getString(R.string.step_thinking))
-                counts = step == context.getString(R.string.step_thinking)
+                val thinking = context.getString(R.string.step_thinking)
+                val started = counts
+                begin(if (started) thinking else step)
+                counts = started
             }
             label.set(if (agent) step else context.getString(R.string.with_you))
             time.set("")
@@ -424,7 +432,6 @@ class Overlay(private val service: HandsService, private val control: Control, p
         const val TICK_MS = 200L
         /** Android may report a cancelled gesture a little before the finger that caused it. */
         const val FINGER_MS = 150L
-        const val HELD_MS = 500L
         const val BORDER_WIDTH = 4
         const val PRESS_MS = 190L
         const val STATE_MS = 360L
