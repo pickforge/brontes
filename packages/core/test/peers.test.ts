@@ -182,6 +182,19 @@ it("refuses to send keys and logins", async () => {
   expect(await pendingMessages(BOAT.id, pc)).toEqual([]);
 });
 
+it("sends a received file on from the default state folder", async () => {
+  const home = { HOME: boat.HOME };
+  const { message, paths } = await prepareMessage({ files: [write(path.join(pc.HOME, "a.txt"))] }, pc);
+  await receiveMessage(PC, new FrameReader(Readable.from(writeFrame(message, paths))), home);
+  const [got] = await readInbox({}, home);
+  expect(got!.files[0]!.path).toContain("/.pickforge/");
+  expect((await prepareMessage({ files: [got!.files[0]!.path] }, home)).message.files).toMatchObject([{ name: "a.txt" }]);
+  await expect(prepareMessage({ files: [write(path.join(boat.HOME, ".pickforge/lab/phone.json"))] }, home)).rejects.toThrow("stays here");
+  const custom = { HOME: pc.HOME, PICKFORGE_HOME: path.join(pc.HOME, "work/state") };
+  await expect(prepareMessage({ files: [write(path.join(custom.PICKFORGE_HOME, "phone.json"))] }, custom)).rejects.toThrow("stays here");
+  await expect(openFolder(path.join(pc.HOME, "work"), custom)).rejects.toThrow("stays closed");
+});
+
 it("leaves nothing behind after a broken transfer", async () => {
   const message = (changes: Partial<PeerMessage["files"][number]> = {}): PeerMessage => ({
     id: randomUUID(), text: "", sentAt: new Date().toISOString(), files: [{ name: "a.txt", size: 5, sha256: createHash("sha256").update("hello").digest("hex"), ...changes }],

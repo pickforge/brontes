@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pickforgeHome, type EnvLike } from "../paths.js";
-import { isSecretName } from "./secrets.js";
+import { isClosedName, isSecretName } from "./secrets.js";
 
 export interface PeerRef {
   /** Tailscale's stable node ID. A name can move to another machine, this cannot. */
@@ -82,6 +82,8 @@ export async function openFolder(raw: string, env: EnvLike = process.env): Promi
   const home = await fs.promises.realpath(env.HOME || "/").catch(() => "/");
   if (`${home}/`.startsWith(folder === "/" ? "/" : `${folder}/`)) throw new Error("Open a folder inside your home folder, not the whole of it");
   if (folder.split(path.sep).some(isSecretName)) throw new Error(`${folder} holds secrets and stays closed`);
+  const state = path.relative(folder, await fs.promises.realpath(pickforgeHome(env)).catch(() => pickforgeHome(env)));
+  if (!state.startsWith("..") && !state.split(path.sep).some(isClosedName)) throw new Error(`${folder} holds the state of Brontes and stays closed`);
   const config = await readPeerConfig(env);
   const same = config.folders.find((known) => known !== folder && folderLabel(known) === folderLabel(folder));
   if (same !== undefined) throw new Error(`Another open folder has the same name: ${same}`);

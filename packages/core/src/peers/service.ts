@@ -62,7 +62,7 @@ function isPhone({ os }: TailnetNode): boolean {
 
 export async function sendToPeer(query: string, input: OutgoingInput, env: EnvLike = process.env): Promise<{ id?: string; to: string; delivery: Delivery }> {
   const node = await allowedPeer(query, env);
-  if (isPhone(node)) return sendToPhone(node, input);
+  if (isPhone(node)) return sendToPhone(node, input, env);
   const outgoing = await prepareMessage(input, env);
   const delivery = await pushMessage(node, outgoing).then(async (): Promise<Delivery> => {
     await fs.promises.rm(outgoing.dir, { recursive: true, force: true });
@@ -80,9 +80,9 @@ export async function sendToPeer(query: string, input: OutgoingInput, env: EnvLi
 }
 
 /** A phone needs no new app: the person accepts the files in LocalSend. */
-async function sendToPhone(node: TailnetNode, { text, files = [] }: OutgoingInput): Promise<{ to: string; delivery: Delivery }> {
+async function sendToPhone(node: TailnetNode, { text, files = [] }: OutgoingInput, env: EnvLike): Promise<{ to: string; delivery: Delivery }> {
   if (text !== undefined && files.length > 0) throw new Error("A phone takes a text or files, not both at once");
-  await Promise.all(files.map(requireSendable));
+  await Promise.all(files.map((file) => requireSendable(file, env)));
   const what = text === undefined ? ["--", ...files] : ["--text", text];
   const result = await runCommand("localsend-cli", ["send", "--to", node.address, ...what], { timeoutMs: LOCALSEND_MS }).catch(() => undefined);
   if (result === undefined) throw new Error("Install localsend-cli on this machine to reach a phone");
