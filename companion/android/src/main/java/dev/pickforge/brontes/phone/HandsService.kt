@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Path
@@ -63,11 +64,58 @@ class HandsService : AccessibilityService() {
             if (shown && pkg != null) windowApps[event.windowId] = pkg
             screen.notifyAll()
         }
+        // Right after a give back, the app in front is still the choice of the person.
+        if (control.holder == Control.Holder.AGENT && control.turn == turn) appInFront()?.let { agentApp = it }
     }
 
     private val screen = Object()
     private var lastChange = 0L
     private val windowApps = HashMap<Int, String>()
+
+    /** The app in front when the agent last had the phone. */
+    @Volatile private var agentApp: String? = null
+    private var origin: String? = null
+    @Volatile private var turn = -1
+
+    /**
+     * Before the agent acts: which app the person left open, to go back to it at the end. After a give
+     * back it is another one only if the person went to another app.
+     */
+    fun rememberOrigin(session: String) {
+        val now = control.turn
+        if (now == turn) return
+        val first = turn < 0
+        val left = agentApp
+        turn = now // One try. Later the app in front may be the agent's.
+        var pkg: String? = null
+        // An app that is still starting has nothing to read yet.
+        awaitQuiet(SETTLE_MS) { clearCache(); pkg = front()?.root?.packageName?.toString(); pkg != null }
+        val found = pkg ?: return
+        // It was open before this service, so no window event told about it.
+        if (blocked(found)) throw blockedApp(session)
+        if (first || found != left) origin = found
+    }
+
+    /** The agent is done, so the person finds the phone as they handed it over. Nothing moves after [until]. */
+    fun returnToOrigin(session: String, until: Long) {
+        requireFree(session)
+        rememberOrigin(session)
+        val pkg = origin ?: return
+        val now = turn
+        clearCache()
+        if (front()?.root?.packageName == pkg || blocked(pkg)) return
+        val home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY)
+        val main = packageManager.getLaunchIntentForPackage(pkg)?.component
+        // The questions above can take seconds, and the person may have taken the phone meanwhile.
+        requireFree(session)
+        if (control.turn != now || SystemClock.elapsedRealtime() > until) return
+        if (home?.activityInfo?.packageName == pkg) {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            return
+        }
+        // Exactly what the home screen sends, so Android opens no second copy.
+        if (main != null) startActivity(Intent.makeMainActivity(main).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+    }
 
     /**
      * Asking a window for its content while its app starts holds the start up for five seconds. So wait
@@ -306,8 +354,12 @@ class HandsService : AccessibilityService() {
      */
     private fun inFront(pkg: String): Boolean {
         clearCache()
+        return appInFront() == pkg
+    }
+
+    private fun appInFront(): String? {
         val window = front()?.id
-        return synchronized(screen) { windowApps[window] == pkg }
+        return synchronized(screen) { windowApps[window] }
     }
 
     /**

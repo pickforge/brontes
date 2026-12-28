@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,6 +12,7 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.Semaphore
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
@@ -117,17 +119,29 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
                 return JSONObject()
             }
             "release" -> {
-                control.release(if (q.optBoolean("any")) null else q.getString("session"))
+                val session = if (q.optBoolean("any")) null else q.getString("session")
+                session?.let(::returnToOrigin)
+                control.release(session)
                 return JSONObject()
             }
         }
         val session = q.getString("session")
         when (op) {
-            "take" -> control.take(session, q.optString("title").filter { !it.isISOControl() }.take(60).ifBlank { "Brontes" })
+            "take" -> {
+                control.take(session, q.optString("title").filter { !it.isISOControl() }.take(60).ifBlank { "Brontes" })
+                HandsService.current().rememberOrigin(session)
+            }
             "wait" -> return JSONObject().put("control", control.awaitAgent(session, q.getLong("timeoutMs").coerceIn(0, 25_000)))
             else -> return act(op, session, q)
         }
         return JSONObject()
+    }
+
+    /** After the last input, never during one. A phone that does not answer in time is given back as it is. */
+    private fun returnToOrigin(session: String) {
+        val until = SystemClock.elapsedRealtime() + RETURN_MS
+        val done = INPUTS.submit { runCatching { HandsService.current().returnToOrigin(session, until) } }
+        runCatching { done.get(RETURN_MS, TimeUnit.MILLISECONDS) }.onFailure { done.cancel(false) }
     }
 
     private fun act(op: String, session: String, q: JSONObject): JSONObject {
@@ -135,6 +149,7 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         val hands = HandsService.current()
         // Before the clock starts: the time the person holds the capsule is not the agent's.
         if (op !in READS) hands.awaitCapsule()
+        hands.rememberOrigin(session)
         hands.startCommand()
         var meanwhile = ""
         try {
@@ -203,6 +218,7 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         private const val MAX_REQUEST = 256 * 1024
         private const val HELLO_MS = 10_000
         private const val REJECT_MS = 1_000L
+        private const val RETURN_MS = 2_500L
         /** One hand: input from every connection runs in order. SIDE_OPS keep answering meanwhile. */
         private val INPUTS = Executors.newSingleThreadExecutor()
         private val READS = setOf("tree", "screenshot")
