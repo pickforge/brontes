@@ -23,12 +23,15 @@ class SwapText(context: Context, sizeSp: Float, color: Int) : View(context) {
     private val leaving = RenderNode("leaving")
     private val coming = RenderNode("coming")
     private var old = ""
+    private var oldColor = paint.color
     private var text = ""
     private var progress = 1f
     private var change: ValueAnimator? = null
 
-    fun set(next: String) {
+    fun set(next: String, color: Int = paint.color) {
         if (next == text) return
+        oldColor = paint.color
+        paint.color = color
         old = fit(text) // As it stood here, whatever room the next words get.
         text = next
         contentDescription = next
@@ -65,7 +68,10 @@ class SwapText(context: Context, sizeSp: Float, color: Int) : View(context) {
     override fun onDraw(canvas: Canvas) {
         val shown = fit(text)
         if (progress == 1f || !canvas.isHardwareAccelerated) return canvas.drawText(shown, 0f, -paint.ascent(), paint)
+        canvas.save()
+        canvas.clipRect(-travel, -travel, width + travel, height + travel) // Not over what stands beside it.
         moving(canvas, leaving, old, arriving = false)
+        canvas.restore()
         moving(canvas, coming, shown, arriving = true)
     }
 
@@ -77,8 +83,11 @@ class SwapText(context: Context, sizeSp: Float, color: Int) : View(context) {
         val away = if (arriving) 1f - progress else progress
         val pad = ceil(travel).toInt()
         node.setPosition(-pad, -pad, ceil(paint.measureText(piece)).toInt() + pad, height + pad)
+        val color = paint.color
+        if (!arriving) paint.color = oldColor
         node.beginRecording().drawText(piece, pad.toFloat(), pad - paint.ascent(), paint)
         node.endRecording()
+        paint.color = color
         val blur = away * travel
         node.setRenderEffect(if (blur < 0.5f) null else RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.DECAL))
         node.alpha = 1f - away

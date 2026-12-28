@@ -235,9 +235,10 @@ class HandsService : AccessibilityService() {
             "listening" -> R.string.step_listening
             "reading" -> R.string.step_reading
             "waiting" -> R.string.step_waiting
+            YOUR_TURN -> R.string.step_your_turn
             else -> R.string.step_thinking
         }
-        overlay.step(getString(text), SystemClock.elapsedRealtime())
+        overlay.step(getString(text), SystemClock.elapsedRealtime(), yours = meanwhile == YOUR_TURN)
         commanded = false
         lookSoon()
     }
@@ -692,6 +693,8 @@ class HandsService : AccessibilityService() {
     }
 
     companion object {
+        /** The agent cannot go on before the person does or allows something. */
+        const val YOUR_TURN = "your_turn"
         private const val MAX_NODES = 5_000
         private const val LOOK_MS = 300L
         private const val LOOK_AGAIN_MS = 1_000L

@@ -154,6 +154,9 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         var meanwhile = ""
         try {
             return perform(hands, op, session, q).also { meanwhile = q.optString("meanwhile") }
+        } catch (refusal: Refusal) {
+            if (refusal.code == "needs_confirmation") meanwhile = HandsService.YOUR_TURN
+            throw refusal
         } finally {
             hands.rest(meanwhile)
         }

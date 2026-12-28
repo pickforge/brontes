@@ -1,5 +1,8 @@
 package dev.pickforge.brontes.phone
 
+import android.animation.Keyframe
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
@@ -20,6 +23,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.util.Property
 import android.util.Size
 import android.view.Gravity
 import android.view.MotionEvent
@@ -30,6 +34,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.view.animation.PathInterpolator
+import android.widget.ImageView
 import android.widget.TextView
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -96,14 +101,16 @@ class Overlay(private val service: HandsService, private val control: Control, p
         shown = false
         held = false
         settle?.cancel()
+        beat.cancel()
         own.removeCallbacks(tick)
         for (view in listOf(border, capsule)) runCatching { windows.removeViewImmediate(view) }
         thread.quitSafely()
     }
 
     /** [at] is when the step began, which this thread may learn a little later. */
-    fun step(text: String, at: Long) = onOwnThread {
-        if (!shown || !capsule.step(text, at)) return@onOwnThread
+    fun step(text: String, at: Long, yours: Boolean = false) = onOwnThread {
+        if (!shown || !capsule.step(text, at, yours)) return@onOwnThread
+        glow()
         runClock()
         fitWords()
     }
@@ -118,7 +125,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
 
     private fun runClock() {
         own.removeCallbacks(tick)
-        if (shown && capsule.stops) tick.run()
+        if (shown && capsule.stops && !capsule.yours) tick.run()
     }
 
     // --- Place ---
@@ -334,11 +341,29 @@ class Overlay(private val service: HandsService, private val control: Control, p
 
     fun draw() = onOwnThread {
         if (!shown || pressed) return@onOwnThread
-        val agent = control.holder == Control.Holder.AGENT
-        border.glide(STATE_MS) { alpha(if (agent) 1f else 0f) }
-        if (!capsule.show(agent)) return@onOwnThread
+        val changed = capsule.show(control.holder == Control.Holder.AGENT)
+        glow()
+        if (!changed) return@onOwnThread
         runClock()
         fitWords()
+    }
+
+    private val beat = ObjectAnimator.ofFloat(border, View.ALPHA, 1f, 0.3f).apply {
+        duration = BEAT_MS / 2
+        repeatCount = ValueAnimator.INFINITE
+        repeatMode = ValueAnimator.REVERSE
+    }
+
+    /** The border is lit while the agent has the phone, and beats while it waits for the person. */
+    private fun glow() {
+        if (capsule.yours && ValueAnimator.areAnimatorsEnabled()) {
+            if (beat.isStarted) return
+            border.animate().cancel()
+            beat.start()
+        } else {
+            beat.cancel()
+            border.glide(STATE_MS) { alpha(if (capsule.stops) 1f else 0f) }
+        }
     }
 
     private fun onOwnThread(run: () -> Unit) { if (Looper.myLooper() == thread.looper) run() else own.post(run) }
@@ -359,14 +384,21 @@ class Overlay(private val service: HandsService, private val control: Control, p
         }
     }
 
-    /** What the agent does now, with its running time. */
+    /** What the agent does now with its running time, or that the person has to do something. */
     private class CapsuleView(context: Context) : ViewGroup(context) {
         var stops = false
             private set
+        /** The agent waits until the person does something on the screen. */
+        var yours = false
+            private set
+        private val shape = context.pill(R.color.ground)
+        private var tint = context.getColor(R.color.ground)
+        private var dye: ValueAnimator? = null
         private var step = ""
         private var since = 0L
         private var working = false // Until the first step it shows the title of the task.
         private val ring = RingView(context)
+        private val hand = HandView(context)
         private val label = SwapText(context, 14f, R.color.ink).apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
         /** A screen reader would never stop reading a clock. */
         private val time = TextView(context).apply {
@@ -376,9 +408,8 @@ class Overlay(private val service: HandsService, private val control: Control, p
             fontFeatureSettings = "tnum"
             includeFontPadding = false
             maxLines = 1
-            gravity = Gravity.END
-            // Room for four digits, so the words stand still while the time grows.
-            minWidth = ceil(paint.measureText(written(0).replace("0", "0000"))).toInt()
+            // Room for the longest time under a minute, so the capsule keeps its width while it runs.
+            minWidth = ceil(paint.measureText(written(100))).toInt()
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val action = TextView(context).apply {
@@ -392,10 +423,10 @@ class Overlay(private val service: HandsService, private val control: Control, p
 
         init {
             // The finger gets the whole height, the eye a slimmer pill.
-            background = InsetDrawable(context.pill(R.color.ground), 0, context.dp(SLIM), 0, context.dp(SLIM))
+            background = InsetDrawable(shape, 0, context.dp(SLIM), 0, context.dp(SLIM))
             elevation = context.dp(8).toFloat()
             clipChildren = false
-            for (view in listOf(ring, label, time, action)) addView(view)
+            for (view in listOf(ring, hand, label, time, action)) addView(view)
         }
 
         private var buttonOnLeft = false
@@ -407,18 +438,20 @@ class Overlay(private val service: HandsService, private val control: Control, p
             if (stops) offerStop()
             requestLayout()
             if (!isLaidOut) return
-            for (view in listOf(ring, label, time, action)) {
+            for (view in listOf(ring, hand, label, time, action)) {
                 view.alpha = 0f
                 view.glide(STATE_MS) { alpha(1f) }
             }
         }
 
-        private fun shownParts() = listOf(ring, label, time).filter { it.visibility != GONE }
+        private fun shownParts() = listOf(ring, hand, label, time).filter { it.visibility != GONE }
 
         override fun onMeasure(widthSpec: Int, heightSpec: Int) {
             val any = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
             val dot = MeasureSpec.makeMeasureSpec(context.dp(14), MeasureSpec.EXACTLY)
             ring.measure(dot, dot)
+            val palm = MeasureSpec.makeMeasureSpec(context.dp(18), MeasureSpec.EXACTLY)
+            hand.measure(palm, palm)
             time.measure(any, any)
             action.measure(any, any)
             val gap = context.dp(GAP)
@@ -439,8 +472,8 @@ class Overlay(private val service: HandsService, private val control: Control, p
             }
             val gap = context.dp(GAP)
             val parts = shownParts().let { if (layoutDirection == LAYOUT_DIRECTION_RTL) it.reversed() else it }
-            // The words keep their distance to the button while the capsule grows or shrinks.
-            var x = if (buttonOnLeft) action.measuredWidth else width - action.measuredWidth - parts.sumOf { it.measuredWidth + gap } + gap
+            // The words keep their distance to the button, but their start never leaves a capsule that still grows.
+            var x = if (buttonOnLeft) action.measuredWidth else maxOf(context.dp(EDGE), width - action.measuredWidth - parts.sumOf { it.measuredWidth + gap } + gap)
             for (view in parts) {
                 put(view, x)
                 x += view.measuredWidth + gap
@@ -451,22 +484,58 @@ class Overlay(private val service: HandsService, private val control: Control, p
         fun begin(title: String) {
             step = title
             since = SystemClock.elapsedRealtime()
+            yours = false
         }
 
         /** False when that step is already running. */
-        fun step(text: String, at: Long): Boolean {
+        fun step(text: String, at: Long, turn: Boolean): Boolean {
             if (text == step) return false
             step = text
             since = at
             working = true
-            if (stops) label.set(text)
+            if (!stops) return true
+            yours = turn
+            dress(text)
             return true
         }
 
-        /** Whole tenths of a second, which an eye can follow. */
-        fun showTime() { time.text = written((SystemClock.elapsedRealtime() - since).coerceAtLeast(0) / 100 * 100) }
+        fun showTime() {
+            val now = written((SystemClock.elapsedRealtime() - since).coerceAtLeast(0))
+            if (now != time.text.toString()) time.text = now
+        }
 
-        private fun written(ms: Long) = String.format(resources.configuration.locales[0], "%d ms", ms)
+        /** Tenths of a second in ms at first, then whole seconds. An eye can follow both. */
+        private fun written(ms: Long): String {
+            val locale = resources.configuration.locales[0]
+            val seconds = ms / 1_000
+            return when {
+                seconds == 0L -> String.format(locale, "%dms", ms / 100 * 100)
+                seconds < 60 -> String.format(locale, "%ds", seconds)
+                else -> String.format(locale, "%dm %02ds", seconds / 60, seconds % 60)
+            }
+        }
+
+        /** The colours and parts for who has to act now. */
+        private fun dress(text: String) {
+            label.set(text, context.getColor(if (yours) R.color.on_marble else R.color.ink))
+            hand.visibility = if (stops && yours) VISIBLE else GONE
+            ring.visibility = if (stops && !yours) VISIBLE else GONE
+            time.visibility = ring.visibility
+            val next = context.getColor(if (yours) R.color.ember else R.color.ground)
+            if (next == tint) return
+            for (view in listOf(hand, ring, time)) {
+                view.alpha = 0f
+                view.glide(STATE_MS) { alpha(1f) }
+            }
+            dye?.cancel()
+            dye = ValueAnimator.ofArgb(tint, next).apply {
+                duration = STATE_MS
+                interpolator = FORGE
+                addUpdateListener { shape.setColor(it.animatedValue as Int) }
+                start()
+            }
+            tint = next
+        }
 
         /** True when the phone changed hands. */
         fun show(agent: Boolean): Boolean {
@@ -474,14 +543,12 @@ class Overlay(private val service: HandsService, private val control: Control, p
             stops = agent
             if (agent) offerStop() else offerGiveBack()
             // The time the person had the phone is not the agent's.
-            if (agent) begin(if (working) context.getString(R.string.step_thinking) else step)
-            label.set(if (agent) step else context.getString(R.string.with_you))
+            if (agent) begin(if (working) context.getString(R.string.step_thinking) else step) else yours = false
+            dress(if (agent) step else context.getString(R.string.with_you))
             return true
         }
 
         private fun offerStop() {
-            ring.visibility = VISIBLE
-            time.visibility = VISIBLE
             action.text = ""
             action.contentDescription = context.getString(R.string.stop)
             action.background = stopIcon()
@@ -489,8 +556,6 @@ class Overlay(private val service: HandsService, private val control: Control, p
         }
 
         private fun offerGiveBack() {
-            ring.visibility = GONE
-            time.visibility = GONE
             action.text = context.getString(R.string.give_back)
             action.contentDescription = action.text
             action.background = button(context.dp(ROOM))
@@ -552,6 +617,28 @@ class Overlay(private val service: HandsService, private val control: Control, p
         }
     }
 
+    /** A hand that taps: the person has to do something. */
+    private class HandView(context: Context) : ImageView(context) {
+        private val tap = ObjectAnimator.ofPropertyValuesHolder(this, press(SCALE_X), press(SCALE_Y)).apply {
+            duration = BEAT_MS
+            repeatCount = ValueAnimator.INFINITE
+        }
+
+        init {
+            setImageResource(R.drawable.tap)
+            visibility = GONE
+        }
+
+        private fun press(side: Property<View, Float>) =
+            PropertyValuesHolder.ofKeyframe(side, Keyframe.ofFloat(0f, 1f), Keyframe.ofFloat(0.25f, 0.82f), Keyframe.ofFloat(0.55f, 1f), Keyframe.ofFloat(1f, 1f))
+
+        override fun onVisibilityAggregated(visible: Boolean) {
+            super.onVisibilityAggregated(visible)
+            // Reduced motion sets the animator scale to zero, and the hand stays still.
+            if (visible && ValueAnimator.areAnimatorsEnabled()) tap.start() else tap.cancel()
+        }
+    }
+
     private companion object {
         const val CAPSULE_WIDTH = 256
         const val USUAL_WIDTH = 200
@@ -566,6 +653,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
         const val STATE_MS = 360L
         const val MOVE_MS = 48L
         const val RING_MS = 1_100L
+        const val BEAT_MS = 1_800L
     }
 }
 

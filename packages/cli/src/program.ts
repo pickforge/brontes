@@ -664,7 +664,7 @@ const ASKED_HELP = 'phone only: the label of the control, such as "Like" or "Sen
 
 function meanwhileOption(): Option {
   return new Option("--meanwhile <activity>", "phone only: what you do until the next command, shown to the person")
-    .choices(["watching", "listening", "reading", "waiting"]);
+    .choices(["watching", "listening", "reading", "waiting", "your_turn"]);
 }
 
 function registerAndroidInputCommands(android: Command): void {
