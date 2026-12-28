@@ -94,6 +94,17 @@ fn xcursor(shape: Shape, material: Material) -> Vec<u8> {
     out
 }
 
+#[cfg(unix)]
+fn alias(_: &Path, css: &str, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(css, link)
+}
+
+/// Links need extra rights on Windows.
+#[cfg(not(unix))]
+fn alias(dir: &Path, css: &str, link: &Path) -> io::Result<()> {
+    std::fs::copy(dir.join(css), link).map(drop)
+}
+
 /// Writes an Xcursor theme named after its directory.
 pub fn write_xcursor(dir: &Path, material: Material) -> io::Result<()> {
     let name = dir
@@ -113,7 +124,7 @@ pub fn write_xcursor(dir: &Path, material: Material) -> io::Result<()> {
             let link = cursors.join(other);
             match std::fs::remove_file(&link) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => std::os::unix::fs::symlink(css, &link)?,
+                _ => alias(&cursors, css, &link)?,
             }
         }
     }
