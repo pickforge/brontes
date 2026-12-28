@@ -1,5 +1,6 @@
 package dev.pickforge.brontes.phone
 
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -45,10 +46,13 @@ data class Placement(val right: Boolean, val fraction: Float) {
             val lowest = area.top + room(height, area)
             // The nearest free place touches a control or lines up with home. The steps are for a full screen.
             val near = controls + listOfNotNull(touch)
-            val columns = near.flatMap { listOf(it.left - width, it.right) } + listOf(home.first, area.left, (area.left + right) / 2, right)
-            val rows = near.flatMap { listOf(it.top - height, it.bottom) } + home.second + (area.top..lowest step maxOf(1, height / 4)) + lowest
-            val places = columns.filter { it in area.left..right }.distinct()
-                .flatMap { x -> rows.filter { it in area.top..lowest }.distinct().map { x to it } }.filterNot(::touched)
+            // Only the nearest edges, because a web page can have hundreds of controls.
+            fun edges(all: List<Int>, from: Int, range: IntRange) = all.filter { it in range }.distinct().sortedBy { abs(it - from) }.take(EDGES)
+            val columns = edges(near.flatMap { listOf(it.left - width, it.right) }, home.first, area.left..right) +
+                listOf(home.first, area.left, (area.left + right) / 2, right)
+            val rows = edges(near.flatMap { listOf(it.top - height, it.bottom) }, home.second, area.top..lowest) +
+                home.second + (area.top..lowest step maxOf(1, height / 4)) + lowest
+            val places = columns.distinct().flatMap { x -> rows.distinct().map { x to it } }.filterNot(::touched)
                 .sortedBy { hypot((it.first - home.first).toFloat(), (it.second - home.second).toFloat()) }
             val best = places.firstOrNull { at -> controls.none { covered(at, it) > 0 } } ?: places.minByOrNull(::hidden) ?: return home
             val least = hidden(best)
@@ -56,6 +60,7 @@ data class Placement(val right: Boolean, val fraction: Float) {
         }
 
         private const val WORTH_MOVING = 3
+        private const val EDGES = 24
 
         private fun room(height: Int, area: Area) = maxOf(0, area.bottom - area.top - height)
     }
