@@ -65,20 +65,29 @@ async function copyOut(source: string, target: string): Promise<{ size: number; 
   return { size, sha256: hash.digest("hex") };
 }
 
-export async function requireSendable(raw: string): Promise<{ file: string; name: string; size: number }> {
+/** The state folder is closed, but what came from another machine may go on to the next. */
+async function ownPart(file: string, env: EnvLike): Promise<string> {
+  for (const name of ["received", "fetched"]) {
+    const dir = await fs.promises.realpath(path.join(peersDir(env), name)).catch(() => undefined);
+    if (dir !== undefined && file.startsWith(`${dir}${path.sep}`)) return file.slice(dir.length + 1);
+  }
+  return file;
+}
+
+export async function requireSendable(raw: string, env: EnvLike = process.env): Promise<{ file: string; name: string; size: number }> {
   const file = await fs.promises.realpath(raw);
   const stat = await fs.promises.stat(file);
   const name = path.basename(raw);
   if (!stat.isFile()) throw new Error(`${raw} is not a file. Pack a folder first`);
   if (!isPlainName(name)) throw new Error(`${name} cannot be sent under this name`);
-  if ([name, ...file.split(path.sep)].some(isSecretName)) throw new Error(`${raw} looks like a key or a login and stays here`);
+  if ([name, ...(await ownPart(file, env)).split(path.sep)].some(isSecretName)) throw new Error(`${raw} looks like a key or a login and stays here`);
   return { file, name, size: stat.size };
 }
 
 /** Copies the files first, so what happens to them later does not matter. */
 export async function prepareMessage(input: OutgoingInput, env: EnvLike = process.env): Promise<OutgoingMessage> {
   const text = input.text ?? "";
-  const sources = await Promise.all((input.files ?? []).map(requireSendable));
+  const sources = await Promise.all((input.files ?? []).map((file) => requireSendable(file, env)));
   requireValid(text, input.replyTo, sources);
   const dir = await staging(env);
   try {
