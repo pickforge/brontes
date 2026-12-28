@@ -28,9 +28,10 @@ class GuardTest {
         assertTrue(Guard.covers("Like", "Like Ana's comment, 12 likes", ""))
         assertTrue(Guard.covers("Like", "Like comment", ""))
         assertTrue(Guard.covers("Like video. 999.9K likes", "Like video. 1M likes", ""))
+        assertTrue(Guard.covers("Curtir. 1\u00A0mil curtidas", "Curtir. 999 curtidas", ""))
         assertTrue(Guard.covers("Follow Ana", "Follow Ana", "12 followers"))
         for ((asked, label) in listOf(
-            "like" to "Delete", "like" to "Like and share", "like" to "Like this and post", "Like" to "Like & comment", "Like Ana's post" to "Like Bruno's post", "Call 555-0100" to "Call 911", "Enviar para @ana1" to "Enviar para @bruno2", "Excluir 2 fotos" to "Excluir 20 fotos", "" to "Send", "ok" to "OK", "send" to "",
+            "like" to "Delete", "like" to "Like and share", "like" to "Like this and post", "Like" to "Like & comment", "Like Ana's post" to "Like Bruno's post", "Call 555-0100" to "Call 911", "Enviar para @ana_2" to "Enviar para @2_ana", "Enviar para @ana1" to "Enviar para @bruno2", "Excluir 2 fotos" to "Excluir 20 fotos", "" to "Send", "ok" to "OK", "send" to "",
             "Send to Ana" to "Send to Bruno", "Excluir conversa" to "Excluir todas as conversas",
             "Send to Bruno" to "Send to", "don't delete, just like" to "Delete", "like send delete" to "Like", "Allow" to "Allow", "Install" to "Install",
         )) assertFalse("$asked / $label", Guard.covers(asked, label, ""))

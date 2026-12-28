@@ -306,7 +306,8 @@ class HandsService : AccessibilityService() {
      */
     private fun inFront(pkg: String): Boolean {
         clearCache()
-        return synchronized(screen) { windowApps[front()?.id] == pkg }
+        val window = front()?.id
+        return synchronized(screen) { windowApps[window] == pkg }
     }
 
     /**

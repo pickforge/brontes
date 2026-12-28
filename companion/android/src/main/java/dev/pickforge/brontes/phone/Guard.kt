@@ -25,8 +25,8 @@ object Guard {
      */
     fun covers(asked: String, label: String, screen: String): Boolean {
         if (onlyLikes(label)) return split(uncounted(asked)).let { given -> given.any(Deed.LIKE.words::contains) && split(uncounted(label)).containsAll(given) }
-        val words = split(label).toSet()
-        return words.any(CONFIRM::contains) && words.none(SYSTEM::contains) && words == split(asked).toSet() && !mentionsMoney(screen)
+        val words = split(label)
+        return words.any(CONFIRM::contains) && words.none(SYSTEM::contains) && words == split(asked) && !mentionsMoney(screen)
     }
 
     /** "Like this post" and "Like comment" only like, but "Like and post" and "Like and share" do more. */
@@ -68,7 +68,7 @@ object Guard {
         "reset", "redefinir", "restaurar",
     )
     private val LIKED = words("post", "comment", "reply", "tweet")
-    private val COUNT = Regex("\\b\\d[\\d.,]*\\s?(?:(?:[kmb]|mil|mi)\\b)?", RegexOption.IGNORE_CASE)
+    private val COUNT = Regex("\\b\\d[\\d.,]*[\\s\\p{Zs}]?(?:(?:[kmb]|mil|mi)\\b)?", RegexOption.IGNORE_CASE)
     private val PRICE = Regex("\\d[.,]\\d{2}(?!\\d)")
 
     /** Android writes "R$ 50" with a space that does not break the line, which `\s` does not match. */

@@ -30,3 +30,11 @@ paths:
   _Session review · 2026-12-28_ _Enforced:_ review
 - Guard every overlay call in a service callback. Android can deliver a configuration change before the service has connected.
   _Session review · 2026-12-28_ _Enforced:_ review
+- Compare the whole label, with its numbers and their order, when an earlier yes stands for a control. A yes for "Delete 2 photos" must not reach "Delete 20 photos".
+  _PR review · 2026-12-28_ _Enforced:_ test
+- End an interrupted gesture where the approved one would have ended. Lifted halfway, a slow scroll that began on a button is a tap on it.
+  _PR review · 2026-12-28_ _Enforced:_ review
+- Android writes money with a no-break space, as in "R$ 50,00". Match `\p{Zs}` beside `\s`.
+  _PR review · 2026-12-28_ _Enforced:_ test
+- An error text for an agent must not teach it to confirm its own action. Say who has to say yes.
+  _PR review · 2026-12-28_ _Enforced:_ test
