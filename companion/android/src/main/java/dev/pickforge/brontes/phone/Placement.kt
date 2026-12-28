@@ -43,11 +43,14 @@ data class Placement(val right: Boolean, val fraction: Float) {
             if (now == 0) return home
             val right = maxOf(area.left, area.right - width)
             val lowest = area.top + room(height, area)
-            val rows = (area.top..lowest step maxOf(1, height / 4)) + lowest
-            val best = listOf(home.first, area.left, (area.left + right) / 2, right).distinct()
-                .flatMap { x -> rows.map { x to it } }.filterNot(::touched)
+            // The nearest free place touches a control or lines up with home. The steps are for a full screen.
+            val near = controls + listOfNotNull(touch)
+            val columns = near.flatMap { listOf(it.left - width, it.right) } + listOf(home.first, area.left, (area.left + right) / 2, right)
+            val rows = near.flatMap { listOf(it.top - height, it.bottom) } + home.second + (area.top..lowest step maxOf(1, height / 4)) + lowest
+            val places = columns.filter { it in area.left..right }.distinct()
+                .flatMap { x -> rows.filter { it in area.top..lowest }.distinct().map { x to it } }.filterNot(::touched)
                 .sortedBy { hypot((it.first - home.first).toFloat(), (it.second - home.second).toFloat()) }
-                .minByOrNull(::hidden) ?: return home
+            val best = places.firstOrNull { at -> controls.none { covered(at, it) > 0 } } ?: places.minByOrNull(::hidden) ?: return home
             val least = hidden(best)
             return if (least == 0 || now - least >= WORTH_MOVING) best else home
         }

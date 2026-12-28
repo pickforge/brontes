@@ -61,6 +61,9 @@ class Overlay(private val service: HandsService, private val control: Control, p
     /** When the person last put a finger on the capsule. */
     @Volatile private var heldAt = 0L
 
+    /** A finger is on the button. Until it lifts, the button stays where it is and says what it said. */
+    private var pressed = false
+
     /** The person has a finger on the capsule. */
     @Volatile var held = false
         private set
@@ -132,7 +135,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
     /** After the words changed. A finger on the capsule keeps it as it is. */
     private fun fitWords() {
         val width = if (settle?.isRunning == true) goal.width() else capsuleParams.width
-        if (!held && size().width != width) settleDown()
+        if (!held && !pressed && size().width != width) settleDown()
     }
 
     private fun area(): Placement.Area {
@@ -165,9 +168,10 @@ class Overlay(private val service: HandsService, private val control: Control, p
         val margin = service.dp(EDGE_MARGIN)
         // A video or a map that fills the screen is no button. The person can touch it beside the capsule.
         val tallest = SURFACE * size().height
-        controls = boxes.filter { !it.isEmpty && it.height() <= tallest }
+        val screen = area().run { Rect(left, top, right, bottom) }
+        controls = boxes.filter { Rect.intersects(it, screen) && it.height() <= tallest }
             .map { Placement.Area(it.left - margin, it.top - margin, it.right + margin, it.bottom + margin) }
-        if (!held) settleDown()
+        if (!held && !pressed) settleDown()
     }
 
     private fun frame() = capsuleParams.run { Rect(x, y, x + width, y + height) }
@@ -214,7 +218,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
     fun makeWay(x: Int, y: Int) {
         val done = CountDownLatch(1)
         val asked = own.post {
-            if (!shown || held) return@post done.countDown()
+            if (!shown || held || pressed) return@post done.countDown()
             val margin = service.dp(EDGE_MARGIN)
             touch = Placement.Area(x - margin, y - margin, x + margin, y + margin)
             val to = rest()
@@ -293,14 +297,20 @@ class Overlay(private val service: HandsService, private val control: Control, p
             MotionEvent.ACTION_DOWN -> {
                 // The button does what it said when the finger landed.
                 view.tag = capsule.stops
+                pressed = true
+                settle?.cancel()
                 // The agent stops when the finger lands, not when it lifts.
                 if (control.holder == Control.Holder.AGENT) control.humanTouched()
                 view.glide(PRESS_MS) { scaleX(0.94f).scaleY(0.94f) }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 view.glide(PRESS_MS) { scaleX(1f).scaleY(1f) }
+                pressed = false
                 val inside = event.x in 0f..view.width.toFloat() && event.y in 0f..view.height.toFloat()
-                if (event.actionMasked == MotionEvent.ACTION_UP && inside) {
+                if (event.actionMasked != MotionEvent.ACTION_UP || !inside) {
+                    draw()
+                    settleDown()
+                } else {
                     view.performClick()
                     if (view.tag == true) Thread { control.release() }.start() else control.giveBack()
                 }
@@ -310,7 +320,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
     }
 
     fun draw() = onOwnThread {
-        if (!shown) return@onOwnThread
+        if (!shown || pressed) return@onOwnThread
         val agent = control.holder == Control.Holder.AGENT
         border.glide(STATE_MS) { alpha(if (agent) 1f else 0f) }
         if (!capsule.show(agent)) return@onOwnThread

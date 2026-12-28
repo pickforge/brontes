@@ -31,6 +31,13 @@ class PlacementTest {
         assertEquals(529 to 1828, Placement.clear(529 to 1828, 660, 117, area, emptyList()))
     }
 
+    @Test fun itFindsTheGapBetweenColumnsOfButtons() {
+        val buttons = listOf(72, 390, 708).flatMap { x -> listOf(36, 108, 180, 252).map { y -> Placement.Area(x - 32, y - 32, x + 32, y + 32) } }
+        val (x, y) = Placement.clear(290 to 228, 200, 48, Placement.Area(0, 0, 780, 276), buttons)
+        assertEquals(228, y)
+        assertTrue("$x", x in 104..158 || x in 422..476)
+    }
+
     @Test fun inAListItStaysUnlessTheAgentTouchesThere() {
         val rows = (100 until 2300 step 150).map { Placement.Area(0, it, 968, it + 150) }
         val home = 154 to 2183

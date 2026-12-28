@@ -104,15 +104,16 @@ class HandsService : AccessibilityService() {
 
     private fun look() {
         looking.set(false)
+        val quiet = awaitQuiet(LOOK_AGAIN_MS)
         if (commanded) return // The end of the command asks again.
-        if (!awaitQuiet(LOOK_AGAIN_MS)) return lookSoon()
+        if (!quiet) return lookSoon()
         val began = SystemClock.elapsedRealtime()
         // The screen can change while this reads it. That change then asks for another look.
         val controls = runCatching { controls() }.getOrNull()
         val now = SystemClock.elapsedRealtime()
         // The app answers on the thread that draws it, so a slow one is asked less often.
         nextLook = now + maxOf(LOOK_AGAIN_MS, 5 * (now - began))
-        if (controls != null) overlay.keepClear(controls)
+        if (controls == null) lookSoon() else if (!commanded) overlay.keepClear(controls)
     }
 
     /** Where the person can tap, without what it says. Null when the app takes too long to tell. */

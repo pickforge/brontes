@@ -46,5 +46,7 @@ paths:
   _Owner report · 2026-12-28_ _Enforced:_ test
 - Ask for the content of a window only after its app has sent an event of its own. Android's window events come before the app has started.
   _Session review · 2026-12-28_ _Enforced:_ review
+- Freeze the capsule while a finger is on its button. A redraw on touch down shrank it, and the finger then lifted outside **Stop**, so the session stayed open.
+  _PR review · 2026-12-28_ _Enforced:_ review
 - Right after a give back the app in front is the choice of the person, although the agent holds control. Do not count it as the agent's until its first command.
   _PR review · 2026-12-28_ _Enforced:_ review
