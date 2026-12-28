@@ -18,11 +18,15 @@ export class NotShared extends Error {
   }
 }
 
+function isClosedPart(part: string): boolean {
+  return ["", ".", ".."].includes(part) || part.includes("\0") || isClosedName(part);
+}
+
 /** `path` starts with the name of an open folder, such as `Projects/site/index.html`. */
 async function locate(folders: string[], raw: string): Promise<{ file: string; root: string }> {
   const [label, ...rest] = raw.replace(/\/+$/, "").split("/");
   const folder = folders.find((known) => folderLabel(known) === label);
-  if (folder === undefined || rest.some((part) => part === "" || part === "." || part === ".." || part.includes("\0") || isClosedName(part))) throw new NotShared();
+  if (folder === undefined || rest.some(isClosedPart)) throw new NotShared();
   try {
     const root = await fs.promises.realpath(folder);
     const file = await fs.promises.realpath(path.join(root, ...rest));

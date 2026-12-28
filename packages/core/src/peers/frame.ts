@@ -23,21 +23,41 @@ export function isMessageId(value: unknown): value is string {
 
 /** Safe as a file name in the inbox: one part, visible, no control characters. */
 export function isPlainName(value: unknown): value is string {
-  return typeof value === "string" && value !== "" && !value.startsWith(".") && Buffer.byteLength(value) <= 200 && !/[/\\\p{Cc}\p{Cf}]/u.test(value);
+  return typeof value === "string" && /^[^./\\\p{Cc}\p{Cf}][^/\\\p{Cc}\p{Cf}]*$/u.test(value) && Buffer.byteLength(value) <= 200;
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === "string" && Buffer.byteLength(value) <= MAX_TEXT;
+}
+
+function isDate(value: unknown): value is string {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value));
+}
+
+type FileEntry = PeerMessage["files"][number];
+
+function isFileEntry(value: unknown): value is FileEntry {
+  const { name, size, sha256 } = (value ?? {}) as Partial<FileEntry>;
+  return isPlainName(name) && isSize(size) && /^[0-9a-f]{64}$/.test(String(sha256));
+}
+
+function isSize(value: unknown): value is number {
+  return Number.isSafeInteger(value) && Number(value) >= 0;
+}
+
+function isFileList(value: unknown): value is FileEntry[] {
+  if (!Array.isArray(value) || value.length > MAX_FILES || !value.every(isFileEntry)) return false;
+  const names = new Set(value.map(({ name }) => name.toLowerCase()));
+  return names.size === value.length && value.reduce((sum, { size }) => sum + size, 0) <= MAX_MESSAGE_BYTES;
 }
 
 export function parseMessage(raw: string): PeerMessage {
-  const { id, text, replyTo, sentAt, files } = JSON.parse(raw) as Partial<PeerMessage>;
-  const valid = isMessageId(id) && typeof text === "string" && Buffer.byteLength(text) <= MAX_TEXT && (replyTo === undefined || isMessageId(replyTo))
-    && typeof sentAt === "string" && !Number.isNaN(Date.parse(sentAt)) && Array.isArray(files) && files.length <= MAX_FILES
-    && files.every((file) => isPlainName(file?.name) && Number.isSafeInteger(file.size) && file.size >= 0 && /^[0-9a-f]{64}$/.test(file.sha256))
-    && new Set(files.map(({ name }) => name.toLowerCase())).size === files.length
-    && files.reduce((sum, { size }) => sum + size, 0) <= MAX_MESSAGE_BYTES;
-  if (!valid) throw new Error("Not a valid message");
-  return {
-    id, text, sentAt: new Date(sentAt).toISOString(), ...(replyTo === undefined ? {} : { replyTo }),
-    files: files.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
-  };
+  const { id, text, replyTo, sentAt, files } = JSON.parse(raw) as Partial<Record<keyof PeerMessage, unknown>>;
+  if (!isMessageId(id) || !isText(text) || !isDate(sentAt) || !isFileList(files)) throw new Error("Not a valid message");
+  const message = { id, text, sentAt: new Date(sentAt).toISOString(), files: files.map(({ name, size, sha256 }) => ({ name, size, sha256 })) };
+  if (replyTo === undefined) return message;
+  if (!isMessageId(replyTo)) throw new Error("Not a valid message");
+  return { ...message, replyTo };
 }
 
 export async function* writeFrame(message: PeerMessage, paths: string[]): AsyncGenerator<Buffer> {
