@@ -206,13 +206,24 @@ function snapshot(action, args) {
     if (text) return text.trim();
     return element.matches("button,a,summary") ? element.innerText.trim() : "";
   }
+  // The address a link leads to. A long one is left out whole: a cut address leads elsewhere.
+  function address(element) {
+    if (element.localName !== "a" || !element.hasAttribute("href")) return;
+    try {
+      const url = new URL(element.getAttribute("href"), element.baseURI);
+      if (!["https:", "http:"].includes(url.protocol)) return;
+      url.username = url.password = "";
+      return url.href.length <= 2048 ? url.href : undefined;
+    } catch { return; }
+  }
   function describe(element) {
     const id = generation + "_" + (refs.size + 1);
     refs.set(id, element);
     const tag = element.localName;
     const role = element.getAttribute("role") || ({ a: "link", textarea: "textbox", select: "combobox" })[tag] ||
       (tag === "input" ? element.type : tag);
-    const flags = [element.disabled && "disabled", element.checked && "checked",
+    const url = address(element);
+    const flags = [url && "url=" + JSON.stringify(url), element.disabled && "disabled", element.checked && "checked",
       document.activeElement === element && "focused"].filter(Boolean);
     return "uid=" + id + " " + role + " " + JSON.stringify(label(element)) + " " + flags.join(" ");
   }

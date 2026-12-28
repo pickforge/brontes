@@ -4,6 +4,8 @@
 
 ## Changes
 
+- `take_snapshot` shows where each link leads, so an agent can check an address before it
+  opens the page.
 - An agent can take your own Android phone over your private network, use it with the
   `android_*` tools and give it back. Pair it once by cable with `phone pair`, then use
   `session create --type phone`. Experimental, Android 14 or later. See

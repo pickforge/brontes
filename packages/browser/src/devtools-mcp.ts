@@ -191,7 +191,7 @@ const tools = [
     width: integer, height: integer,
   }, ["width", "height"]),
   tool("drag", "Send HTML drag and drop events between snapshot elements.", { from_uid: uid, to_uid: uid }, ["from_uid", "to_uid"]),
-  tool("take_snapshot", "Read visible text and control roles with UIDs for the current document.", { verbose: boolean }),
+  tool("take_snapshot", "Read visible text, control roles with UIDs and link addresses for the current document.", { verbose: boolean }),
   tool("take_screenshot", "Capture the isolated browser display as an inline PNG."),
   tool("click", "Click a snapshot element.", { uid, dblClick: boolean }, ["uid"]),
   tool("click_at", "Click at viewport coordinates.", { x: integer, y: integer }, ["x", "y"]),
