@@ -11,6 +11,7 @@
 - The capsule on the phone is smaller, says what the agent does and for how many
   milliseconds, and can be dragged to either side. An action that you already asked for in
   your own words no longer needs a second yes. (#705)
+- When an agent gives your phone back, the phone returns to the app you had open. (#705)
 - `use` and MCP `use_place` pick where a task runs: your phone, your PC or an isolated
   computer. The answer names the place, and `auto` never picks your PC. (#705)
 - Agents on your own machines can exchange messages and files over Tailscale with `peer` and

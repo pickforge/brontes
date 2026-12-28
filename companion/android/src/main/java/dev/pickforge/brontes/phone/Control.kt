@@ -29,6 +29,10 @@ class Control(private val context: Context, private val store: Store) {
     @Volatile var holder = Holder.NONE
         private set
 
+    /** Counts how often the agent got the phone from the person. */
+    @Volatile var turn = 0
+        private set
+
     /** Wall clock time in ms, or null. */
     @Volatile var carModeUntil: Long? = null
         private set
@@ -86,6 +90,7 @@ class Control(private val context: Context, private val store: Store) {
         session = id
         title = name
         holder = Holder.AGENT
+        turn++
         lastUse = SystemClock.elapsedRealtime()
         true
     }
@@ -107,7 +112,12 @@ class Control(private val context: Context, private val store: Store) {
 
     fun humanTouched() = change { if (holder == Holder.AGENT) holder = Holder.HUMAN }
 
-    fun giveBack() = change { if (holder == Holder.HUMAN) holder = Holder.AGENT }
+    fun giveBack() = change {
+        if (holder == Holder.HUMAN) {
+            holder = Holder.AGENT
+            turn++
+        }
+    }
 
     /** Ends the session, or whichever is active when [id] is null. Safe to repeat. */
     fun release(id: String? = null) {
