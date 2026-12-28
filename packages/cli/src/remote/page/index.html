@@ -20,7 +20,12 @@
     <textarea id="ime-sink" class="ime-sink" tabindex="-1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Entrada de texto da sessão"></textarea>
     <div id="viewport">
       <canvas id="screen"></canvas>
-      <div id="virtual-cursor" hidden></div>
+      <div id="virtual-cursor" hidden>
+        <svg class="kite" viewBox="0 0 24 24" aria-hidden="true">
+          <path class="kite-rim" d="M2 2 17 10 9 12 5 18Z"/>
+          <path class="kite-core" d="M2 2 17 10 9 12 5 18Z"/>
+        </svg>
+      </div>
       <div id="pulse-ring" hidden></div>
     </div>
     <div id="empty-state" class="empty-state">
