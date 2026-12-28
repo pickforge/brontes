@@ -8,6 +8,7 @@ import {
   getPhoneTakeover,
   getPhoneUiTree,
   isPhoneSessionId,
+  type PhoneActivity,
   PhoneError,
   waitForPhoneReturn,
   withPhoneSession,
@@ -41,6 +42,8 @@ interface PhoneToolArgs extends UiTreeArgs {
   toY?: number;
   durationMs?: number;
   confirmed?: string;
+  asked?: string;
+  meanwhile?: PhoneActivity;
   text?: string;
   packageName?: string;
   activity?: string;
@@ -55,13 +58,13 @@ interface PhoneCall {
 
 type PhoneTool = (call: PhoneCall) => Promise<ToolReport>;
 
-/** Sends an input. `fields` go to the phone and, without the confirmation, into the report. */
+/** Sends an input. `fields` go to the phone and into the report, the rest only to the phone. */
 async function sendInput(
   { ctx, session, args, signal }: PhoneCall,
   op: string,
   fields: Record<string, unknown> = {},
 ): Promise<ToolReport> {
-  await callPhone(op, { session, ...fields, confirmed: args.confirmed }, { env: ctx.env, signal });
+  await callPhone(op, { session, ...fields, confirmed: args.confirmed, asked: args.asked, meanwhile: args.meanwhile }, { env: ctx.env, signal });
   return { data: { sessionId: session, ...fields } };
 }
 
@@ -73,12 +76,12 @@ async function phoneType({ ctx, session, args, signal }: PhoneCall): Promise<Too
 
 async function phoneLaunch({ ctx, session, args, signal }: PhoneCall): Promise<ToolReport> {
   const { packageName, activity } = args;
-  await callPhone("launch", { session, package: packageName, activity }, { env: ctx.env, signal });
+  await callPhone("launch", { session, package: packageName, activity, meanwhile: args.meanwhile }, { env: ctx.env, signal });
   return { data: { sessionId: session, packageName, ...(activity === undefined ? {} : { activity }) } };
 }
 
 async function phoneUiTree({ ctx, session, args, signal }: PhoneCall): Promise<ToolReport> {
-  const tree = await getPhoneUiTree(session, { env: ctx.env, signal });
+  const tree = await getPhoneUiTree(session, { env: ctx.env, signal, meanwhile: args.meanwhile });
   const target = { sessionId: session, package: tree.package };
   return uiTreeReport(observeUiTree(tree.xml, tree.density, args), target, tree.density, { known: args.known });
 }

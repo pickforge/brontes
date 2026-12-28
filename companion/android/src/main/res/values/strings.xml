@@ -26,10 +26,20 @@
     <string name="give_back">Give back</string>
     <string name="with_you">With you</string>
     <string name="finished">Done</string>
-    <string name="step_reading">Reading the screen</string>
     <string name="step_opening">Opening %1$s</string>
     <string name="step_tapping">Tapping “%1$s”</string>
     <string name="step_tapping_plain">Tapping</string>
     <string name="step_typing">Typing</string>
-    <string name="step_scrolling">Scrolling</string>
+    <string name="step_reading">Reading</string>
+    <string name="step_browsing">Browsing</string>
+    <string name="step_thinking">Thinking</string>
+    <string name="step_watching">Watching</string>
+    <string name="step_listening">Listening</string>
+    <string name="step_waiting">Waiting</string>
+    <string name="step_liking">Liking</string>
+    <string name="step_sending">Sending</string>
+    <string name="step_posting">Posting</string>
+    <string name="step_following">Following</string>
+    <string name="step_sharing">Sharing</string>
+    <string name="step_deleting">Deleting</string>
 </resources>

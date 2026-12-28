@@ -47,6 +47,8 @@ it("takes the phone, uses it with the android commands and gives it back", async
   const target = ["--session", id];
   expect(await cli("android", "tap", "1", "2", ...target)).toMatchObject({ ok: false, code: "needs_confirmation", confirmId: "c-1" });
   expect(await cli("android", "tap", "1", "2", ...target, "--confirmed", "c-1")).toMatchObject({ ok: true, x: 1, y: 2 });
+  await cli("android", "tap", "1", "2", ...target, "--asked", "Send", "--meanwhile", "watching");
+  expect(phone.requests.at(-1)).toMatchObject({ op: "tap", asked: "Send", meanwhile: "watching" });
   expect(await cli("android", "ui-tree", ...target)).toMatchObject({ ok: true, density: 420, package: "com.example" });
   const out = path.join(projectDir, "a.png");
   expect(await cli("android", "screenshot", ...target, "--out", out)).toMatchObject({ ok: true, path: out });

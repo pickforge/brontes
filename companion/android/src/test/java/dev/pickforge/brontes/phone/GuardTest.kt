@@ -21,6 +21,16 @@ class GuardTest {
         check(CONFIRM, "Enviar", "Send message", "Excluir conversa", "Apagar", "Delete", "Publicar", "Ligar para casa", "Remover item", "")
     }
 
+    @Test fun aRequestCoversOnlyTheActionItNames() {
+        assertTrue(Guard.covers("like", "Like video. 638.6K likes"))
+        assertTrue(Guard.covers("Excluir conversa", "Excluir conversa"))
+        for ((asked, label) in listOf("like" to "Delete", "like" to "Like and share", "" to "Send", "ok" to "OK", "send" to "")) {
+            assertFalse("$asked / $label", Guard.covers(asked, label))
+        }
+        assertEquals(Guard.Deed.LIKE, Guard.deed("Like video. 638.6K likes"))
+        assertEquals(null, Guard.deed("Read or add comments. 32 comments"))
+    }
+
     @Test fun ordinaryControlsAndContentPass() {
         check(ALLOW, "Adicionar", "Search", "Configurações", "Wi-Fi", "Limpar pesquisa", "Voltar", "Postura", "Compartilhado comigo hoje", "7")
         check(ALLOW, "Ana: pode me enviar o endereço quando você chegar lá")

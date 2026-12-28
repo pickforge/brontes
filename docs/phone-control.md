@@ -62,7 +62,11 @@ If a place cannot be used, the call fails with the reason and takes no other pla
 
 ## The person is in charge
 
-- The phone shows a border and a capsule with **Stop** while an agent has it.
+- The phone shows a border and a capsule with **Stop** while an agent has it. The capsule
+  says what the agent does and for how long, such as "Watching 1,200 ms", with the step
+  before it and the time that took. "Thinking" means that the phone waits for the agent.
+- Drag the capsule out of the way. It rests against the nearest side and stays there next
+  time. Dragging it does not stop the agent, which waits until the finger lifts.
 - Any touch by the person stops the agent. The capsule changes to **Give back**,
   and the agent waits until the person taps it. `takeover_wait` waits for that.
 - **Allow control** in the app turns the whole thing off.
@@ -86,21 +90,32 @@ The app enforces these on the phone, whatever the PC sends.
 | `no_text_field` | Nothing that takes text has the focus | Tap the field first |
 | `app_not_open` | The app did not come to the front | Read the screen |
 | `app_not_responding` | The app on the screen is frozen or still starting | Wait a moment, read again |
+| `capsule_moved` | The person dragged the capsule during a gesture | Read the screen and go on |
 | `phone_not_ready` | Android did not start the app's accessibility service | Pair again |
 | `app_not_found` | No such app, or it has no screen to open | Check the package name |
 | `sensitive_field` | Password, code or card field | Stop |
 | `payment_refused` | Pay, buy, subscribe | Stop. A yes does not change this |
-| `needs_confirmation` | Send, post, delete, call, or a control without a readable name | Ask the person, then repeat with `confirmed` |
+| `needs_confirmation` | Send, post, delete, call, or a control without a readable name | See below |
 | `unsupported_on_phone` | The tool needs ADB | Use another tool |
 | `outcome_unknown` | The connection broke after an input was sent | Read the screen before you repeat it |
 | `not_paired`, `certificate_changed` | The phone does not know this PC, or is not the phone that was paired | Pair again |
 | `pairing_refused`, `no_private_network` | Nobody allowed the PC, or Tailscale is off on the phone | Turn it on, pair again |
 | `bad_request`, `bad_answer` | One side did not understand the other | Update the app and Brontes |
 
-`needs_confirmation` returns the control's `label`, the `app` and a `confirmId`.
-After the person says yes to that exact action, repeat the call with
+The person's own request can be the yes. "Open TikTok and like two videos" names the
+action, so tap with `asked: "Like"`, the action word on the control, and nobody is asked
+again. For a message or a deletion the request must also name what and to whom. The phone
+checks that `asked` names every action on the control under the finger, so a button that
+turned into "Delete" is still refused. `asked` works for a tap on a control with a readable
+name, never for a long press, a payment or something that only the screen asks for.
+
+Otherwise `needs_confirmation` returns the control's `label`, the `app` and a `confirmId`.
+Ask the person. After a yes to that exact action, repeat the call with
 `confirmed: "<confirmId>"`. It works once, for two minutes, and only while the
 same control is on the same screen.
+
+Say what you do between two calls with `meanwhile`: `watching`, `listening`, `reading` or
+`waiting`. Without it the capsule says that you are thinking.
 
 One-time codes in messages and notifications are replaced by dots in the tree.
 
@@ -146,13 +161,13 @@ Requests carry an `id` and an `op`. Answers may arrive out of order:
 | `take` | `session`, `title` | |
 | `release` | `session`, or `any: true` to stop whichever session has it | |
 | `forget` | | removes this PC from the phone |
-| `tree` | `session` | `xml` in uiautomator format, `density`, `package` |
+| `tree` | `session`, `meanwhile?` | `xml` in uiautomator format, `density`, `package` |
 | `screenshot` | `session` | `png` (base64), `width`, `height` |
-| `tap` | `session`, `x`, `y`, `confirmed?` | |
-| `swipe` | `session`, `fromX`, `fromY`, `toX`, `toY`, `durationMs?`, `confirmed?` | |
+| `tap` | `session`, `x`, `y`, `confirmed?`, `asked?`, `meanwhile?` | |
+| `swipe` | `session`, `fromX`, `fromY`, `toX`, `toY`, `durationMs?`, `confirmed?`, `meanwhile?` | |
 | `type` | `session`, `text` | |
 | `back`, `home` | `session` | |
-| `launch` | `session`, `package`, `activity?` | |
+| `launch` | `session`, `package`, `activity?`, `meanwhile?` | |
 | `wait` | `session`, `timeoutMs` (at most 25000) | `control`. Returns when the person gives control back or the time ends |
 
 A dropped connection does not end the session. If the answer to an input is lost,

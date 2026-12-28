@@ -133,12 +133,24 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
     private fun act(op: String, session: String, q: JSONObject): JSONObject {
         app.control.requireAgent(session)
         val hands = HandsService.current()
-        hands.startReading()
-        val confirmed = q.optString("confirmed").ifEmpty { null }
+        hands.startCommand()
+        var meanwhile = ""
+        try {
+            return perform(hands, op, session, q).also { meanwhile = q.optString("meanwhile") }
+        } finally {
+            hands.rest(meanwhile)
+        }
+    }
+
+    private fun perform(hands: HandsService, op: String, session: String, q: JSONObject): JSONObject {
         when (op) {
             "tree" -> return hands.tree(session)
             "screenshot" -> return hands.screenshot(session)
-            "tap" -> hands.tap(session, q.getInt("x"), q.getInt("y"), confirmed)
+        }
+        hands.awaitCapsule()
+        val confirmed = q.optString("confirmed").ifEmpty { null }
+        when (op) {
+            "tap" -> hands.tap(session, q.getInt("x"), q.getInt("y"), confirmed, q.optString("asked"))
             "swipe" -> hands.swipe(
                 session, q.getInt("fromX") to q.getInt("fromY"), q.getInt("toX") to q.getInt("toY"),
                 q.optLong("durationMs", 300).coerceIn(1, 10_000), confirmed,

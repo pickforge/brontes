@@ -25,6 +25,13 @@ class Store(context: Context) {
         get() = prefs.getBoolean("allowed", true)
         set(value) = prefs.edit().putBoolean("allowed", value).apply()
 
+    /** Where the person left the capsule, or null before the first drag. */
+    var capsule: Placement?
+        get() = if (prefs.contains("capsuleHeight")) Placement(prefs.getBoolean("capsuleRight", true), prefs.getFloat("capsuleHeight", 1f)) else null
+        set(value) {
+            if (value != null) prefs.edit().putBoolean("capsuleRight", value.right).putFloat("capsuleHeight", value.fraction).apply()
+        }
+
     fun pair(name: String, token: String) {
         check(prefs.edit().putString("pc", name).putString("token", hash(token)).putBoolean("allowed", true).commit())
     }

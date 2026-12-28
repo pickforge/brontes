@@ -9,6 +9,23 @@ import kotlin.math.hypot
 object Guard {
     enum class Verdict { ALLOW, CONFIRM, REFUSE_PAYMENT }
 
+    /** What a control does to other people or things, for the word the capsule shows. */
+    enum class Deed(vararg val words: String) {
+        LIKE("like", "curtir"), SEND("send", "enviar", "envie"), POST("post", "postar", "publish", "publicar", "tweet"),
+        FOLLOW("follow", "seguir"), SHARE("share", "compartilhar"), DELETE("delete", "excluir", "apagar", "deletar"),
+    }
+
+    fun deed(label: String): Deed? = split(label).firstOrNull()?.let { word -> Deed.entries.find { word in it.words } }
+
+    /**
+     * Whether [asked], the agent's quote of what the person requested, names every action on the control.
+     * If the button changed from "Like" to "Delete" meanwhile, the old request does not cover it.
+     */
+    fun covers(asked: String, label: String): Boolean {
+        val actions = split(label).filter(CONFIRM::contains)
+        return actions.isNotEmpty() && split(asked).containsAll(actions)
+    }
+
     private const val LONG_PRESS_MS = 300L
 
     /** A label longer than this is content, such as a message in a list, not the name of an action. */

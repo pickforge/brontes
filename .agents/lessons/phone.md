@@ -26,3 +26,7 @@ paths:
   _Session review · 2026-12-27_ _Enforced:_ review
 - Never ask a window for its root in a loop while an app starts. The question holds the start up for five seconds. Wait for window events, then ask once.
   _Session review · 2026-12-27_ _Enforced:_ review
+- Do not tell which app is in front from the last window event. The home screen may report itself after the app it opened, and the start then waited for its full time limit. Ask the front window once the screen is quiet.
+  _Session review · 2026-12-28_ _Enforced:_ review
+- Guard every overlay call in a service callback. Android can deliver a configuration change before the service has connected.
+  _Session review · 2026-12-28_ _Enforced:_ review

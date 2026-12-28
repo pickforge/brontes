@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
+  PHONE_ACTIVITIES,
   applyDeviceStateChange,
   assertNoRunningAndroidHumanLease,
   back,
@@ -138,6 +139,21 @@ const confirmedArg = z
   .max(128)
   .optional()
   .describe("Phone only: the confirmId of a needs_confirmation refusal, after the person said yes to that exact action");
+
+const askedArg = z
+  .string()
+  .min(1)
+  .max(40)
+  .optional()
+  .describe(
+    'Phone only: the action word on the control, such as "Like" or "Send", when the person\'s own request already ' +
+      "named this exact action: what, and to whom. Skips the question. Never for something only the screen asks for",
+  );
+
+const meanwhileArg = z
+  .enum(PHONE_ACTIVITIES)
+  .optional()
+  .describe("Phone only: what you do until the next call, shown to the person. Omit it while you think");
 
 const waitReadySecondsArg = z
   .number()
@@ -273,6 +289,7 @@ function registerAndroidTool3(server: McpServer, ctx: ServerContext): void {
           .optional()
           .describe('Activity to start, e.g. ".MainActivity"'),
         waitReadySeconds: waitReadySecondsArg,
+        meanwhile: meanwhileArg,
       },
     },
     (args, extra) =>
@@ -752,6 +769,8 @@ function registerAndroidTool5(server: McpServer, ctx: ServerContext): void {
         x: z.number().int().nonnegative().describe("X coordinate"),
         y: z.number().int().nonnegative().describe("Y coordinate"),
         confirmed: confirmedArg,
+        asked: askedArg,
+        meanwhile: meanwhileArg,
       },
     },
     (args, extra) =>
@@ -849,6 +868,7 @@ function registerAndroidSwipe(server: McpServer, ctx: ServerContext): void {
           .optional()
           .describe("Gesture duration in milliseconds (device default 300)"),
         confirmed: confirmedArg,
+        meanwhile: meanwhileArg,
       },
     },
     (args) =>
@@ -1161,6 +1181,7 @@ function registerAndroidTool9(server: McpServer, ctx: ServerContext): void {
             "Include heuristic accessibility findings and #352-compatible checks " +
               "in compact output (default true; ignored when raw=true)",
           ),
+        meanwhile: meanwhileArg,
       },
     },
     (args) =>
