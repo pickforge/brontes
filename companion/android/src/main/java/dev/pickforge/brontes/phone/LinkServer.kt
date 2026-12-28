@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -135,7 +136,8 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
 
     /** After the last input, never during one. A phone that does not answer in time is given back as it is. */
     private fun returnToOrigin(session: String) {
-        val done = INPUTS.submit { runCatching { HandsService.current().returnToOrigin(session) } }
+        val until = SystemClock.elapsedRealtime() + RETURN_MS
+        val done = INPUTS.submit { runCatching { HandsService.current().returnToOrigin(session, until) } }
         runCatching { done.get(RETURN_MS, TimeUnit.MILLISECONDS) }.onFailure { done.cancel(false) }
     }
 
@@ -144,7 +146,7 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         val hands = HandsService.current()
         // Before the clock starts: the time the person holds the capsule is not the agent's.
         if (op !in READS) hands.awaitCapsule()
-        hands.rememberOrigin()
+        hands.rememberOrigin(session)
         hands.startCommand()
         var meanwhile = ""
         try {
@@ -213,7 +215,7 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         private const val MAX_REQUEST = 256 * 1024
         private const val HELLO_MS = 10_000
         private const val REJECT_MS = 1_000L
-        private const val RETURN_MS = 1_500L
+        private const val RETURN_MS = 2_500L
         /** One hand: input from every connection runs in order. SIDE_OPS keep answering meanwhile. */
         private val INPUTS = Executors.newSingleThreadExecutor()
         private val READS = setOf("tree", "screenshot")

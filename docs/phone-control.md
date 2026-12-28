@@ -71,9 +71,10 @@ If a place cannot be used, the call fails with the reason and takes no other pla
 - Any touch by the person stops the agent. The capsule changes to **Give back**,
   and the agent waits until the person taps it. `takeover_wait` waits for that.
 - When the agent ends its session, the phone goes back to the app that was open when the
-  person handed it over, or to the home screen. An app reopens where it was. If the person
-  presses Stop, has control or the session ends by itself, the screen stays as it is. Brontes
-  does not reopen a bank, wallet, password or authenticator app, or a split screen.
+  person handed it over, or to the home screen. Most apps reopen where they were, but the
+  app decides that. If the person presses Stop, has control or the session ends by itself,
+  the screen stays as it is. Brontes does not reopen a bank, wallet, password or
+  authenticator app, or a split screen.
 - **Allow control** in the app turns the whole thing off.
 - **Car mode** keeps an unlocked phone awake for a chosen time, so it can be used
   while driving. It does not change the lock. The power button ends it.

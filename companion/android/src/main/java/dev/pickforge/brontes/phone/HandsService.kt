@@ -82,31 +82,39 @@ class HandsService : AccessibilityService() {
      * Before the agent acts: which app the person left open, to go back to it at the end. After a give
      * back it is another one only if the person went somewhere the agent had not been.
      */
-    fun rememberOrigin() {
+    fun rememberOrigin(session: String) {
         val now = control.turn
         if (now == turn) return
+        val first = turn < 0
+        turn = now // One try. Later the app in front may be the agent's.
         var pkg: String? = null
         // An app that is still starting has nothing to read yet.
         awaitQuiet(SETTLE_MS) { clearCache(); pkg = front()?.root?.packageName?.toString(); pkg != null }
-        if (pkg == null) return
-        synchronized(screen) { if (origin == null || pkg !in agentApps) origin = pkg }
-        turn = now
+        val found = pkg ?: return
+        // It was open before this service, so no window event told about it.
+        if (blocked(found)) throw blockedApp(session)
+        synchronized(screen) { if (first || found !in agentApps) origin = found }
     }
 
-    /** The agent is done, so the person finds the phone as they handed it over. */
-    fun returnToOrigin(session: String) {
-        val pkg = origin ?: return
+    /** The agent is done, so the person finds the phone as they handed it over. Nothing moves after [until]. */
+    fun returnToOrigin(session: String, until: Long) {
         requireFree(session)
+        rememberOrigin(session)
+        val pkg = origin ?: return
+        val now = turn
         clearCache()
         if (front()?.root?.packageName == pkg || blocked(pkg)) return
         val home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY)
+        val main = packageManager.getLaunchIntentForPackage(pkg)?.component
+        // The questions above can take seconds, and the person may have taken the phone meanwhile.
+        requireFree(session)
+        if (control.turn != now || SystemClock.elapsedRealtime() > until) return
         if (home?.activityInfo?.packageName == pkg) {
             performGlobalAction(GLOBAL_ACTION_HOME)
             return
         }
-        // Exactly what the home screen sends, so Android shows the app as it was and opens no second copy.
-        val main = packageManager.getLaunchIntentForPackage(pkg)?.component ?: return
-        startActivity(Intent.makeMainActivity(main).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+        // Exactly what the home screen sends, so Android opens no second copy.
+        if (main != null) startActivity(Intent.makeMainActivity(main).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
     }
 
     /**
