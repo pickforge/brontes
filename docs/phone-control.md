@@ -62,9 +62,12 @@ If a place cannot be used, the call fails with the reason and takes no other pla
 
 ## The person is in charge
 
-- The phone shows a border and a capsule with **Stop** while an agent has it. The capsule
-  says what the agent does and for how long, such as "Watching 1,200 ms", with the step
-  before it and the time that took. "Thinking" means that the phone waits for the agent.
+- The phone shows a border and a capsule with a stop button while an agent has it. The capsule
+  says what the agent does and for how long, such as "Watching 1200 ms". "Thinking" means
+  that the phone waits for the agent.
+- The capsule moves away from buttons, text fields and the keyboard by itself, also while the
+  person has control. It reads only where they are. On a screen full of buttons it goes where
+  it hides the least.
 - Drag the capsule out of the way. It rests against the nearest side and stays there next
   time. Dragging it does not stop the agent. A gesture under way may finish, and the next
   action waits until the finger lifts.

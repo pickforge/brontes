@@ -42,5 +42,9 @@ paths:
   _PR review · 2026-12-28_ _Enforced:_ review
 - A blocked app can already be open when the accessibility service starts, and no window event tells about it. Check the app in front when the agent takes the phone.
   _PR review · 2026-12-28_ _Enforced:_ review
+- Keep every overlay off the controls the person needs, not only off the point the agent taps. The capsule once lay on the Accept button of a request that arrived while the agent waited.
+  _Owner report · 2026-12-28_ _Enforced:_ test
+- Ask for the content of a window only after its app has sent an event of its own. Android's window events come before the app has started.
+  _Session review · 2026-12-28_ _Enforced:_ review
 - Right after a give back the app in front is the choice of the person, although the agent holds control. Do not count it as the agent's until its first command.
   _PR review · 2026-12-28_ _Enforced:_ review

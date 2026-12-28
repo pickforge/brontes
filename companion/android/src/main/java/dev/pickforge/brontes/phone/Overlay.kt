@@ -8,9 +8,13 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.PointF
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -21,15 +25,15 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.view.animation.PathInterpolator
-import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -48,6 +52,11 @@ class Overlay(private val service: HandsService, private val control: Control, p
     }
     private val capsuleParams = params(0, 0).apply { gravity = Gravity.TOP or Gravity.START }
     private var settle: ValueAnimator? = null
+    private var goal = Rect()
+
+    /** What the person may want to tap, and where the agent last put its finger. The capsule leaves both free. */
+    private var controls = emptyList<Placement.Area>()
+    private var touch: Placement.Area? = null
 
     /** When the person last put a finger on the capsule. */
     @Volatile private var heldAt = 0L
@@ -68,7 +77,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
         capsule.setOnTouchListener(::drag)
         capsule.action.setOnTouchListener { view, event -> press(view, event) }
         capsule.begin(control.title)
-        moveTo(home())
+        moveTo(rest())
         try {
             windows.addView(border, borderParams)
             windows.addView(capsule, capsuleParams)
@@ -93,11 +102,13 @@ class Overlay(private val service: HandsService, private val control: Control, p
     fun step(text: String, at: Long) = onOwnThread {
         if (!shown || !capsule.step(text, at)) return@onOwnThread
         runClock()
+        fitWords()
     }
 
     private val tick = object : Runnable {
         override fun run() {
             capsule.showTime()
+            fitWords()
             own.postDelayed(this, TICK_MS)
         }
     }
@@ -109,12 +120,19 @@ class Overlay(private val service: HandsService, private val control: Control, p
 
     // --- Place ---
 
+    /** As wide as its words. Larger text gets a wider capsule, as far as the screen goes. */
     private fun size(): Size {
-        // Larger text gets a wider capsule, as far as the screen goes.
         val scale = service.resources.configuration.fontScale.coerceAtLeast(1f)
-        val width = area().let { minOf((service.dp(CAPSULE_WIDTH) * scale).toInt(), it.right - it.left) }
-        capsule.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        return Size(width, capsule.measuredHeight)
+        val widest = area().let { minOf((service.dp(CAPSULE_WIDTH) * scale).toInt(), it.right - it.left) }
+        val any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        capsule.measure(View.MeasureSpec.makeMeasureSpec(widest, View.MeasureSpec.AT_MOST), any)
+        return Size(capsule.measuredWidth, capsule.measuredHeight)
+    }
+
+    /** After the words changed. A finger on the capsule keeps it as it is. */
+    private fun fitWords() {
+        val width = if (settle?.isRunning == true) goal.width() else capsuleParams.width
+        if (!held && size().width != width) settleDown()
     }
 
     private fun area(): Placement.Area {
@@ -127,16 +145,35 @@ class Overlay(private val service: HandsService, private val control: Control, p
     }
 
     /** Where the person left the capsule, or the middle of the bottom edge. */
-    private fun home(): Point {
-        val size = size()
-        val area = area()
+    private fun home(size: Size, area: Placement.Area): Point {
         val left = store.capsule ?: return Point((area.left + area.right - size.width) / 2, area.bottom - size.height)
         return Point(left.x(size.width, area), left.y(size.height, area))
     }
 
-    private fun moveTo(point: Point) {
+    /** Its home, or the nearest place where it is in nobody's way. */
+    private fun rest(): Rect {
         val size = size()
-        capsuleParams.apply { x = point.x; y = point.y; width = size.width; height = size.height }
+        val area = area()
+        val home = home(size, area)
+        val (x, y) = Placement.clear(home.x to home.y, size.width, size.height, area, controls, touch)
+        return Rect(x, y, x + size.width, y + size.height)
+    }
+
+    /** The controls on the screen now. */
+    fun keepClear(boxes: List<Rect>) = onOwnThread {
+        if (!shown) return@onOwnThread
+        val margin = service.dp(EDGE_MARGIN)
+        // A video or a map that fills the screen is no button. The person can touch it beside the capsule.
+        val tallest = SURFACE * size().height
+        controls = boxes.filter { !it.isEmpty && it.height() <= tallest }
+            .map { Placement.Area(it.left - margin, it.top - margin, it.right + margin, it.bottom + margin) }
+        if (!held) settleDown()
+    }
+
+    private fun frame() = capsuleParams.run { Rect(x, y, x + width, y + height) }
+
+    private fun moveTo(frame: Rect) {
+        capsuleParams.apply { x = frame.left; y = frame.top; width = frame.width(); height = frame.height() }
         if (shown) windows.updateViewLayout(capsule, capsuleParams)
     }
 
@@ -144,41 +181,45 @@ class Overlay(private val service: HandsService, private val control: Control, p
     fun place() = onOwnThread {
         if (!shown) return@onOwnThread
         settle?.cancel()
-        moveTo(home())
+        // They belong to the old shape of the screen.
+        controls = emptyList()
+        touch = null
+        moveTo(rest())
     }
 
-    private fun settleHome() {
+    private fun settleDown() {
+        val to = rest()
+        if (settle?.isRunning == true && goal == to) return
         settle?.cancel()
-        val from = Point(capsuleParams.x, capsuleParams.y)
-        val to = home()
+        val from = frame()
         if (from == to) return
+        goal = to
         // Reduced motion sets the animator scale to zero, and this ends at once.
         settle = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = STATE_MS
             interpolator = FORGE
             addUpdateListener {
                 val part = it.animatedValue as Float
-                moveTo(Point(from.x + ((to.x - from.x) * part).roundToInt(), from.y + ((to.y - from.y) * part).roundToInt()))
+                val between = { a: Int, b: Int -> a + ((b - a) * part).roundToInt() }
+                moveTo(Rect(between(from.left, to.left), between(from.top, to.top), between(from.right, to.right), between(from.bottom, to.bottom)))
             }
             start()
         }
     }
 
     /**
-     * Moves the capsule off a point the agent is about to touch, to the other end of the same side, and
-     * back to its place with a later touch. Stop stays visible and works all the time.
+     * Moves the capsule off a point the agent is about to touch, and back to its place with a later
+     * touch. Stop stays visible and works all the time.
      */
     fun makeWay(x: Int, y: Int) {
         val done = CountDownLatch(1)
         val asked = own.post {
-            val size = size()
-            val covers = { at: Point -> x in at.x..at.x + size.width && y in at.y..at.y + size.height }
-            val home = home()
-            val area = area()
-            val end = if (home.y > (area.top + area.bottom - size.height) / 2) area.top else area.bottom - size.height
-            val to = if (covers(home)) Point(home.x, end) else home
-            if (!shown || held || (capsuleParams.x == to.x && capsuleParams.y == to.y)) return@post done.countDown()
+            if (!shown || held) return@post done.countDown()
+            val margin = service.dp(EDGE_MARGIN)
+            touch = Placement.Area(x - margin, y - margin, x + margin, y + margin)
+            val to = rest()
             settle?.cancel()
+            if (frame() == to) return@post done.countDown()
             moveTo(to)
             // The new place reaches the input dispatcher with the next frame.
             capsule.postOnAnimationDelayed({ done.countDown() }, MOVE_MS)
@@ -224,7 +265,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
                 val dx = event.rawX - grabbed.x
                 val dy = event.rawY - grabbed.y
                 if (!dragging && hypot(dx, dy) > ViewConfiguration.get(service).scaledTouchSlop) dragging = true
-                if (dragging) moveTo(Point(start.x + dx.toInt(), start.y + dy.toInt()))
+                if (dragging) moveTo(frame().apply { offsetTo(start.x + dx.toInt(), start.y + dy.toInt()) })
             }
             MotionEvent.ACTION_UP -> {
                 if (dragging) store.capsule = Placement.nearest(capsuleParams.x, capsuleParams.y, capsuleParams.width, capsuleParams.height, area()) else takeOver()
@@ -236,7 +277,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
     }
 
     private fun letGo() {
-        settleHome()
+        settleDown()
         held = false
     }
 
@@ -272,7 +313,9 @@ class Overlay(private val service: HandsService, private val control: Control, p
         if (!shown) return@onOwnThread
         val agent = control.holder == Control.Holder.AGENT
         border.glide(STATE_MS) { alpha(if (agent) 1f else 0f) }
-        if (capsule.show(agent)) runClock()
+        if (!capsule.show(agent)) return@onOwnThread
+        runClock()
+        fitWords()
     }
 
     private fun onOwnThread(run: () -> Unit) { if (Looper.myLooper() == thread.looper) run() else own.post(run) }
@@ -293,108 +336,137 @@ class Overlay(private val service: HandsService, private val control: Control, p
         }
     }
 
-    /** What the agent does now with its running time, and below it the step before with the time it took. */
-    private class CapsuleView(context: Context) : FrameLayout(context) {
+    /** What the agent does now, with its running time. */
+    private class CapsuleView(context: Context) : ViewGroup(context) {
         var stops = false
             private set
         private var step = ""
         private var since = 0L
-        private var counts = false // The title of the task is not a step.
-        private val label = SwapText(context, 14f, R.color.ink).apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
-        private val time = SwapText(context, 14f, R.color.ink, digits = true).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
-        private val oldLabel = SwapText(context, 12f, R.color.muted)
-        private val oldTime = SwapText(context, 12f, R.color.muted, digits = true)
-        private val now = row(label, time)
-        private val before = row(oldLabel, oldTime)
+        private var working = false // Until the first step it shows the title of the task.
         private val ring = RingView(context)
+        private val label = SwapText(context, 14f, R.color.ink).apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
+        /** A screen reader would never stop reading a clock. */
+        private val time = TextView(context).apply {
+            setTextColor(context.getColor(R.color.muted))
+            textSize = 14f
+            typeface = MEDIUM
+            fontFeatureSettings = "tnum"
+            includeFontPadding = false
+            maxLines = 1
+            gravity = Gravity.END
+            // Room for four digits, so the words stand still while the time grows.
+            minWidth = ceil(paint.measureText(written(0).replace("0", "0000"))).toInt()
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         val action = TextView(context).apply {
             setTextColor(context.getColor(R.color.on_marble))
             textSize = 14f
             typeface = MEDIUM
             gravity = Gravity.CENTER
             minWidth = context.dp(MIN_TOUCH)
-            // The finger gets the whole height of the capsule, the eye a smaller pill.
-            val edge = context.dp(6)
-            background = InsetDrawable(context.pill(R.color.marble), edge)
-            setPadding(edge + context.dp(14), 0, edge + context.dp(14), 0)
+            minHeight = context.dp(MIN_TOUCH)
         }
 
         init {
-            background = context.pill(R.color.ground)
+            // The finger gets the whole height, the eye a slimmer pill.
+            background = InsetDrawable(context.pill(R.color.ground), 0, context.dp(SLIM), 0, context.dp(SLIM))
             elevation = context.dp(8).toFloat()
-            minimumHeight = context.dp(MIN_TOUCH)
-            val lines = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                clipChildren = false
-                setPadding(0, context.dp(4), 0, context.dp(4))
-                addView(now)
-                addView(before)
-            }
-            val all = LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                clipChildren = false
-                clipToPadding = false
-                setPadding(context.dp(12), 0, 0, 0)
-                addView(ring, LinearLayout.LayoutParams(context.dp(14), context.dp(14)))
-                addView(lines, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = context.dp(8); marginEnd = context.dp(2) })
-                addView(action, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-            }
-            addView(all, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply { gravity = Gravity.CENTER_VERTICAL })
+            clipChildren = false
+            for (view in listOf(ring, label, time, action)) addView(view)
         }
 
-        private fun row(text: View, ms: View) = LinearLayout(context).apply {
-            clipChildren = false
-            addView(text, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            addView(ms, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = context.dp(6) })
+        private fun shownParts() = listOf(ring, label, time).filter { it.visibility != GONE }
+
+        override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+            val any = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            val dot = MeasureSpec.makeMeasureSpec(context.dp(14), MeasureSpec.EXACTLY)
+            ring.measure(dot, dot)
+            time.measure(any, any)
+            action.measure(any, any)
+            val gap = context.dp(GAP)
+            val rest = context.dp(EDGE) + action.measuredWidth + shownParts().sumOf { if (it === label) gap else it.measuredWidth + gap } - gap
+            // While the capsule grows or shrinks to new words, those words already have their full width.
+            val widest = if (MeasureSpec.getMode(widthSpec) == MeasureSpec.AT_MOST) MeasureSpec.getSize(widthSpec) else limit
+            limit = widest
+            label.measure(MeasureSpec.makeMeasureSpec(maxOf(0, widest - rest), MeasureSpec.AT_MOST), any)
+            setMeasuredDimension(resolveSize(rest + label.measuredWidth, widthSpec), action.measuredHeight)
+        }
+
+        private var limit = 0
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+            fun put(view: View, start: Int) {
+                val x = if (rtl) width - start - view.measuredWidth else start
+                val y = (height - view.measuredHeight) / 2
+                view.layout(x, y, x + view.measuredWidth, y + view.measuredHeight)
+            }
+            var x = context.dp(EDGE)
+            for (view in shownParts()) {
+                put(view, x)
+                x += view.measuredWidth + context.dp(GAP)
+            }
+            put(action, width - action.measuredWidth)
         }
 
         fun begin(title: String) {
             step = title
             since = SystemClock.elapsedRealtime()
-            counts = false
         }
 
         /** False when that step is already running. */
         fun step(text: String, at: Long): Boolean {
             if (text == step) return false
-            if (stops) showBefore(if (counts) step else "", if (counts) (at - since).coerceAtLeast(0) else null)
             step = text
             since = at
-            counts = true
+            working = true
             if (stops) label.set(text)
             return true
         }
 
-        private fun showBefore(text: String, ms: Long?) {
-            oldLabel.set(text)
-            oldTime.set(ms?.let(::written).orEmpty())
-            // Alone, the first line stands in the middle.
-            val y = if (text.isEmpty()) before.measuredHeight / 2f else 0f
-            if (isLaidOut) now.glide(STATE_MS) { translationY(y) } else now.translationY = y
-        }
+        /** Whole tenths of a second, which an eye can follow. */
+        fun showTime() { time.text = written((SystemClock.elapsedRealtime() - since).coerceAtLeast(0) / 100 * 100) }
 
-        /** Whole tenths of a second, which an eye can follow. A finished step shows every millisecond. */
-        fun showTime() = time.set(written((SystemClock.elapsedRealtime() - since).coerceAtLeast(0) / 100 * 100))
-
-        private fun written(ms: Long) = String.format(resources.configuration.locales[0], "%,d ms", ms)
+        private fun written(ms: Long) = String.format(resources.configuration.locales[0], "%d ms", ms)
 
         /** True when the phone changed hands. */
         fun show(agent: Boolean): Boolean {
-            if (agent == stops && action.text.isNotEmpty()) return false
+            if (agent == stops && action.contentDescription != null) return false
             stops = agent
             ring.visibility = if (agent) VISIBLE else GONE
-            action.text = context.getString(if (agent) R.string.stop else R.string.give_back)
-            if (agent) {
-                // The time the person had the phone is not the agent's.
-                val thinking = context.getString(R.string.step_thinking)
-                val started = counts
-                begin(if (started) thinking else step)
-                counts = started
-            }
+            time.visibility = ring.visibility
+            val name = context.getString(if (agent) R.string.stop else R.string.give_back)
+            action.contentDescription = name
+            action.text = if (agent) "" else name
+            action.background = if (agent) stopIcon() else button(context.dp(ROOM))
+            val side = context.dp(ROOM + 12)
+            if (agent) action.setPadding(0, 0, 0, 0) else action.setPadding(side, 0, side, 0)
+            // The time the person had the phone is not the agent's.
+            if (agent) begin(if (working) context.getString(R.string.step_thinking) else step)
             label.set(if (agent) step else context.getString(R.string.with_you))
-            time.set("")
-            showBefore("", null)
             return true
+        }
+
+        private fun button(start: Int) = InsetDrawable(context.pill(R.color.marble), start, context.dp(SLIM + ROOM), context.dp(ROOM), context.dp(SLIM + ROOM))
+
+        /** A square in a circle at the end of the room that a finger needs. */
+        private fun stopIcon(): Drawable {
+            val circle = context.dp(MIN_TOUCH - 2 * (SLIM + ROOM))
+            val start = context.dp(MIN_TOUCH) - circle - context.dp(ROOM)
+            val square = GradientDrawable().apply { setColor(context.getColor(R.color.on_marble)); cornerRadius = context.dp(2).toFloat() }
+            val edge = (circle - context.dp(SQUARE)) / 2
+            val top = context.dp(SLIM + ROOM) + edge
+            return LayerDrawable(arrayOf(button(start), InsetDrawable(square, start + edge, top, context.dp(ROOM) + edge, top)))
+                .apply { paddingMode = LayerDrawable.PADDING_MODE_STACK } // The circle must not push the square out.
+        }
+
+        private companion object {
+            const val EDGE = 12
+            const val GAP = 8
+            /** Around the button inside the pill, and between the pill and the end of the touch area. */
+            const val ROOM = 6
+            const val SLIM = 4
+            const val SQUARE = 10
         }
     }
 
@@ -427,10 +499,11 @@ class Overlay(private val service: HandsService, private val control: Control, p
     }
 
     private companion object {
-        const val CAPSULE_WIDTH = 272
+        const val CAPSULE_WIDTH = 256
         const val MIN_TOUCH = 48
         const val EDGE_MARGIN = 8
-        const val TICK_MS = 200L
+        const val SURFACE = 3
+        const val TICK_MS = 100L
         /** Android may report a cancelled gesture a little before the finger that caused it. */
         const val FINGER_MS = 300L
         const val BORDER_WIDTH = 4
@@ -446,7 +519,7 @@ val FORGE = PathInterpolator(0.28f, 0.76f, 0.24f, 1f)
 
 fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-fun Context.pill(color: Int) = android.graphics.drawable.GradientDrawable().apply {
+fun Context.pill(color: Int) = GradientDrawable().apply {
     setColor(getColor(color))
     cornerRadius = dp(32).toFloat()
 }

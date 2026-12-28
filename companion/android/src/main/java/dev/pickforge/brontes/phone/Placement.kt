@@ -1,5 +1,7 @@
 package dev.pickforge.brontes.phone
 
+import kotlin.math.ceil
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -22,6 +24,35 @@ data class Placement(val right: Boolean, val fraction: Float) {
             val fraction = if (room == 0) 0f else ((y - area.top).toFloat() / room).coerceIn(0f, 1f)
             return Placement(right = 2 * x + width >= area.left + area.right, fraction = fraction)
         }
+
+        /**
+         * The place nearest to [home] that hides none of the [controls] the person may need, or the one
+         * that hides the least. It never lies on [touch], where the agent is about to put its finger.
+         */
+        fun clear(home: Pair<Int, Int>, width: Int, height: Int, area: Area, controls: List<Area>, touch: Area? = null): Pair<Int, Int> {
+            fun covered(at: Pair<Int, Int>, box: Area): Float {
+                val wide = minOf(at.first + width, box.right) - maxOf(at.first, box.left)
+                val high = minOf(at.second + height, box.bottom) - maxOf(at.second, box.top)
+                return if (wide <= 0 || high <= 0) 0f else wide.toFloat() * high / ((box.right - box.left).toFloat() * (box.bottom - box.top))
+            }
+            fun touched(at: Pair<Int, Int>) = touch != null && covered(at, touch) > 0
+            // In tenths of a control, so a list full of rows does not send the capsule around for nothing.
+            fun hidden(at: Pair<Int, Int>) = ceil(controls.sumOf { covered(at, it).toDouble() } * 10).toInt()
+
+            val now = if (touched(home)) Int.MAX_VALUE else hidden(home)
+            if (now == 0) return home
+            val right = maxOf(area.left, area.right - width)
+            val lowest = area.top + room(height, area)
+            val rows = (area.top..lowest step maxOf(1, height / 4)) + lowest
+            val best = listOf(home.first, area.left, (area.left + right) / 2, right).distinct()
+                .flatMap { x -> rows.map { x to it } }.filterNot(::touched)
+                .sortedBy { hypot((it.first - home.first).toFloat(), (it.second - home.second).toFloat()) }
+                .minByOrNull(::hidden) ?: return home
+            val least = hidden(best)
+            return if (least == 0 || now - least >= WORTH_MOVING) best else home
+        }
+
+        private const val WORTH_MOVING = 3
 
         private fun room(height: Int, area: Area) = maxOf(0, area.bottom - area.top - height)
     }
