@@ -190,6 +190,9 @@ it("sends a received file on from the default state folder", async () => {
   expect(got!.files[0]!.path).toContain("/.pickforge/");
   expect((await prepareMessage({ files: [got!.files[0]!.path] }, home)).message.files).toMatchObject([{ name: "a.txt" }]);
   await expect(prepareMessage({ files: [write(path.join(boat.HOME, ".pickforge/lab/phone.json"))] }, home)).rejects.toThrow("stays here");
+  const custom = { HOME: pc.HOME, PICKFORGE_HOME: path.join(pc.HOME, "work/state") };
+  await expect(prepareMessage({ files: [write(path.join(custom.PICKFORGE_HOME, "phone.json"))] }, custom)).rejects.toThrow("stays here");
+  await expect(openFolder(path.join(pc.HOME, "work"), custom)).rejects.toThrow("stays closed");
 });
 
 it("leaves nothing behind after a broken transfer", async () => {

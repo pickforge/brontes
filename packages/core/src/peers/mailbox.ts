@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { EnvLike } from "../paths.js";
+import { pickforgeHome, type EnvLike } from "../paths.js";
 import { FrameReader, isMessageId, isPlainName, MAX_FILES, MAX_MESSAGE_BYTES, MAX_TEXT, parseMessage, type PeerMessage } from "./frame.js";
 import { isSecretName } from "./secrets.js";
 import { peersDir, writeJson, type PeerRef } from "./store.js";
@@ -65,13 +65,15 @@ async function copyOut(source: string, target: string): Promise<{ size: number; 
   return { size, sha256: hash.digest("hex") };
 }
 
-/** The state folder is closed, but what came from another machine may go on to the next. */
-async function ownPart(file: string, env: EnvLike): Promise<string> {
-  for (const name of ["received", "fetched"]) {
-    const dir = await fs.promises.realpath(path.join(peersDir(env), name)).catch(() => undefined);
-    if (dir !== undefined && file.startsWith(`${dir}${path.sep}`)) return file.slice(dir.length + 1);
-  }
-  return file;
+/** The state folder is closed under any name, but what came from another machine may go on to the next. */
+async function isClosedPath(file: string, env: EnvLike): Promise<boolean> {
+  const below = async (dir: string): Promise<string | undefined> => {
+    const real = await fs.promises.realpath(dir).catch(() => undefined);
+    return real !== undefined && file.startsWith(`${real}${path.sep}`) ? file.slice(real.length + 1) : undefined;
+  };
+  const came = await below(path.join(peersDir(env), "received")) ?? await below(path.join(peersDir(env), "fetched"));
+  if (came === undefined && await below(pickforgeHome(env)) !== undefined) return true;
+  return (came ?? file).split(path.sep).some(isSecretName);
 }
 
 export async function requireSendable(raw: string, env: EnvLike = process.env): Promise<{ file: string; name: string; size: number }> {
@@ -80,7 +82,7 @@ export async function requireSendable(raw: string, env: EnvLike = process.env): 
   const name = path.basename(raw);
   if (!stat.isFile()) throw new Error(`${raw} is not a file. Pack a folder first`);
   if (!isPlainName(name)) throw new Error(`${name} cannot be sent under this name`);
-  if ([name, ...(await ownPart(file, env)).split(path.sep)].some(isSecretName)) throw new Error(`${raw} looks like a key or a login and stays here`);
+  if (await isClosedPath(file, env) || isSecretName(name)) throw new Error(`${raw} looks like a key or a login and stays here`);
   return { file, name, size: stat.size };
 }
 
