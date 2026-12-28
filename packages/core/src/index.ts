@@ -43,6 +43,16 @@ export { readPickforgeEnv, type EnvLike } from "./env-compat.js";
 export { runtimeExecArgs } from "./runtime-args.js";
 export { decodePng, encodePng, unfilterPngRow, type PngRaster } from "./png-raster.js";
 export {
+  choosePlace,
+  PLACE_TASKS,
+  PLACES,
+  usePc,
+  type ChosenPlace,
+  type PcPlace,
+  type Place,
+  type PlaceTask,
+} from "./place.js";
+export {
   clearPathLookupCache,
   findOnPath,
   isExecutableFile,

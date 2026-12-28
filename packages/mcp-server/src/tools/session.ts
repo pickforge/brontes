@@ -23,6 +23,7 @@ import {
 } from "@pickforge/lab-browser";
 import {
   autoCloseStatus,
+  choosePlace,
   createLocalSessions,
   destroyLocalSessions,
   getSession,
@@ -32,9 +33,12 @@ import {
   loadGlobalConfig,
   localSessionStatusEntry,
   parseSessionTitle,
+  PLACE_TASKS,
+  PLACES,
   reapDeadRunningSessions,
   SESSION_TITLE_MAX_CHARS,
   setSessionTitle,
+  usePc,
   type LocalSessionCreateRuntime,
   type LocalSessionDestroyRuntime,
   type LocalSessionLifecycle,
@@ -382,6 +386,38 @@ function registerSessionCreateTool(
   );
 }
 
+function registerUsePlaceTool(server: McpServer, ctx: ServerContext): void {
+  server.registerTool(
+    "use_place",
+    {
+      title: "Use a phone, PC or isolated computer",
+      description:
+        "One call for the three places a task can run, and the answer names the one it uses. " +
+        "phone takes the person's own phone. isolated makes a computer for the task. " +
+        "pc is the person's real PC, only when they asked for it: it opens no session and returns the command that drives it. " +
+        "auto picks the phone for a phone app and an isolated computer for the rest, never the PC.",
+      inputSchema: {
+        place: z.enum(PLACES).optional().describe('Where to work (default "auto")'),
+        task: z.enum(PLACE_TASKS).optional().describe('What the task needs (default "browser")'),
+        title: z.string().optional().describe(TITLE_DESCRIPTION),
+        url: z.string().url().optional().describe("Isolated browser only: http(s) URL to open"),
+        keep: z.boolean().optional().describe(KEEP_DESCRIPTION),
+      },
+    },
+    ({ place, task, ...options }, extra) =>
+      runTool(async () => {
+        const chosen = choosePlace(place, task, options.url);
+        if (chosen.place === "pc") return { data: { ...await usePc(chosen.mode, ctx.env, extra.mcpReq.signal) } };
+        const sessions = await createSessions(ctx, { ...options, type: chosen.type }, {
+          onProgress: progressReporter(extra),
+          signal: extra.mcpReq.signal,
+        });
+        await recordCreatedSessionsEvidence(ctx, sessions, "session_create");
+        return { data: { place: chosen.place, sessions } };
+      }),
+  );
+}
+
 function registerSessionStatusTool(
   server: McpServer,
   ctx: ServerContext,
@@ -495,6 +531,7 @@ export function registerSessionTools(
     annotations: { readOnlyHint: true, destructiveHint: false },
   }, () => runTool(async () => ({ data: { profiles: await listBrowserProfiles(ctx.env) } })));
   registerSessionCreateTool(server, ctx);
+  registerUsePlaceTool(server, ctx);
   registerSessionStatusTool(server, ctx);
   registerSessionTitleTool(server, ctx);
   registerSessionDestroyTool(server, ctx);

@@ -87,6 +87,7 @@ const EXPECTED_TOOLS = [
   "session_title",
   "takeover_status",
   "takeover_wait",
+  "use_place",
 ] as const;
 
 interface RpcFrame {

@@ -46,6 +46,20 @@ Always pass the phone's session id. A call without one never picks the phone.
 Brontes records no evidence for a phone session: no pictures, screen text or
 typed text are kept in the run. A screenshot is written only when `out` asks for it.
 
+## One command for the three places
+
+`brontes-lab use [place] --task <task>` or the MCP tool `use_place`. The answer names
+the place it uses in `place`.
+
+| Place | What happens |
+|---|---|
+| `phone` | Takes the paired phone, as above |
+| `isolated` | Makes a computer for the task: `browser`, `desktop-app` or `phone-app` (an emulator) |
+| `pc` | The person's real PC, only when they asked for it. Opens no session. Returns `drive`, the `brontes-use` command that controls the PC with its own limits |
+| `auto` (default) | The person's phone for `phone-app`, an isolated computer for the rest. Never the PC |
+
+If a place cannot be used, the call fails with the reason and takes no other place.
+
 ## The person is in charge
 
 - The phone shows a border and a capsule with **Stop** while an agent has it.

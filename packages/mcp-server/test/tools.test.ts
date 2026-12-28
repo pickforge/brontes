@@ -26,6 +26,7 @@ import {
 const EXPECTED_TOOLS = [
   "profile_list",
   "session_create",
+  "use_place",
   "session_status",
   "session_title",
   "session_destroy",

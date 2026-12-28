@@ -11,6 +11,7 @@ import {
   parseToolJson,
   removeLabDirs,
   writeFakeAdbSdk,
+  writeScript,
   type ConnectedLab,
   type LabDirs,
 } from "./helpers.js";
@@ -99,6 +100,31 @@ it("opens an app, swipes and refuses a call that names two devices", async () =>
   phone.on.screenshot = () => ({ error: { code: "protected_window" } });
   expect(await call("takeover_wait", { session })).toMatchObject({ outcome: "returned", screenshotError: "protected_window" });
   expect((await call("takeover_wait", { session: "phone-0123456789abcdef" })).errors[0]).toContain("Session not found");
+});
+
+it("picks the place, names it and never picks the PC by itself", async () => {
+  const taken = await call("use_place", { task: "phone-app", title: "Nimbo" });
+  expect(taken).toMatchObject({ ok: true, place: "phone", sessions: [{ type: "phone" }] });
+  expect(phone.requests.at(-1)).toMatchObject({ op: "take", title: "Nimbo" });
+  expect((await call("use_place", { place: "pc", task: "phone-app" })).errors[0]).toContain("cannot run a phone app");
+  expect((await call("use_place", { place: "pc" })).errors[0]).toContain("brontes-use is not installed");
+
+  const asked = path.join(dirs.root, "asked");
+  writeScript(path.join(dirs.binDir, "brontes-use"), `echo "$*" >> "${asked}"\ncase "$*" in *helium*) echo '{"ok":false,"policy_valid":true,"extension_connected":true,"extension_outdated":true}' ;; *) echo '{"ok":true,"memory":{"app":"private"}}' ;; esac`);
+  expect((await call("use_place", { place: "pc" })).errors[0]).toContain("outdated and must be reloaded");
+  expect((await call("use_place", { place: "pc", task: "desktop-app", url: "https://example.com" })).errors[0]).toContain("url only works");
+  const pc = await call("use_place", { place: "pc", task: "desktop-app" });
+  expect(pc).toMatchObject({ ok: true, place: "pc", drive: { command: "brontes-use", args: ["--mode", "host"] } });
+  expect(JSON.stringify(pc)).not.toContain("private");
+  expect(fs.readFileSync(asked, "utf8")).toBe("--mode helium status\n--mode host status\n");
+  writeScript(path.join(dirs.binDir, "brontes-use"), `echo '{"ok":true}'; exit 3`);
+  expect((await call("use_place", { place: "pc", task: "desktop-app" })).errors[0]).toContain("does not answer");
+  expect((await call("session_status")).sessions).toHaveLength(1);
+  const before = phone.requests.length;
+  expect((await call("use_place", { place: "phone", task: "desktop-app" })).errors[0]).toContain("cannot run a desktop app");
+  expect(phone.requests).toHaveLength(before);
+  phone.on.take = () => ({ error: { code: "phone_locked" } });
+  expect(await call("use_place", { place: "phone" })).toMatchObject({ ok: false, code: "phone_locked" });
 });
 
 it("saves a screenshot only where out asks for it", async () => {
