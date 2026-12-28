@@ -7,7 +7,7 @@ import type { EnvLike } from "../paths.js";
 import { MESSAGE_HEADER, PEER_HEADER, PEER_PORT, PEER_PROTOCOL } from "./client.js";
 import { listShared, NotShared, openShared } from "./folders.js";
 import { FrameReader, writeFrame } from "./frame.js";
-import { dropPending, pendingMessages, receiveMessage } from "./mailbox.js";
+import { dropPending, isMoving, moveOnce, pendingMessages, receiveMessage } from "./mailbox.js";
 import { folderLabel, readPeerConfig, type PeerRef } from "./store.js";
 import { whoIs } from "./tailnet.js";
 
@@ -20,7 +20,7 @@ export interface PeerServerOptions {
   port?: number;
   env?: EnvLike;
   /** For tests, which have no private network. */
-  identify?: (address: string, port: number) => Promise<string | undefined>;
+  identify?: (address: string, port: number) => Promise<PeerRef | undefined>;
 }
 
 interface Call {
@@ -67,10 +67,10 @@ async function sendWaiting({ response, peer, env, url }: Call): Promise<void> {
   const end = Date.now() + Math.min(Math.max(Number(url.searchParams.get("wait")) || 0, 0), MAX_WAIT_MS);
   const skip = new Set((url.searchParams.get("skip") ?? "").split(","));
   while (!response.destroyed) {
-    const next = (await pendingMessages(peer.id, env)).find(({ message }) => !skip.has(message.id));
+    const next = (await pendingMessages(peer.id, env)).find(({ message: { id } }) => !skip.has(id) && !isMoving(id));
     if (next !== undefined) {
       response.writeHead(200, { "content-type": "application/octet-stream", [MESSAGE_HEADER]: next.message.id });
-      await pipeline(Readable.from(writeFrame(next.message, next.paths)), response);
+      await moveOnce(next.message.id, () => pipeline(Readable.from(writeFrame(next.message, next.paths)), response));
       return;
     }
     if (Date.now() >= end) break;
@@ -88,17 +88,16 @@ function isDirect(request: http.IncomingMessage, address: string, port: number):
 /** Answers allowed machines on the private network address only. */
 export async function startPeerServer(options: PeerServerOptions): Promise<{ port: number; close(): Promise<void> }> {
   const { address, env = process.env, identify = whoIs } = options;
-  const callers = new WeakMap<object, Promise<string | undefined>>();
-  const caller = ({ socket }: http.IncomingMessage): Promise<string | undefined> => {
+  const callers = new WeakMap<object, Promise<PeerRef | undefined>>();
+  const caller = ({ socket }: http.IncomingMessage): Promise<PeerRef | undefined> => {
     let known = callers.get(socket);
     if (known === undefined) callers.set(socket, known = identify(socket.remoteAddress ?? "", socket.remotePort ?? 0));
     return known;
   };
   const answer = async (request: http.IncomingMessage, response: http.ServerResponse): Promise<void> => {
     const { allowed, folders } = await readPeerConfig(env);
-    const id = isDirect(request, address, (server.address() as AddressInfo).port) ? await caller(request) : undefined;
-    const peer = allowed.find((known) => known.id === id);
-    if (peer === undefined) return reply(response, 403, { error: "Not allowed" });
+    const peer = isDirect(request, address, (server.address() as AddressInfo).port) ? await caller(request) : undefined;
+    if (peer === undefined || !allowed.some(({ id }) => id === peer.id)) return reply(response, 403, { error: "Not allowed" });
     const url = new URL(request.url ?? "/", "http://peer");
     const route = ROUTES[`${request.method} ${url.pathname}`];
     if (route === undefined) return reply(response, 404, { error: "Unknown request" });

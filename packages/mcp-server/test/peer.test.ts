@@ -25,8 +25,8 @@ beforeEach(async () => {
   await allowPeer(PC, boat);
   await allowPeer(BOAT, pc);
   servers = [
-    await startPeerServer({ address: BOAT.address, env: boat, identify: async () => PC.id }),
-    await startPeerServer({ address: PC.address, env: pc, identify: async () => BOAT.id }),
+    await startPeerServer({ address: BOAT.address, env: boat, identify: async () => PC }),
+    await startPeerServer({ address: PC.address, env: pc, identify: async () => BOAT }),
   ];
   lab = await connectLab({ projectDir: dirs.projectDir, env: pc });
 });

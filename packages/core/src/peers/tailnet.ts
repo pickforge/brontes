@@ -1,6 +1,6 @@
 import { isIPv4 } from "node:net";
 import { runCommand } from "../proc.js";
-import { isPeerId } from "./store.js";
+import { isPeerId, type PeerRef } from "./store.js";
 
 const TAILSCALE_TIMEOUT_MS = 10_000;
 
@@ -23,11 +23,15 @@ async function tailscale(args: string[]): Promise<unknown> {
   return JSON.parse(stdout) as unknown;
 }
 
+function machineName(dnsName: unknown): string | undefined {
+  return typeof dnsName === "string" ? dnsName.split(".")[0] || undefined : undefined;
+}
+
 function parseNode(raw: unknown): TailnetNode | undefined {
   const node = (raw ?? {}) as { ID?: unknown; DNSName?: unknown; TailscaleIPs?: unknown; OS?: unknown; Online?: unknown };
   const address = Array.isArray(node.TailscaleIPs) ? node.TailscaleIPs.find((ip): ip is string => typeof ip === "string" && isIPv4(ip)) : undefined;
-  const name = typeof node.DNSName === "string" ? node.DNSName.split(".")[0] : undefined;
-  if (!isPeerId(node.ID) || address === undefined || !name) return undefined;
+  const name = machineName(node.DNSName);
+  if (!isPeerId(node.ID) || address === undefined || name === undefined) return undefined;
   return { id: node.ID, name, address, os: typeof node.OS === "string" ? node.OS : "", online: node.Online === true };
 }
 
@@ -44,11 +48,11 @@ export async function readTailnet(): Promise<Tailnet> {
   return { self, peers: peers.filter((node) => node !== undefined) };
 }
 
-/** Which machine holds this end of a connection. Tailscale answers, not the caller. */
-export async function whoIs(address: string, port: number): Promise<string | undefined> {
+/** Which machine holds this end of a connection, by its name of today. Tailscale answers, not the caller. */
+export async function whoIs(address: string, port: number): Promise<PeerRef | undefined> {
   try {
-    const { Node: node } = (await tailscale(["whois", "--json", `${address}:${port}`])) as { Node?: { StableID?: unknown } };
-    return isPeerId(node?.StableID) ? node.StableID : undefined;
+    const { Node: node } = (await tailscale(["whois", "--json", `${address}:${port}`])) as { Node?: { StableID?: unknown; Name?: unknown } };
+    return isPeerId(node?.StableID) ? { id: node.StableID, name: machineName(node.Name) ?? node.StableID } : undefined;
   } catch {
     return undefined;
   }

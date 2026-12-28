@@ -7,17 +7,17 @@ import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getPeerFile, listPeerFiles, PEER_HEADER, pullMessage, pushMessage } from "../src/peers/client.js";
 import { FrameReader, writeFrame, type PeerMessage } from "../src/peers/frame.js";
-import { pendingMessages, queueMessage, readInbox, receiveMessage, sweepMail } from "../src/peers/mailbox.js";
+import { pendingMessages, prepareMessage, queueMessage as enqueue, readInbox, receiveMessage, sweepMail, type OutgoingInput } from "../src/peers/mailbox.js";
 import { startPeerServer } from "../src/peers/server.js";
 import { describePeers, runPeerService, sendToPeer } from "../src/peers/service.js";
-import { allowPeer, closeFolder, denyPeer, openFolder } from "../src/peers/store.js";
+import { allowPeer, closeFolder, denyPeer, openFolder, readPeerConfig, type PeerRef } from "../src/peers/store.js";
 import { BOAT, PC, writeFakeTailscale } from "./fake-tailnet.js";
 
 let root: string;
 let shared: string;
 let pc: { HOME: string; PICKFORGE_HOME: string };
 let boat: typeof pc;
-let caller: string | undefined;
+let caller: PeerRef | undefined;
 let server: Awaited<ReturnType<typeof startPeerServer>>;
 let target: typeof BOAT & { port: number };
 
@@ -26,6 +26,7 @@ const write = (file: string, text = "x") => {
   fs.writeFileSync(file, text);
   return file;
 };
+const queueMessage = async (peer: PeerRef, input: OutgoingInput, env: typeof pc) => enqueue(peer, await prepareMessage(input, env), env);
 const machine = (name: string) => ({ HOME: path.join(root, name), PICKFORGE_HOME: path.join(root, name, "state") });
 
 beforeEach(async () => {
@@ -37,7 +38,7 @@ beforeEach(async () => {
   await openFolder(shared, boat);
   await allowPeer(PC, boat);
   await allowPeer(BOAT, pc);
-  caller = PC.id;
+  caller = PC;
   server = await startPeerServer({ address: "127.0.0.1", port: 0, env: boat, identify: async () => caller });
   target = { ...BOAT, address: "127.0.0.1", port: server.port };
 });
@@ -63,11 +64,11 @@ it("answers allowed machines only, and never a web page", async () => {
   expect(await raw({})).toBe(403);
   expect(await raw({ [PEER_HEADER]: "1", origin: "https://example.com" })).toBe(403);
   expect(await raw({ [PEER_HEADER]: "1", host: `rebind.example.com:${server.port}` })).toBe(403);
-  for (const id of ["nOther9", undefined]) {
-    caller = id;
+  for (const other of [{ id: "nOther9", name: "pc" }, undefined]) {
+    caller = other;
     await expect(listPeerFiles(target)).rejects.toThrow("does not allow this machine");
   }
-  caller = PC.id;
+  caller = PC;
   await denyPeer("pc", boat);
   await expect(getPeerFile(target, "Projects/site/index.html", pc)).rejects.toThrow("does not allow this machine");
 });
@@ -104,8 +105,7 @@ it("sends a message with files once, and hands over what waits", async () => {
   const file = write(path.join(pc.HOME, "report.txt"), "numbers");
   const out = await queueMessage(BOAT, { text: "look", files: [file] }, pc);
   await receiveMessage(PC, new FrameReader(Readable.from(writeFrame(out.message, out.paths))), boat);
-  await pushMessage(target, out, pc);
-  expect(await pendingMessages(BOAT.id, pc)).toEqual([]);
+  await pushMessage(target, out);
   const [got, ...more] = await readInbox({}, boat);
   expect(more).toEqual([]);
   expect(got).toMatchObject({ text: "look", from: PC, files: [{ name: "report.txt", size: 7 }] });
@@ -138,7 +138,12 @@ it("passes over a file that does not fit, and says so to the sender", async () =
   vi.spyOn(fs.promises, "statfs").mockResolvedValue({ bavail: 0, bsize: 4096 } as fs.StatsFs);
   await expect(pullMessage(target, pc)).rejects.toMatchObject({ id: large.message.id, message: "Not enough free space" });
   expect(await pullMessage(target, pc, { skip: [large.message.id] })).toBe(text.message.id);
-  await expect(pushMessage(target, upload, pc)).rejects.toThrow("Not enough free space");
+  await expect(pushMessage(target, upload)).rejects.toThrow("Not enough free space");
+  vi.restoreAllMocks();
+  await pushMessage(target, upload);
+  vi.spyOn(fs.promises, "statfs").mockResolvedValue({ bavail: 0, bsize: 4096 } as fs.StatsFs);
+  await pushMessage(target, upload); // It has this one, so the size does not matter.
+  expect(await readInbox({}, boat)).toHaveLength(1);
 });
 
 it("drops what nobody collected for a week", async () => {
@@ -147,6 +152,18 @@ it("drops what nobody collected for a week", async () => {
   write(path.join(old.dir, "message.json"), JSON.stringify({ ...old.message, sentAt: new Date(Date.now() - 8 * 86_400_000).toISOString() }));
   await sweepMail(pc);
   expect(fs.readdirSync(path.dirname(old.dir))).toHaveLength(1);
+});
+
+it("follows a machine that was renamed or replaced", async () => {
+  caller = { ...PC, name: "pc-new" };
+  const { message, paths } = await prepareMessage({ text: "hi" }, pc);
+  await pushMessage(target, { message, paths, dir: "" });
+  expect(await readInbox({}, boat)).toMatchObject([{ from: { name: "pc-new" } }]);
+  await denyPeer("pc-new", boat, PC.id);
+  await expect(listPeerFiles(target)).rejects.toThrow("does not allow this machine");
+  await allowPeer({ id: "nOld1", name: "pc" }, boat);
+  await allowPeer(PC, boat);
+  expect((await readPeerConfig(boat)).allowed).toEqual([{ id: PC.id, name: "pc", address: PC.address }]);
 });
 
 it("refuses to send keys and logins", async () => {
@@ -181,7 +198,7 @@ it("keeps a message for a machine that does not answer and delivers it when it d
   expect(await describePeers(pc)).toMatchObject({ self: "pc", peers: [{ name: "boat", answers: false, waiting: 1 }], notAllowed: ["phone"] });
   await expect(sendToPeer("phone", { text: "hi" }, pc)).rejects.toThrow("is not allowed here");
 
-  const there = await startPeerServer({ address: BOAT.address, env: boat, identify: async () => PC.id });
+  const there = await startPeerServer({ address: BOAT.address, env: boat, identify: async () => PC });
   const stop = new AbortController();
   const waiting = await queueMessage(PC, { text: "from boat" }, boat);
   const service = runPeerService({ env: pc, signal: stop.signal });

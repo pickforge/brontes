@@ -81,8 +81,10 @@ export async function runPeerAllow(machine: string, opts: BaseCliOptions): Promi
 
 export async function runPeerDeny(machine: string, opts: BaseCliOptions): Promise<number> {
   return runReported(opts, async () => {
-    const { name } = await denyPeer(machine);
-    return { data: { denied: name }, lines: [`${name} gets no answer here any more`] };
+    const tailnet = await readTailnet().catch(() => undefined);
+    const node = tailnet?.peers.find(({ name }) => name.toLowerCase() === machine.toLowerCase());
+    await denyPeer(node?.name ?? machine, process.env, node?.id);
+    return { data: { denied: machine }, lines: [`${machine} gets no answer here any more`] };
   });
 }
 
@@ -122,7 +124,7 @@ function version(command: string): string {
 /** Runs until a signal, or until an update replaced this program. The user service then starts the new one. */
 export async function runPeerServe(): Promise<number> {
   const stop = new AbortController();
-  const [command = ""] = await launcher();
+  const command = (await launcher()).at(-1) ?? "";
   const started = version(command);
   const updated = setInterval(() => {
     if (version(command) !== started) stop.abort();

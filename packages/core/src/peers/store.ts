@@ -58,15 +58,16 @@ export async function writeJson(file: string, value: unknown): Promise<void> {
 
 export async function allowPeer(peer: PeerRef, env: EnvLike = process.env): Promise<void> {
   const config = await readPeerConfig(env);
-  await savePeerConfig({ ...config, allowed: [...config.allowed.filter(({ id }) => id !== peer.id), peer] }, env);
+  // An old entry with this name is a machine that was replaced.
+  await savePeerConfig({ ...config, allowed: [...config.allowed.filter(({ id, name }) => id !== peer.id && name !== peer.name), peer] }, env);
 }
 
-export async function denyPeer(name: string, env: EnvLike = process.env): Promise<PeerRef> {
+/** `id` is the machine that has this name now. It may have had another one when it was allowed. */
+export async function denyPeer(name: string, env: EnvLike = process.env, id?: string): Promise<void> {
   const config = await readPeerConfig(env);
-  const peer = config.allowed.find((known) => known.name === name || known.id === name);
-  if (peer === undefined) throw new Error(`"${name}" is not allowed on this machine`);
-  await savePeerConfig({ ...config, allowed: config.allowed.filter((known) => known !== peer) }, env);
-  return peer;
+  const allowed = config.allowed.filter((known) => known.id !== (id ?? name) && known.name !== name);
+  if (allowed.length === config.allowed.length) throw new Error(`"${name}" is not allowed on this machine`);
+  await savePeerConfig({ ...config, allowed }, env);
 }
 
 /** How other machines name an open folder. */

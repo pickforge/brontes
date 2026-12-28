@@ -1,8 +1,9 @@
+import fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { EnvLike } from "../paths.js";
 import { runCommand } from "../proc.js";
 import { helloPeer, NotSaved, PeerRefused, PeerUnreachable, pullMessage, pushMessage, type PeerTarget } from "./client.js";
-import { dropPending, pendingMessages, queueMessage, requireSendable, sweepMail, type OutgoingInput } from "./mailbox.js";
+import { dropPending, moveOnce, pendingMessages, prepareMessage, queueMessage, requireSendable, sweepMail, type OutgoingInput } from "./mailbox.js";
 import { startPeerServer } from "./server.js";
 import { readPeerConfig } from "./store.js";
 import { findNode, readTailnet, type Tailnet, type TailnetNode } from "./tailnet.js";
@@ -59,12 +60,18 @@ function isPhone({ os }: TailnetNode): boolean {
 export async function sendToPeer(query: string, input: OutgoingInput, env: EnvLike = process.env): Promise<{ id?: string; to: string; delivery: Delivery }> {
   const node = await allowedPeer(query, env);
   if (isPhone(node)) return sendToPhone(node, input);
-  const outgoing = await queueMessage(node, input, env);
-  const delivery = await pushMessage(node, outgoing, env).then((): Delivery => "delivered", async (error: unknown): Promise<Delivery> => {
+  const outgoing = await prepareMessage(input, env);
+  const delivery = await pushMessage(node, outgoing).then(async (): Promise<Delivery> => {
+    await fs.promises.rm(outgoing.dir, { recursive: true, force: true });
+    return "delivered";
+  }, async (error: unknown): Promise<Delivery> => {
+    if (error instanceof PeerRefused) {
+      await fs.promises.rm(outgoing.dir, { recursive: true, force: true });
+      throw error;
+    }
     // A machine that is off or behind a one-way rule gets it later. The same message twice counts once.
-    if (!(error instanceof PeerRefused)) return "queued";
-    await dropPending(node.id, outgoing.message.id, env);
-    throw error;
+    await queueMessage(node, outgoing, env);
+    return "queued";
   });
   return { id: outgoing.message.id, to: node.name, delivery };
 }
@@ -123,7 +130,10 @@ async function retryPending(peer: PeerTarget, env: EnvLike, log: (line: string) 
   retrying.add(peer.id);
   try {
     for (const item of await pendingMessages(peer.id, env)) {
-      await pushMessage(peer, item, env).catch((error: unknown) => {
+      await moveOnce(item.message.id, async () => {
+        await pushMessage(peer, item);
+        await dropPending(peer.id, item.message.id, env);
+      }).catch((error: unknown) => {
         if (!(error instanceof PeerRefused)) throw error;
         log(error.message);
       });

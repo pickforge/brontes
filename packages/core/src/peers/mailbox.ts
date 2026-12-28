@@ -75,30 +75,57 @@ export async function requireSendable(raw: string): Promise<{ file: string; name
   return { file, name, size: stat.size };
 }
 
-/** Everything goes through the outbox, so a machine that is off gets it later. */
-export async function queueMessage(peer: PeerRef, input: OutgoingInput, env: EnvLike = process.env): Promise<OutgoingMessage> {
+/** Copies the files first, so what happens to them later does not matter. */
+export async function prepareMessage(input: OutgoingInput, env: EnvLike = process.env): Promise<OutgoingMessage> {
   const text = input.text ?? "";
   const sources = await Promise.all((input.files ?? []).map(requireSendable));
-  if (text === "" && sources.length === 0) throw new Error("Nothing to send: pass a text or a file");
-  if (Buffer.byteLength(text) > MAX_TEXT) throw new Error("The text is longer than 64 KB. Send it as a file");
-  if (sources.length > MAX_FILES) throw new Error(`At most ${MAX_FILES} files in one message`);
+  requireValid(text, input.replyTo, sources);
   const dir = await staging(env);
   try {
     await requireSpace(dir, sources.reduce((sum, { size }) => sum + size, 0));
     const files: PeerMessage["files"] = [];
     for (const [index, { file, name }] of sources.entries()) files.push({ name, ...(await copyOut(file, path.join(dir, String(index)))) });
-    const message = parseMessage(JSON.stringify({
-      id: randomUUID(), text, files, sentAt: new Date().toISOString(), ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }),
-    }));
+    const message = parseMessage(JSON.stringify({ id: randomUUID(), text, replyTo: input.replyTo, files, sentAt: new Date().toISOString() }));
     await writeJson(path.join(dir, "message.json"), message);
-    const target = path.join(outboxDir(peer.id, env), message.id);
-    await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    await fs.promises.rename(dir, target);
-    return outgoing(target, message);
+    return outgoing(dir, message);
   } catch (error) {
     await fs.promises.rm(dir, { recursive: true, force: true });
     throw error;
   }
+}
+
+function requireValid(text: string, replyTo: string | undefined, files: { name: string; size: number }[]): void {
+  if (text === "" && files.length === 0) throw new Error("Nothing to send: pass a text or a file");
+  if (Buffer.byteLength(text) > MAX_TEXT) throw new Error("The text is longer than 64 KB. Send it as a file");
+  if (replyTo !== undefined && !isMessageId(replyTo)) throw new Error("replyTo is not the id of a message");
+  if (files.length > MAX_FILES) throw new Error(`At most ${MAX_FILES} files in one message`);
+  if (new Set(files.map(({ name }) => name.toLowerCase())).size < files.length) throw new Error("Two files have the same name");
+  if (files.reduce((sum, { size }) => sum + size, 0) > MAX_MESSAGE_BYTES) throw new Error("Files are too large for one message");
+}
+
+/** Keeps a message for a machine that did not take it now. */
+export async function queueMessage(peer: PeerRef, { message, dir }: OutgoingMessage, env: EnvLike = process.env): Promise<OutgoingMessage> {
+  const target = path.join(outboxDir(peer.id, env), message.id);
+  await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  await fs.promises.rename(dir, target);
+  return outgoing(target, message);
+}
+
+const moving = new Set<string>();
+
+/** The service both pushes and hands over. This keeps one message from travelling twice at once. */
+export async function moveOnce(id: string, move: () => Promise<void>): Promise<void> {
+  if (moving.has(id)) return;
+  moving.add(id);
+  try {
+    await move();
+  } finally {
+    moving.delete(id);
+  }
+}
+
+export function isMoving(id: string): boolean {
+  return moving.has(id);
 }
 
 function outgoing(dir: string, message: PeerMessage): OutgoingMessage {
@@ -159,6 +186,8 @@ let saving: Promise<unknown> = Promise.resolve();
 /** Saves one message with its files, or nothing. The same message twice counts once. */
 export async function receiveMessage(from: PeerRef, reader: FrameReader, env: EnvLike = process.env): Promise<PeerMessage> {
   const message = await reader.message();
+  // The files of a message that is here already are not needed, also when they would not fit again.
+  if (await isKnown(message.id, env)) return message;
   const dir = await staging(env);
   try {
     await requireSpace(dir, message.files.reduce((sum, { size }) => sum + size, 0));
@@ -173,9 +202,13 @@ export async function receiveMessage(from: PeerRef, reader: FrameReader, env: En
   }
 }
 
+async function isKnown(id: string, env: EnvLike): Promise<boolean> {
+  const names = [...await listNames(boxDir("new", env)), ...await listNames(boxDir("read", env))];
+  return names.some((name) => name.split("_")[1]?.startsWith(id));
+}
+
 async function saveMessage(from: PeerRef, message: PeerMessage, dir: string, env: EnvLike): Promise<void> {
-  const known = [...await listNames(boxDir("new", env)), ...await listNames(boxDir("read", env))];
-  if (known.some((name) => name.split("_")[1]?.startsWith(message.id))) return;
+  if (await isKnown(message.id, env)) return;
   const target = path.join(peersDir(env), "received", message.id);
   await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
   await fs.promises.rm(target, { recursive: true, force: true }); // Left by a crash before the record.

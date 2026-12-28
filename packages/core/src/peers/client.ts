@@ -6,7 +6,7 @@ import { pipeline } from "node:stream/promises";
 import type { EnvLike } from "../paths.js";
 import type { PeerFile } from "./folders.js";
 import { FrameReader, isPlainName, MAX_MESSAGE_BYTES, writeFrame } from "./frame.js";
-import { dropPending, receiveMessage, requireSpace, type OutgoingMessage } from "./mailbox.js";
+import { receiveMessage, requireSpace, type OutgoingMessage } from "./mailbox.js";
 import { peersDir, type PeerRef } from "./store.js";
 
 export const PEER_PORT = 47706;
@@ -42,7 +42,9 @@ interface CallOptions {
 function connect(peer: PeerTarget, route: string, { method = "GET", body, signal }: CallOptions): Promise<http.IncomingMessage> {
   return new Promise((resolve, reject) => {
     const request = http.request({
-      host: peer.address, port: peer.port ?? PEER_PORT, path: route, method, agent: false, signal, headers: { [PEER_HEADER]: String(PEER_PROTOCOL) },
+      host: peer.address, port: peer.port ?? PEER_PORT, path: route, method, agent: false, signal,
+      // Every caller here ends the connection. If the other side did, an early answer to an upload could get lost.
+      headers: { [PEER_HEADER]: String(PEER_PROTOCOL), connection: "keep-alive" },
     });
     let connected = false;
     const timer = setTimeout(() => request.destroy(new PeerUnreachable(peer.name)), CONNECT_MS);
@@ -94,7 +96,12 @@ async function call(peer: PeerTarget, route: string, options: CallOptions = {}):
 }
 
 async function json<T>(peer: PeerTarget, route: string, options?: CallOptions): Promise<T> {
-  return JSON.parse(await readText(await call(peer, route, options))) as T;
+  const response = await call(peer, route, options);
+  try {
+    return JSON.parse(await readText(response)) as T;
+  } finally {
+    response.destroy(); // The other side may know the message already and not read the rest.
+  }
 }
 
 export async function helloPeer(peer: PeerTarget): Promise<{ folders: string[] }> {
@@ -143,11 +150,10 @@ async function placeNew(staged: string, dir: string, name: string): Promise<stri
   throw new Error(`Too many copies of ${name}`);
 }
 
-/** Hands one waiting message over. It leaves the outbox only after the other side has all of it. */
-export async function pushMessage(peer: PeerTarget, { message, paths }: OutgoingMessage, env: EnvLike = process.env): Promise<void> {
+/** Returns once the other side has all of the message. */
+export async function pushMessage(peer: PeerTarget, { message, paths }: OutgoingMessage): Promise<void> {
   const { id } = await json<{ id?: unknown }>(peer, "/v1/messages", { method: "POST", body: Readable.from(writeFrame(message, paths)) });
   if (id !== message.id) throw new Error(`${peer.name} did not confirm the message`);
-  await dropPending(peer.id, message.id, env);
 }
 
 /** This machine could not save one message. Others may still fit. */
@@ -168,7 +174,7 @@ interface PullOptions {
 export async function pullMessage(peer: PeerTarget, env: EnvLike = process.env, { waitMs = 0, skip = [], signal }: PullOptions = {}): Promise<string | undefined> {
   const response = await call(peer, `/v1/outbox?wait=${waitMs}&skip=${skip.join(",")}`, { signal });
   if (response.statusCode === 204) {
-    response.resume();
+    response.destroy();
     return undefined;
   }
   try {
@@ -177,7 +183,7 @@ export async function pullMessage(peer: PeerTarget, env: EnvLike = process.env, 
       if (typeof waiting !== "string" || signal?.aborted) throw error;
       throw new NotSaved(waiting, (error as Error).message);
     });
-    (await call(peer, `/v1/outbox/done?id=${id}`, { method: "POST" })).resume();
+    (await call(peer, `/v1/outbox/done?id=${id}`, { method: "POST" })).destroy();
     return id;
   } finally {
     response.destroy();
