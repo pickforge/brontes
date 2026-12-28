@@ -933,6 +933,7 @@ pickforge-lab agents add --name my-agent --mcp-command "pickforge-lab mcp serve"
 | Takeover | `takeover status [--session <id>]`, `takeover wait [--session <id>] [--timeout <ms>]` |
 | Desktop | `desktop windows`, `desktop focus --id <id>` / `--name <name>`, `desktop launch <cmd>`, `desktop exec <cmd>`, `desktop env`, `desktop screenshot`, `desktop wait`, `desktop click <x> <y>`, `desktop move <x> <y>`, `desktop scroll <deltaX> <deltaY>`, `desktop drag <fromX> <fromY> <toX> <toY>`, `desktop double-click <x> <y>`, `desktop type <text>`, `desktop key <keys>` |
 | Android | `android start`, `android install-apk <apk> [--wait-ready <s>]`, `android launch-app <pkg> [--wait-ready <s>]`, `android screenshot`, `android tap <x> <y>`, `android swipe <x1> <y1> <x2> <y2> [durationMs]`, `android type <text>`, `android back`, `android home`, `android ui-tree`, `android logcat`, `android adb [args...]` |
+| Place | `use [auto\|phone\|pc\|isolated] --task <task>` ([one command for the three places](docs/phone-control.md#one-command-for-the-three-places)) |
 | Phone | `phone pair --serial <serial> [--apk <path>]`, `phone status`, `phone stop`, `phone forget` ([your own phone](docs/phone-control.md)) |
 | Artifacts | `artifacts list`, `artifacts open <runId>`, `artifacts report [runId]` (shareable HTML path and size; JSON includes `shareReportPath`, `shareReportBytes`, `reportPath`, `outcome`, `device`), `artifacts export [runId]` (glyph frames, pointer track, optional `--video` slideshow) |
 | Agents | `agents list`, `agents install <agent> [--browser]`, `agents link <agent> [--browser]`, `agents unlink <agent>`, `agents doctor`, `agents add` |
@@ -1049,7 +1050,7 @@ Profiles reduce the catalog size. They do not restrict access to devices.
 
 `pickforge-lab mcp serve` exposes tools over stdio:
 
-- **Sessions:** `session_create` (optional `title`), `session_status`, `session_title`
+- **Sessions:** `session_create` (optional `title`), `use_place` ([phone, PC or isolated](docs/phone-control.md#one-command-for-the-three-places)), `session_status`, `session_title`
   (sets or clears the title so the human watching can tell sessions apart),
   `session_destroy`.
 - **Desktop:** `desktop_windows`, `desktop_focus`, `desktop_launch`, `desktop_exec`,

@@ -19,6 +19,7 @@ import {
 } from "@pickforge/lab-browser";
 import {
   autoCloseStatus,
+  choosePlace,
   createLocalSessions,
   destroyLocalSessions,
   getSession,
@@ -33,7 +34,9 @@ import {
   reapDeadRunningSessions,
   setSessionTitle,
   pruneSessionLogs,
+  usePc,
   parseSessionRetentionDuration,
+  type ChosenPlace,
   type EgressConfig,
   type LocalSessionCreateRuntime,
   type LocalSessionDestroyRuntime,
@@ -42,6 +45,8 @@ import {
   type LocalSessionStatusRuntime,
   type LocalSessionSummary,
   type LocalSessionTeardownRuntime,
+  type Place,
+  type PlaceTask,
   type SessionRecord,
 } from "@pickforge/lab-core";
 import {
@@ -61,6 +66,8 @@ import { watchDesktopSession } from "./watch.js";
 
 export interface SessionCreateOptions extends BaseCliOptions {
   type: LocalSessionRecipe;
+  /** Set when `use` chose the type, so the answer names the place. */
+  place?: Place;
   profile?: string;
   identity?: string;
   engine?: BrowserEngine;
@@ -285,6 +292,27 @@ function sessionViewerPolicy(opts: SessionCreateOptions, viewerMode: string): { 
   return { autoViewerSuppressed, wantsViewer };
 }
 
+export interface UsePlaceOptions extends Omit<SessionCreateOptions, "type"> {
+  task?: PlaceTask;
+}
+
+/** One command for the phone, the PC and an isolated computer. */
+export async function runUsePlace(place: Place, opts: UsePlaceOptions): Promise<number> {
+  const { task, ...options } = opts;
+  let chosen: ChosenPlace;
+  try {
+    chosen = choosePlace(place, task);
+  } catch (error) {
+    return runReported(opts, () => Promise.reject(error));
+  }
+  if (chosen.place !== "pc") return runSessionCreate({ ...options, type: chosen.type, place: chosen.place });
+  const { mode } = chosen;
+  return runReported(opts, async () => {
+    const pc = await usePc(mode);
+    return { data: { ...pc }, lines: [`using this PC: ${[pc.drive.command, ...pc.drive.args].join(" ")} <command>`] };
+  });
+}
+
 export async function runSessionCreate(
   opts: SessionCreateOptions,
 ): Promise<number> {
@@ -296,7 +324,7 @@ export async function runSessionCreate(
     const sessions = await createLocalSessions(opts.type, createRuntime(opts));
 
     const lines = sessions.map(describeCreated);
-    const data: Record<string, unknown> = { sessions };
+    const data: Record<string, unknown> = { ...(opts.place === undefined ? {} : { place: opts.place }), sessions };
     const errors: string[] = [];
     await applyAutoClose(sessions.map((created) => created.id), opts.keep === true ? "keep" : "auto")
       .catch((error: unknown) => {

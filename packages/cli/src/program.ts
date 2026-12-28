@@ -1,8 +1,8 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { Command, Option } from "commander";
-import type { PickforgeProfile, SessionType } from "@pickforge/lab-core";
+import { Argument, Command, Option } from "commander";
+import type { PickforgeProfile, Place, PlaceTask, SessionType } from "@pickforge/lab-core";
 
 const require = createRequire(import.meta.url);
 const { version } = require("../package.json") as { version: string };
@@ -34,6 +34,9 @@ const SESSION_TYPES: SessionType[] = [
   "browser",
   "phone",
 ];
+
+const PLACES: Place[] = ["auto", "phone", "pc", "isolated"];
+const PLACE_TASKS: PlaceTask[] = ["browser", "desktop-app", "phone-app"];
 
 function withJson(command: Command): Command {
   return command.option("--json", "machine-readable output");
@@ -1247,6 +1250,19 @@ function registerMacosCommands(program: Command): void {
 }
 
 function registerPhoneCommands(program: Command): void {
+  withJson(
+    withProjectDir(
+      program
+        .command("use")
+        .description("Pick where a task runs: your phone, this PC or an isolated computer. The answer names the place")
+        .addArgument(new Argument("[place]", "auto never picks this PC").choices(PLACES).default("auto"))
+        .addOption(new Option("--task <task>", "what the task needs").choices(PLACE_TASKS).default("browser"))
+        .option("--title <text>", "activity title that viewers and the phone show")
+        .option("--url <url>", "isolated browser: http(s) URL to open")
+        .option("--keep", "never close the session automatically"),
+    ),
+  ).action(lazy(() => import("./commands/session.js").then((m) => m.runUsePlace)));
+
   const phone = program.command("phone").description("Use your own Android phone from this PC (experimental)");
   withJson(
     phone

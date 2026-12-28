@@ -26,6 +26,7 @@ export interface CapturedTool {
 
 const SESSION_MAP: Record<string, string> = {
   create: "session_create",
+  use: "use_place",
   status: "session_status",
   title: "session_title",
   destroy: "session_destroy",
@@ -164,9 +165,9 @@ function registerCompactCoreVerbs(
     {
       title: "Manage Brontes sessions",
       description:
-        "Session lifecycle. Actions: create ({type, title?, width?, height?, avdName?, url?, profile?}; type phone takes the person's own phone), status ({sessionId?}), title ({sessionId, title}), destroy ({sessionId}), profiles ({}).",
+        "Session lifecycle. Actions: create ({type, title?, width?, height?, avdName?, url?, profile?}; type phone takes the person's own phone), use ({place?: auto|phone|isolated|pc, task?: browser|desktop-app|phone-app, title?, url?}) picks the place and names it, status ({sessionId?}), title ({sessionId, title}), destroy ({sessionId}), profiles ({}).",
       inputSchema: {
-        action: z.enum(["create", "status", "title", "destroy", "profiles"]),
+        action: z.enum(["create", "use", "status", "title", "destroy", "profiles"]),
         params: paramsField,
       },
     },
