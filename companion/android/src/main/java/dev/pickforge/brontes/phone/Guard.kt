@@ -24,16 +24,28 @@ object Guard {
      * installs, and money on the [screen], always need a new yes.
      */
     fun covers(asked: String, label: String, screen: String): Boolean {
-        val words = split(label).filter { word -> word.none(Char::isDigit) }
-        val actions = words.filter(CONFIRM::contains)
-        if (actions.isEmpty() || actions.any(SYSTEM::contains)) return false
-        val given = split(asked).filter { word -> word.none(Char::isDigit) }
-        if (!words.containsAll(given)) return false
-        if (actions.all(Deed.LIKE.words::contains)) return given.containsAll(actions)
-        return given.containsAll(words) && !mentionsMoney(screen)
+        if (onlyLikes(label)) return split(uncounted(asked)).let { given -> given.any(Deed.LIKE.words::contains) && split(uncounted(label)).containsAll(given) }
+        val words = split(label).toSet()
+        return words.any(CONFIRM::contains) && words.none(SYSTEM::contains) && words == split(asked).toSet() && !mentionsMoney(screen)
     }
 
-    private fun mentionsMoney(text: String) = MONEY.containsMatchIn(text) || split(text).joinToString(" ").let { words -> PAYMENT_PHRASES.any(words::contains) }
+    /** "Like this post" and "Like comment" only like, but "Like and post" and "Like and share" do more. */
+    private fun onlyLikes(label: String): Boolean {
+        val words = split(label.replace("&", " and "))
+        return deed(label) == Deed.LIKE && words.withIndex().all { (at, word) ->
+            word !in CONFIRM || word in Deed.LIKE.words || word in LIKED && words[at - 1] !in setOf("and", "or", "e", "ou")
+        }
+    }
+
+    /** Without the number of likes, which changes between two readings. */
+    private fun uncounted(text: String) = text.replace(COUNT, " ")
+
+    /** An amount, or a price without its currency next to a word such as "Pix". */
+    private fun mentionsMoney(text: String): Boolean {
+        val words = split(text)
+        return MONEY.containsMatchIn(text) || PAYMENT_PHRASES.any(words.joinToString(" ")::contains) ||
+            words.any(PAYMENT::contains) && PRICE.containsMatchIn(text)
+    }
 
     private const val LONG_PRESS_MS = 300L
 
@@ -55,7 +67,12 @@ object Guard {
         "install", "instalar", "uninstall", "desinstalar", "allow", "permitir", "grant", "conceder", "accept", "aceitar",
         "reset", "redefinir", "restaurar",
     )
-    private val MONEY = Regex("(?:[$€£¥₹]|\\b(?:BRL|USD|EUR|GBP)\\b)\\s?\\d|\\d\\s?(?:[€£]|\\b(?:BRL|USD|EUR|GBP|reais|dollars|dólares|euros)\\b)", RegexOption.IGNORE_CASE)
+    private val LIKED = words("post", "comment", "reply", "tweet")
+    private val COUNT = Regex("\\b\\d[\\d.,]*\\s?(?:(?:[kmb]|mil|mi)\\b)?", RegexOption.IGNORE_CASE)
+    private val PRICE = Regex("\\d[.,]\\d{2}(?!\\d)")
+
+    /** Android writes "R$ 50" with a space that does not break the line, which `\s` does not match. */
+    private val MONEY = Regex("(?:[$€£¥₹]|\\b(?:BRL|USD|EUR|GBP)\\b)[\\s\\p{Zs}]{0,2}\\d|\\d[\\s\\p{Zs}]{0,2}(?:[$€£¥₹]|\\b(?:BRL|USD|EUR|GBP|real|reais|dollars?|d[oó]lar(?:es)?|euros?|pounds?|libras?)\\b)", RegexOption.IGNORE_CASE)
     private val CONFIRM = words(
         "send", "enviar", "envie", "enviando", "post", "postar", "publish", "publicar", "tweet", "reply", "responder",
         "comment", "comentar", "share", "compartilhar", "forward", "encaminhar", "delete", "excluir", "apagar",

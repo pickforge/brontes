@@ -82,6 +82,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
 
     fun remove() = onOwnThread {
         shown = false
+        held = false
         settle?.cancel()
         own.removeCallbacks(tick)
         for (view in listOf(border, capsule)) runCatching { windows.removeViewImmediate(view) }
@@ -190,7 +191,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
         val end = SystemClock.elapsedRealtime() + FINGER_MS
         do {
             if (control.holder != Control.Holder.AGENT) return false
-            if (heldAt >= began) return true
+            if (held || heldAt >= began) return true
             SystemClock.sleep(10)
         } while (SystemClock.elapsedRealtime() < end)
         return false
@@ -431,7 +432,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
         const val EDGE_MARGIN = 8
         const val TICK_MS = 200L
         /** Android may report a cancelled gesture a little before the finger that caused it. */
-        const val FINGER_MS = 150L
+        const val FINGER_MS = 300L
         const val BORDER_WIDTH = 4
         const val PRESS_MS = 190L
         const val STATE_MS = 360L

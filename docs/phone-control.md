@@ -66,7 +66,8 @@ If a place cannot be used, the call fails with the reason and takes no other pla
   says what the agent does and for how long, such as "Watching 1,200 ms", with the step
   before it and the time that took. "Thinking" means that the phone waits for the agent.
 - Drag the capsule out of the way. It rests against the nearest side and stays there next
-  time. Dragging it does not stop the agent, which waits until the finger lifts.
+  time. Dragging it does not stop the agent. A gesture under way may finish, and the next
+  action waits until the finger lifts.
 - Any touch by the person stops the agent. The capsule changes to **Give back**,
   and the agent waits until the person taps it. `takeover_wait` waits for that.
 - **Allow control** in the app turns the whole thing off.
@@ -106,10 +107,11 @@ The person's own request can be the yes. "Open TikTok and like two videos" names
 action, so tap with `asked: "Like"`, the label of the control as you read it, and nobody is
 asked again. For a message or a deletion the request must also name what and to whom. The
 phone compares `asked` with the control under the finger, so "Send to Ana" does not reach
-Bruno, a button that turned into "Delete" is refused, and so is a list of actions. A like needs only its action word,
-because its label counts the others. `asked` works for a tap on a control with a readable
-name, never for a long press, an install, a permission or a plain "OK", and not to send
-from a screen that shows an amount of money. The phone cannot check what the person said.
+Bruno, a button that turned into "Delete" is refused, and so is a list of actions. A like
+needs only its action word, because its label counts the others. `asked` works for a tap on
+a control with a readable name, never for a long press, an install, a permission or a plain
+"OK". On a screen that shows an amount of money it works only for a like. The phone cannot
+check what the person said.
 
 Otherwise `needs_confirmation` returns the control's `label`, the `app` and a `confirmId`.
 Ask the person. After a yes to that exact action, repeat the call with

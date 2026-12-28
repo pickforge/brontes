@@ -24,15 +24,22 @@ class GuardTest {
     @Test fun aRequestCoversOnlyTheActionItNames() {
         assertTrue(Guard.covers("like", "Like video. 638.6K likes", "Shoes from $ 50"))
         assertTrue(Guard.covers("Excluir conversa", "Excluir conversa", "Ana"))
+        assertTrue(Guard.covers("like", "Like this post", ""))
+        assertTrue(Guard.covers("Like", "Like Ana's comment, 12 likes", ""))
+        assertTrue(Guard.covers("Like", "Like comment", ""))
+        assertTrue(Guard.covers("Like video. 999.9K likes", "Like video. 1M likes", ""))
         assertTrue(Guard.covers("Follow Ana", "Follow Ana", "12 followers"))
         for ((asked, label) in listOf(
-            "like" to "Delete", "like" to "Like and share", "" to "Send", "ok" to "OK", "send" to "",
+            "like" to "Delete", "like" to "Like and share", "like" to "Like this and post", "Like" to "Like & comment", "Like Ana's post" to "Like Bruno's post", "Call 555-0100" to "Call 911", "Enviar para @ana1" to "Enviar para @bruno2", "Excluir 2 fotos" to "Excluir 20 fotos", "" to "Send", "ok" to "OK", "send" to "",
             "Send to Ana" to "Send to Bruno", "Excluir conversa" to "Excluir todas as conversas",
             "Send to Bruno" to "Send to", "don't delete, just like" to "Delete", "like send delete" to "Like", "Allow" to "Allow", "Install" to "Install",
         )) assertFalse("$asked / $label", Guard.covers(asked, label, ""))
         assertFalse(Guard.covers("Enviar", "Enviar", "Enviar dinheiro\nAna"))
         assertFalse(Guard.covers("Send", "Send", "Amount\n€ 20"))
-        check(REFUSE_PAYMENT, "Enviar R$ 50 para Ana", "Send $20", "Send 20 USD")
+        assertFalse(Guard.covers("Enviar", "Enviar", "Valor\nR$\u00A050,00"))
+        assertFalse(Guard.covers("Enviar", "Enviar", "Pix\nPara Ana\n50,00"))
+        assertTrue(Guard.covers("Enviar", "Enviar", "Ana: me manda o pix?"))
+        check(REFUSE_PAYMENT, "Enviar R$ 50 para Ana", "Enviar R$\u00A050,00 para Ana", "Send 50$", "Enviar 50 dolares", "Send $20", "Send 20 USD", "Enviar 1 real para Ana", "Send 1 dollar")
         assertEquals(Guard.Deed.LIKE, Guard.deed("Like video. 638.6K likes"))
         assertEquals(null, Guard.deed("Read or add comments. 32 comments"))
     }

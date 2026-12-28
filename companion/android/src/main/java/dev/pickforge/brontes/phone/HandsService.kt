@@ -75,14 +75,12 @@ class HandsService : AccessibilityService() {
      */
     private fun awaitQuiet(timeoutMs: Long, ready: () -> Boolean = { true }): Boolean {
         val end = SystemClock.elapsedRealtime() + timeoutMs
-        synchronized(screen) {
-            while (true) {
-                val now = SystemClock.elapsedRealtime()
-                val quiet = lastChange + QUIET_MS - now
-                if (quiet <= 0 && ready()) return true
-                if (now >= end) return false
-                screen.wait(minOf(if (quiet > 0) quiet else ASK_AGAIN_MS, end - now).coerceAtLeast(1))
-            }
+        while (true) {
+            val now = SystemClock.elapsedRealtime()
+            val quiet = synchronized(screen) { lastChange } + QUIET_MS - now
+            if (quiet <= 0 && ready()) return true
+            if (now >= end) return false
+            synchronized(screen) { screen.wait(minOf(if (quiet > 0) quiet else ASK_AGAIN_MS, end - now).coerceAtLeast(1)) }
         }
     }
 
@@ -253,12 +251,12 @@ class HandsService : AccessibilityService() {
     fun type(session: String, text: String) {
         requireOpenScreen(session)
         val field = requirePlainField()
-        step(R.string.step_typing)
         val old = if (field.isShowingHintText) "" else field.text?.toString().orEmpty()
         val start = field.textSelectionStart.takeIf { it in 0..old.length } ?: old.length
         val end = field.textSelectionEnd.takeIf { it in start..old.length } ?: start
         val next = old.replaceRange(start, end, text)
         requireFree(session)
+        step(R.string.step_typing)
         val done = field.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next) },
@@ -287,10 +285,10 @@ class HandsService : AccessibilityService() {
         if (pkg == packageName) throw Refusal("protected_window", "Only the person can use the Brontes app.")
         if (blocked(pkg)) throw blockedApp(session)
         if (activity != null) intent.setClassName(pkg, if (activity.startsWith(".")) pkg + activity else activity)
-        step(getString(R.string.step_opening, label(pkg)))
         clearCache()
         val open = front()?.root?.packageName == pkg
         requireFree(session)
+        step(getString(R.string.step_opening, label(pkg)))
         try {
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Exception) {

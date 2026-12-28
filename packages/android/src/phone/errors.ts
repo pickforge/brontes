@@ -78,7 +78,7 @@ function confirmationNeeded(error: Record<string, unknown>): PhoneError {
   return new PhoneError(
     "needs_confirmation",
     `Ask the person before using ${control} in ${app || "this app"}. After a yes to exactly that, repeat with confirmed "${confirmId}".` +
-      (label === "" ? "" : " Only if their own request already named exactly this and you did not pass asked, repeat the tap with asked set to this label instead."),
+      (label === "" ? "" : " For a tap only: if their own request already named exactly this and you did not pass asked, repeat it with asked set to this label instead."),
     { label, app, confirmId },
   );
 }
