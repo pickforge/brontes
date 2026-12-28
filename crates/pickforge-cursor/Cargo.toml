@@ -16,7 +16,7 @@ name = "brontes-cursor"
 path = "src/main.rs"
 
 [dependencies]
-pickforge-ui-tokens = { git = "https://github.com/pickforge/pickforge-platform.git", rev = "de6515ae390f88021d3136a5f30310d479be7fc1" }
+pickforge-ui-tokens = { git = "https://github.com/pickforge/pickforge-platform.git", rev = "36bb78e9afbe92182a20b5077fa4f297e9b6c76b" }
 base64 = "0.22"
 flate2 = "1"
 
