@@ -1,0 +1,2 @@
+# The Rust tests compare this generated file byte by byte, so Windows keeps LF.
+packages/desktop-linux/src/cursor-images.ts text eol=lf

@@ -50,6 +50,9 @@ describe("desktop runtime layout", () => {
     const cursors = path.join(home, ".icons", "pickforge-brontes", "cursors");
     const outside = path.join(root, "outside-theme");
     fs.writeFileSync(outside, "keep");
+    // The last shape, under its last name, with the mark the viewer reads.
+    const last = fs.readFileSync(path.join(cursors, "zoom_out"));
+    expect([1, 2, 3, 4].map((x) => last.readUInt32LE(64 + (56 + x) * 4) >>> 24)).toEqual([3, 9, 7, 3]);
     fs.rmSync(path.join(cursors, "xterm"));
     fs.symlinkSync(outside, path.join(cursors, "xterm"));
     fs.rmSync(path.join(cursors, "hand2"));

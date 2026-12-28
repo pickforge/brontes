@@ -12,8 +12,8 @@ android {
         applicationId = "dev.pickforge.brontes.phone"
         minSdk = 34
         targetSdk = 37
-        versionCode = 5
-        versionName = "0.1.4"
+        versionCode = 6
+        versionName = "0.1.5"
     }
     if (store != null && passwordFile != null) {
         val release = signingConfigs.create("phoneRelease") {

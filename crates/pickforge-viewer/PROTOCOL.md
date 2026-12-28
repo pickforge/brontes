@@ -194,19 +194,23 @@ fails.
 - **Attention banner:** sits below the bar at the top of the image. Wraps up to three lines
   with an ellipsis if longer. Thumbnail mode omits the button because clicking the
   thumbnail expands it. Hidden while controlling.
+- **Cursor:** drawn by `pickforge-brontes-cursor` in the viewer window only. The agent's
+  kite has a dark core with a marble rim; the person in control has a marble core with a
+  dark rim. It fades in and out, leans and trails at speed, and blends between shapes.
 - **Agent cursor:** PiP, expanded and fullscreen views ease large pointer jumps over
   120–200 ms. New positions replace the current destination. A matching click snaps
   the overlay to its target. Human control follows the pointer directly. This effect
-  never adds input to the session or delays a command. To disable cursor motion
-  effects and click pulses, set `PICKFORGE_VIEWER_REDUCED_MOTION=1` before launching
-  the viewer.
-- **Click pulse:** ember ring expanding from 3 to 23 logical pixels and fading over 520 ms,
-  with a soft glow and an edge blur that grows as it fades. It is mapped through scale and
-  letterbox and clipped to the image. Shown in all modes; a new pulse replaces the active one.
+  never adds input to the session or delays a command. To still the cursor, set
+  `PICKFORGE_VIEWER_REDUCED_MOTION=1` before launching the viewer.
+- **Click pulse:** the cursor presses at the clicked session pixel, releases 90 ms later,
+  and an ember ring expands and fades over 520 ms. A pulse away from the cursor shows only
+  the ring. Reduced motion shows a short still ring.
 - **Cursor shape:** the overlay follows the session cursor. Lab sessions load the Brontes
-  cursor theme, whose images carry a shape mark. The viewer draws text and crosshair as
-  their own shapes, and link, pressed, busy, grab, grabbing and blocked as a small seal on
-  the arrow. Any other image shows the arrow. Reduced motion keeps the busy seal still.
+  cursor theme, whose images carry a shape mark. Any other image shows the arrow. Reduced
+  motion keeps the busy seal still.
+- **Mobile gestures:** the same kite acts out intent, tap, long press and swipe with its tip
+  on the touch point. It presses while touching, glides from the last gesture's point and
+  fades out at the end. Pinch keeps its two linked seals and focus its halo.
 - **Fullscreen:** handled by the viewer and reported via `mode`. Esc or Fullscreen exits it.
 - **Status text:** bottom-left corner shows `"Connecting"`, `"Session ended"`, or
   `"Stopping"`. Transient 4 s notices (when no host status is active) show

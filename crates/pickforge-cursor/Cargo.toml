@@ -1,0 +1,24 @@
+[package]
+name = "pickforge-brontes-cursor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The living Brontes cursor: geometry, motion and rasterizer"
+
+[lib]
+name = "pickforge_cursor"
+# The static library links into the Hyprland plugin.
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "brontes-cursor"
+path = "src/main.rs"
+
+[dependencies]
+pickforge-ui-tokens = { git = "https://github.com/pickforge/pickforge-platform.git", rev = "de6515ae390f88021d3136a5f30310d479be7fc1" }
+base64 = "0.22"
+flate2 = "1"
+
+[dev-dependencies]
+png = "0.18"

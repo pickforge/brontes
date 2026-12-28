@@ -4,7 +4,7 @@ import { CURSOR_SIZE, cursorHotspot, cursorPixels } from "./cursor-theme.js";
 
 const SIZE = CURSOR_SIZE;
 // The bitmap pads the shadow on every side.
-const HOT = cursorHotspot("arrow");
+const HOT = cursorHotspot("default");
 
 async function renderFormat(wire: X11Wire): Promise<{ opcode: number; format: number }> {
   const query = request(98, 16); // QueryExtension
@@ -48,7 +48,7 @@ export function cursorImage(pixmap: number, msb: boolean): Buffer {
   image.writeUInt16LE(SIZE, 12);
   image.writeUInt16LE(SIZE, 14);
   image[21] = 32;
-  const pixels = cursorPixels("arrow");
+  const pixels = cursorPixels("default");
   for (let i = 0; i < SIZE * SIZE; i++) {
     const pixel = pixels[i]!;
     if (msb) image.writeUInt32BE(pixel, 24 + i * 4);

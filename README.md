@@ -1146,6 +1146,9 @@ The Linux bundle includes the Rust integration CLI, the TypeScript lab and a pri
 | Package | Role |
 | --- | --- |
 | `crates/pickforge-cli` | Rust Flutter diagnostics, integration setup, and evidence recording |
+| `crates/pickforge-viewer` | Native live viewer |
+| `crates/pickforge-cursor` | The Brontes cursor's shapes, motion and images |
+| `integrations/hyprland` | [The same cursor for Hyprland desktops](integrations/hyprland/README.md) |
 | `packages/core` | Config, sessions, artifacts, manifests, process supervision |
 | `packages/desktop-linux` | Xvfb, VNC, window, input, and screenshot automation |
 | `packages/android` | AVD, emulator, ADB, UIAutomator, and logcat orchestration |

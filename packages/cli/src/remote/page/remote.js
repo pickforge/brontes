@@ -34,6 +34,7 @@ const els = {
   viewport: document.getElementById("viewport"),
   canvas: document.getElementById("screen"),
   cursor: document.getElementById("virtual-cursor"),
+  kite: document.querySelector("#virtual-cursor .kite"),
   pulse: document.getElementById("pulse-ring"),
   btnZoomReset: document.getElementById("btn-zoom-reset"),
   zoomLabel: document.getElementById("zoom-label"),
@@ -492,16 +493,39 @@ function updateVirtualCursor(drawW, drawH) {
   }
   const w = drawW || els.canvas.getBoundingClientRect().width;
   const h = drawH || els.canvas.getBoundingClientRect().height;
+  // A press that never got to play must not play as the kite appears.
+  if (els.cursor.hidden) els.kite.classList.remove("pressing");
   els.cursor.hidden = false;
-  els.cursor.style.left = `${(state.cursorX / state.screenW) * w}px`;
-  els.cursor.style.top = `${(state.cursorY / state.screenH) * h}px`;
+  els.cursor.style.translate = `${(state.cursorX / state.screenW) * w}px ${(state.cursorY / state.screenH) * h}px`;
 }
 
-function showPulse(sx, sy) {
+let leanTimer = null;
+let lastLeanAt = 0;
+
+// The tail drags behind the tip, by the same curve as crates/pickforge-cursor.
+function leanCursor(dx, dy) {
   if (prefersReducedMotion()) return;
+  const now = performance.now();
+  const seconds = Math.min(40, Math.max(8, now - lastLeanAt)) / 1000;
+  lastLeanAt = now;
+  const lean = 0.2 * Math.tanh((0.8 * dx - 0.6 * dy) / seconds / 2600);
+  els.kite.style.rotate = Math.abs(lean) < 0.02 ? "" : `${lean}rad`;
+  clearTimeout(leanTimer);
+  leanTimer = setTimeout(() => { els.kite.style.rotate = ""; }, 90);
+}
+
+function squeezeCursor() {
+  els.kite.classList.remove("pressing");
+  els.kite.getBoundingClientRect();
+  els.kite.classList.add("pressing");
+}
+
+function showPulse(sx, sy, button) {
+  if (state.t3Embed) return;
   const rect = els.canvas.getBoundingClientRect();
   els.pulse.style.left = `${(sx / state.screenW) * rect.width}px`;
   els.pulse.style.top = `${(sy / state.screenH) * rect.height}px`;
+  els.pulse.dataset.button = button === 1 ? "main" : "other";
   els.pulse.hidden = false;
   els.pulse.style.animation = "none";
   void els.pulse.offsetWidth;
@@ -1128,6 +1152,8 @@ function isInteractiveTarget(target) {
   return target instanceof Element && Boolean(target.closest("button, input, textarea, a"));
 }
 
+els.kite.addEventListener("animationend", () => els.kite.classList.remove("pressing"));
+
 els.stage.addEventListener("touchstart", (ev) => {
   if (isInteractiveTarget(ev.target)) return;
   ev.preventDefault();
@@ -1164,7 +1190,8 @@ els.stage.addEventListener("touchstart", (ev) => {
           ? { x: Math.round(state.cursorX), y: Math.round(state.cursorY) }
           : clientToSession(singleStart.x, singleStart.y);
         if (pos) {
-          showPulse(pos.x, pos.y);
+          showPulse(pos.x, pos.y, 3);
+          squeezeCursor();
           sendInput({ kind: "click", x: pos.x, y: pos.y, button: 3 });
         }
       }, 450);
@@ -1185,9 +1212,11 @@ function handleTwoFingerMove() {
 function applyControlDrag(t, dx, dy) {
   if (state.pointerMode === "trackpad") {
     const sens = 1.6 / state.zoom;
-    state.cursorX = Math.max(0, Math.min(state.screenW - 1, state.cursorX + dx * sens));
-    state.cursorY = Math.max(0, Math.min(state.screenH - 1, state.cursorY + dy * sens));
+    const { cursorX, cursorY } = state;
+    state.cursorX = Math.max(0, Math.min(state.screenW - 1, cursorX + dx * sens));
+    state.cursorY = Math.max(0, Math.min(state.screenH - 1, cursorY + dy * sens));
     updateVirtualCursor();
+    leanCursor(state.cursorX - cursorX, state.cursorY - cursorY);
     sendInput({ kind: "move", x: Math.round(state.cursorX), y: Math.round(state.cursorY) });
     return;
   }
@@ -1253,7 +1282,8 @@ els.stage.addEventListener("touchend", (ev) => {
       ? { x: Math.round(state.cursorX), y: Math.round(state.cursorY) }
       : clientToSession(singleStart.x, singleStart.y);
     if (pos) {
-      showPulse(pos.x, pos.y);
+      showPulse(pos.x, pos.y, 1);
+      squeezeCursor();
       sendInput({ kind: "click", x: pos.x, y: pos.y, button: 1 });
     }
   }
@@ -1355,7 +1385,7 @@ els.canvas.addEventListener("mousedown", (ev) => {
     return;
   }
   focusControlInput();
-  showPulse(pos.x, pos.y);
+  showPulse(pos.x, pos.y, button);
   const entry = {
     button,
     startClientX: ev.clientX,
