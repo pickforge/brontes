@@ -281,7 +281,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
 
     // --- Cursor ---
 
-    /** The cursor starts toward a point as soon as the agent knows it, while the checks still run. */
+    /** Sends the cursor toward the point that the agent will touch. */
     fun point(x: Int, y: Int, text: Boolean = false) {
         val done = CountDownLatch(1)
         landed = done

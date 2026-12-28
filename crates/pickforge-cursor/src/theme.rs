@@ -48,34 +48,35 @@ pub fn image(shape: Shape, size: usize, material: Material, time: f64) -> (Vec<u
     (pixels, side, hot)
 }
 
-/// One Xcursor file with every size.
-fn xcursor(shape: Shape, material: Material) -> Vec<u8> {
-    const IMAGE: u32 = 0xfffd_0002;
-    let mut chunks = Vec::new();
-    for size in SIZES {
-        let frames = match shape {
-            Shape::Busy if size <= 48 => 22,
-            Shape::Busy => 11,
-            _ => 1,
-        };
-        for i in 0..frames {
+const IMAGE: u32 = 0xfffd_0002;
+
+/// The Xcursor image chunks of one size, one per animation frame.
+fn chunks(shape: Shape, size: usize, material: Material) -> Vec<(u32, Vec<u8>)> {
+    let (frames, delay) = match shape {
+        Shape::Busy if size <= 48 => (22, (TURN * 1000.0) as u32 / 22),
+        Shape::Busy => (11, (TURN * 1000.0) as u32 / 11),
+        _ => (1, 0),
+    };
+    (0..frames)
+        .map(|i| {
             let (pixels, side, hot) = image(shape, size, material, TURN * i as f64 / frames as f64);
-            let delay = if frames > 1 {
-                (TURN * 1000.0) as u32 / frames
-            } else {
-                0
-            };
-            let (side, hot) = (side as u32, hot as u32);
-            let mut chunk = Vec::with_capacity(36 + pixels.len() * 4);
-            for v in [36, IMAGE, size as u32, 1, side, side, hot, hot, delay]
+            let (size, side, hot) = (size as u32, side as u32, hot as u32);
+            let chunk = [36, IMAGE, size, 1, side, side, hot, hot, delay]
                 .iter()
                 .chain(&pixels)
-            {
-                chunk.extend(v.to_le_bytes());
-            }
-            chunks.push((size as u32, chunk));
-        }
-    }
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            (size, chunk)
+        })
+        .collect()
+}
+
+/// One Xcursor file with every size.
+fn xcursor(shape: Shape, material: Material) -> Vec<u8> {
+    let chunks: Vec<_> = SIZES
+        .iter()
+        .flat_map(|&size| chunks(shape, size, material))
+        .collect();
     let mut out = b"Xcur".to_vec();
     for v in [16, 0x1_0000, chunks.len() as u32] {
         out.extend(v.to_le_bytes());

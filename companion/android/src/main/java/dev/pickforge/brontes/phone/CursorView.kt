@@ -4,14 +4,13 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.RuntimeShader
 import android.os.SystemClock
 import android.view.SurfaceControl
 import android.view.View
 import java.util.concurrent.CountDownLatch
 import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 
 /**
@@ -33,6 +32,7 @@ class CursorView(context: Context) : View(context) {
     private val corner = IntArray(2)
     private val points = FloatArray(2 * (TRAIL_PARTS + 1))
     private val rings = FloatArray(3 * CursorMotion.RINGS)
+    private val area = RectF()
     private var concealed = false
     private var landed: CountDownLatch? = null
     private val fade = Runnable {
@@ -136,32 +136,13 @@ class CursorView(context: Context) : View(context) {
         val strength = motion.trail()
 
         // The box that holds the kite with its shadow and blur, then the trail and the rings.
-        var left = tipX - REACH * scale
-        var top = tipY - REACH * scale
-        var right = tipX + REACH * scale
-        var bottom = tipY + REACH * scale
-        fun cover(x: Float, y: Float) {
-            left = min(left, x - REACH * scale)
-            top = min(top, y - REACH * scale)
-            right = max(right, x + REACH * scale)
-            bottom = max(bottom, y + REACH * scale)
-        }
+        area.set(tipX, tipY, tipX, tipY)
         if (strength > 0) {
-            for (i in 0..TRAIL_PARTS) {
-                val past = motion.past(t - CursorMotion.SHUTTER * i / TRAIL_PARTS)
-                // The beam leaves the middle of the kite, or the middle of the I-beam.
-                points[2 * i] = tipX + 7 * (1 - beam) * unit + (past.first - motion.x) * density
-                points[2 * i + 1] = tipY + 8 * (1 - beam) * unit + (past.second - motion.y) * density
-                cover(points[2 * i], points[2 * i + 1])
-            }
+            // The beam leaves the middle of the kite, or the middle of the I-beam.
+            placeTrail(t, tipX + 7 * (1 - beam) * unit, tipY + 8 * (1 - beam) * unit)
         }
-        for (i in 0 until CursorMotion.RINGS) {
-            val ring = motion.rings.getOrNull(i)
-            rings[3 * i] = (ring?.x ?: 0f) * density - corner[0]
-            rings[3 * i + 1] = (ring?.y ?: 0f) * density - corner[1]
-            rings[3 * i + 2] = if (ring == null) -1f else ((t - ring.start) / CursorMotion.RING).toFloat().coerceIn(0f, 1f)
-            if (ring != null) cover(rings[3 * i], rings[3 * i + 1])
-        }
+        placeRings(t)
+        area.inset(-REACH * scale, -REACH * scale)
 
         shader.setFloatUniform("hot", tipX, tipY)
         shader.setFloatUniform("scale", scale)
@@ -175,7 +156,28 @@ class CursorView(context: Context) : View(context) {
         shader.setFloatUniform("points", points)
         shader.setFloatUniform("rings", rings)
         shader.setFloatUniform("still", if (motion.still) 1f else 0f)
-        canvas.drawRect(left, top, right, bottom, paint)
+        canvas.drawRect(area, paint)
+    }
+
+    private fun placeTrail(t: Double, fromX: Float, fromY: Float) {
+        for (i in 0..TRAIL_PARTS) {
+            val past = motion.past(t - CursorMotion.SHUTTER * i / TRAIL_PARTS)
+            points[2 * i] = fromX + (past.first - motion.x) * density
+            points[2 * i + 1] = fromY + (past.second - motion.y) * density
+            area.union(points[2 * i], points[2 * i + 1])
+        }
+    }
+
+    private fun placeRings(t: Double) {
+        for (i in 0 until CursorMotion.RINGS) {
+            val ring = motion.rings.getOrNull(i)
+            rings[3 * i + 2] = -1f
+            if (ring == null) continue
+            rings[3 * i] = ring.x * density - corner[0]
+            rings[3 * i + 1] = ring.y * density - corner[1]
+            rings[3 * i + 2] = ((t - ring.start) / CursorMotion.RING).toFloat().coerceIn(0f, 1f)
+            area.union(rings[3 * i], rings[3 * i + 1])
+        }
     }
 
     private companion object {

@@ -7,55 +7,86 @@ set -euo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
 home=$HOME/.pickforge/cursor
-icons=${XDG_DATA_HOME:-$HOME/.local/share}/icons
+theme=${XDG_DATA_HOME:-$HOME/.local/share}/icons/Brontes
 hypr=${XDG_CONFIG_HOME:-$HOME/.config}/hypr
 line='require("hypr.brontes-cursor")'
 size=${XCURSOR_SIZE:-24}
 
 live() { [[ -n ${HYPRLAND_INSTANCE_SIGNATURE-} ]]; }
 
-if [[ ${1-} == --uninstall ]]; then
+ours() { grep -qs "The Brontes cursor by Pickforge" "$theme/index.theme"; }
+
+# Takes the plugin out of Hyprland and its config.
+remove_plugin() {
   if [[ -f $hypr/hyprland.lua ]] && grep -qxF "$line" "$hypr/hyprland.lua"; then
-    kept=$(grep -vxF "$line" "$hypr/hyprland.lua" || true)
-    printf '%s\n' "$kept" >"$hypr/hyprland.lua"
+    local config next
+    config=$(readlink -f "$hypr/hyprland.lua")
+    next=$(mktemp "$config.XXXXXX")
+    # 1 means that no other line is left. Anything above is a read error.
+    grep -vxF "$line" "$config" >"$next" || [[ $? == 1 ]] || { rm -f "$next"; return 1; }
+    chmod --reference="$config" "$next"
+    mv "$next" "$config"
   fi
-  rm -f "$hypr/brontes-cursor.lua"
+  if [[ -f $hypr/brontes-cursor.lua ]]; then
+    if cmp -s "$hypr/brontes-cursor.lua" "$home/brontes-cursor.lua"; then
+      rm "$hypr/brontes-cursor.lua"
+    else
+      mv "$hypr/brontes-cursor.lua" "$hypr/brontes-cursor.lua.bak.$(date +%s)"
+    fi
+  fi
   if live; then
     for plugin in "$home"/brontes-cursor-*.so; do
-      [[ -e $plugin ]] && hyprctl plugin unload "$plugin" || true
+      [[ ! -e $plugin ]] || hyprctl plugin unload "$plugin" >/dev/null || true
     done
+  fi
+  rm -f "$home"/brontes-cursor-*.so
+}
+
+if [[ ${1-} == --uninstall ]]; then
+  remove_plugin
+  if live; then
     hyprctl setcursor "$(cat "$home/previous-theme" 2>/dev/null || echo default)" "$size"
   fi
-  rm -rf "$icons/Brontes" "$home"
+  if ours; then rm -r "$theme"; fi
+  rm -rf "$home"
   echo "The Brontes cursor is gone. Apps opened before may keep it until they restart."
   exit
 fi
 
-[[ -f $hypr/hyprland.lua ]] || { echo "No $hypr/hyprland.lua. See the README for other setups." >&2; exit 1; }
+if [[ -e $theme ]] && ! ours; then
+  echo "$theme is another theme. Move it away first." >&2
+  exit 1
+fi
+if [[ ${1-} != --theme-only && ! -f $hypr/hyprland.lua ]]; then
+  echo "No $hypr/hyprland.lua. Use --theme-only for other setups." >&2
+  exit 1
+fi
 
 make -C "$here" engine
 engine=$here/build/engine/release
-mkdir -p "$home" "$icons"
+mkdir -p "$home"
 if [[ ! -e $home/previous-theme ]]; then
   { gsettings get org.gnome.desktop.interface cursor-theme 2>/dev/null || echo default; } | tr -d "'" >"$home/previous-theme"
 fi
-"$engine/brontes-cursor" theme "$icons/Brontes"
+"$engine/brontes-cursor" theme "$theme"
 cp "$here/install.sh" "$home/"
 
 if [[ ${1-} == --theme-only ]]; then
-  live && hyprctl setcursor Brontes "$size"
+  remove_plugin
+  if live; then hyprctl setcursor Brontes "$size"; fi
   echo "Set XCURSOR_THEME=Brontes for your session to keep it."
   exit
 fi
 
-cp "$here/build.sh" "$here/plugin.cpp" "$here/../../crates/pickforge-cursor/include/brontes_cursor.h" "$engine/libpickforge_cursor.a" "$home/"
+cp "$here/build.sh" "$here/plugin.cpp" "$here/brontes-cursor.lua" "$here/../../crates/pickforge-cursor/include/brontes_cursor.h" "$engine/libpickforge_cursor.a" "$home/"
 "$home/build.sh"
 
 # Keep options that the user changed.
 [[ -e $hypr/brontes-cursor.lua ]] || cp "$here/brontes-cursor.lua" "$hypr/"
 if ! grep -qxF "$line" "$hypr/hyprland.lua"; then
   cp "$hypr/hyprland.lua" "$hypr/hyprland.lua.bak.$(date +%s)"
-  printf '\n%s\n' "$line" >>"$hypr/hyprland.lua"
+  [[ -z $(tail -c 1 "$hypr/hyprland.lua") ]] || echo >>"$hypr/hyprland.lua"
+  echo "$line" >>"$hypr/hyprland.lua"
 fi
 if live; then
   hyprctl reload

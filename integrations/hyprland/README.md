@@ -25,7 +25,7 @@ the new shapes when they restart.
 | Command | Result |
 | --- | --- |
 | `install.sh --theme-only` | Still images, no plugin |
-| `~/.pickforge/cursor/install.sh --uninstall` | Removes everything and restores your last theme |
+| `~/.pickforge/cursor/install.sh --uninstall` | Removes it and restores your last theme. Options you changed stay in a backup |
 
 After a Hyprland update the plugin builds itself again in the background. Until it is ready, and if
 the build fails, you see the theme's still images. The log is in `~/.pickforge/cursor/build.log`.

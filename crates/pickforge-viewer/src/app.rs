@@ -2514,6 +2514,19 @@ impl App {
         ))
     }
 
+    fn is_halted(&self) -> bool {
+        self.ended || self.control.is_paused()
+    }
+
+    /// The agent's hotspot and how long ago it moved there, while the name shows.
+    fn cursor_badge(&self, now: Instant) -> Option<((f64, f64), Duration)> {
+        self.cursor_hot(now)
+            .and(self.sprite.hot())
+            .zip(self.cursor_moved)
+            .filter(|_| !self.controller.controlling())
+            .map(|(hot, at)| (hot, now.saturating_duration_since(at)))
+    }
+
     /// Feeds the sprite and repaints it. True while it needs more frames.
     fn sync_cursor(&mut self, now: Instant) -> bool {
         if let Some(click) = &mut self.click {
@@ -2523,12 +2536,8 @@ impl App {
             }
         }
         let old = self.sprite.drawn();
-        if self.image.is_empty()
-            || self.user_hidden
-            || self.banner.is_some()
-            || self.ended
-            || self.control.is_paused()
-        {
+        let covered = self.user_hidden || self.banner.is_some();
+        if self.image.is_empty() || covered || self.is_halted() {
             self.sprite.clear();
             self.damage_rows(old.y, old.bottom());
             return false;
@@ -2730,12 +2739,7 @@ impl App {
         let border_status = self.thumbnail_border();
         let hover_t = self.hover_anim.value;
         let m = self.metrics;
-        let badge = self
-            .cursor_hot(now)
-            .and(self.sprite.hot())
-            .zip(self.cursor_moved)
-            .filter(|_| !self.controller.controlling())
-            .map(|(hot, at)| (hot, now.saturating_duration_since(at)));
+        let badge = self.cursor_badge(now);
         let gutter = self.control_gutter();
         let hold = gutter.and_then(|_| self.controller.hold_display(now));
         let focus_ring = self.focus_rect();

@@ -14,8 +14,16 @@ commit=$(printf '#include <hyprland/src/version.h>\nGIT_COMMIT_HASH\n' |
 # Never hide symbols: Hyprland's globals are inline, so a hidden copy is null.
 c++ -shared -fPIC -O2 -std=c++2c -I. $(pkg-config --cflags hyprland) \
   plugin.cpp libpickforge_cursor.a -Wl,--exclude-libs,ALL -o new.so
-rm -f brontes-cursor-*.so
 mv new.so "brontes-cursor-$commit.so"
+
+# After an update, the running session still needs the plugin it has loaded.
+running=${HYPRLAND_INSTANCE_SIGNATURE-}
+for plugin in brontes-cursor-*.so; do
+  case $plugin in
+    "brontes-cursor-$commit.so" | "brontes-cursor-${running%%_*}.so") ;;
+    *) rm -f "$plugin" ;;
+  esac
+done
 
 if [[ ${1-} == --reload && ${HYPRLAND_INSTANCE_SIGNATURE-} == "$commit"_* ]]; then
   hyprctl reload

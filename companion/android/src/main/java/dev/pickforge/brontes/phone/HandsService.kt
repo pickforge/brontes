@@ -340,10 +340,11 @@ class HandsService : AccessibilityService() {
 
     fun tap(session: String, x: Int, y: Int, confirmed: String?, asked: String) {
         overlay.point(x, y)
+        // Before the checks, so the target cannot change between them and the tap.
+        overlay.awaitCursor()
         requireOpenScreen(session)
         val target = reach(x, y)
         permit(session, target, "tap", confirmed, asked)
-        overlay.awaitCursor()
         requireFree(session)
         step(tapping(target.label))
         stroke(session, x, y, x, y, TAP_MS)
@@ -364,12 +365,12 @@ class HandsService : AccessibilityService() {
 
     fun swipe(session: String, from: Pair<Int, Int>, to: Pair<Int, Int>, durationMs: Long, confirmed: String?) {
         overlay.point(from.first, from.second)
+        overlay.awaitCursor()
         requireOpenScreen(session)
         val target = reach(from.first, from.second)
         val slop = 3 * ViewConfiguration.get(this).scaledTouchSlop
         val action = Guard.gesture(to.first - from.first, to.second - from.second, slop, durationMs, target.inList, target.keeps(to))
         permit(session, target, action, confirmed)
-        overlay.awaitCursor()
         requireFree(session)
         step(R.string.step_browsing)
         stroke(session, from.first, from.second, to.first, to.second, durationMs)

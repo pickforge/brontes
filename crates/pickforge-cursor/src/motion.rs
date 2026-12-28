@@ -296,36 +296,9 @@ impl Cursor {
         self.options.trail * t * t * (3.0 - 2.0 * t) * self.shown.value * calm
     }
 
-    /// Moves everything to `t` and says what the caller has to do.
-    pub fn advance(&mut self, t: f64) -> Step {
-        let dt = (t - self.now).clamp(0.0, STEP_MAX) as f32;
-        self.now = t;
-        self.rings.retain(|r| t - r.start < RING);
-
-        let past = self.past(t - SHUTTER / 2.0);
-        let v = (
-            ((self.pos.0 - past.0) / (SHUTTER / 2.0)) as f32,
-            ((self.pos.1 - past.1) / (SHUTTER / 2.0)) as f32,
-        );
-        let shaking = t - self.shaken < SHAKE_HOLD;
-        self.zoom.target = if shaking { SHAKE_ZOOM } else { 1.0 };
-        // The tail drags behind the tip. Its direction is (0.6, 0.8).
-        self.lean.target = if shaking {
-            0.0
-        } else {
-            let lean = LEAN_MAX * ((0.8 * v.0 - 0.6 * v.1) / 2600.0).tanh();
-            // Slow, exact work keeps the cursor still.
-            if lean.abs() < 0.02 {
-                0.0
-            } else {
-                lean
-            }
-        };
-
+    /// True while a spring moves. Reduced motion jumps to the end.
+    fn step_springs(&mut self, dt: f32) -> bool {
         let reduced = self.options.reduced_motion;
-        if reduced {
-            self.lean.target = 0.0;
-        }
         let mut moving = false;
         let all = self.bodies.iter_mut().chain(&mut self.seals).chain([
             &mut self.lean,
@@ -343,6 +316,36 @@ impl Cursor {
                 moving |= s.settle(EPS);
             }
         }
+        moving
+    }
+
+    /// The tail drags behind the tip. Its direction is (0.6, 0.8).
+    fn tilt(&self) -> f32 {
+        let past = self.past(self.now - SHUTTER / 2.0);
+        let v = (
+            ((self.pos.0 - past.0) / (SHUTTER / 2.0)) as f32,
+            ((self.pos.1 - past.1) / (SHUTTER / 2.0)) as f32,
+        );
+        let lean = LEAN_MAX * ((0.8 * v.0 - 0.6 * v.1) / 2600.0).tanh();
+        // Slow, exact work keeps the cursor still.
+        if lean.abs() < 0.02 {
+            0.0
+        } else {
+            lean
+        }
+    }
+
+    /// Moves everything to `t` and says what the caller has to do.
+    pub fn advance(&mut self, t: f64) -> Step {
+        let dt = (t - self.now).clamp(0.0, STEP_MAX) as f32;
+        self.now = t;
+        self.rings.retain(|r| t - r.start < RING);
+
+        let reduced = self.options.reduced_motion;
+        let shaking = t - self.shaken < SHAKE_HOLD;
+        self.zoom.target = if shaking { SHAKE_ZOOM } else { 1.0 };
+        self.lean.target = if shaking || reduced { 0.0 } else { self.tilt() };
+        let moving = self.step_springs(dt);
         let busy =
             self.seals[Seal::Busy as usize].value > 0.0 && !reduced && self.shown.target > 0.0;
         let paint = moving || busy || !self.rings.is_empty() || self.trail_strength() > 0.0;

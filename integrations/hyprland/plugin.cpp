@@ -19,6 +19,8 @@
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/pointer/cursor/CursorManager.hpp>
+#include <hyprland/src/managers/SeatManager.hpp>
+#include <hyprland/src/protocols/CursorShape.hpp>
 #include <hyprland/src/protocols/core/Compositor.hpp>
 #include <hyprland/src/protocols/core/Seat.hpp>
 #include <hyprland/src/render/Renderer.hpp>
@@ -89,6 +91,13 @@ namespace {
             m_moved      = events.input.mouse.move.listen([this](Vector2D, Event::SCallbackInfo&) { wake(); });
             m_button     = events.input.mouse.button.listen([this](IPointer::SButtonEvent e, Event::SCallbackInfo&) { onButton(e); });
             m_frame      = events.render.preChecks.listen([this](PHLMONITOR monitor) { onFrame(monitor); });
+            // A new request replaces the surface that this plugin followed.
+            const auto RENEW = [this] {
+                if (!watched())
+                    unwatch();
+            };
+            m_requested = g_pSeatManager->m_events.setCursor.listen([RENEW](const CSeatManager::SSetCursorEvent&) { RENEW(); });
+            m_named     = PROTO::cursorShape->m_events.setShape.listen([RENEW](const CCursorShapeProtocol::SSetShapeEvent&) { RENEW(); });
             m_reloaded   = events.config.reloaded.listen([this] {
                 brontes_cursor_configure(m_cursor, config());
                 repaint();
@@ -141,14 +150,12 @@ namespace {
                 m_themed = shape >= 0;
                 take(shape);
             } else if (const auto SURFACE = image.surface.lock()) {
-                const auto SHAPE = m_themed ? surfaceShape(SURFACE->resource()) : -1;
-                if (SHAPE < 0) {
+                if (!m_themed || surfaceShape(SURFACE->resource()) < 0) {
                     take(-1);
                     return;
                 }
-                // Not here: Hyprland is still busy with this surface.
                 watch(SURFACE);
-                later([this, SHAPE] { rename(SHAPE); });
+                nextFrame(PENDING_LOOK);
             } else {
                 m_active = false;
                 m_blank  = true;
@@ -220,29 +227,38 @@ namespace {
                 return;
             unwatch();
             m_resource = surface->resource();
-            m_commit   = surface->resource()->m_events.commit.listen([this] {
-                const auto SURFACE = watched();
-                if (!SURFACE)
-                    return;
-                const auto SHAPE = surfaceShape(SURFACE->resource());
-                later([this, SHAPE] {
-                    if (SHAPE >= 0)
-                        rename(SHAPE);
-                    else if (const auto SURFACE = watched())
-                        giveBack(SURFACE);
-                });
-            });
-            m_destroy  = surface->m_events.destroy.listen([this] {
-                later([this] {
-                    unwatch();
-                    auto& client = clientCursor(*g_pInputManager);
-                    if (client.wlSurface->exists())
-                        return;
-                    client.name.clear();
-                    if (clientCursorShown(*g_pInputManager))
-                        g_pHyprRenderer->setCursorSurface(nullptr, 0, 0);
-                });
-            });
+            m_commit   = m_resource->m_events.commit.listen([this] { nextFrame(PENDING_LOOK); });
+            m_destroy  = m_resource->m_events.destroy.listen([this] { nextFrame(PENDING_GONE); });
+        }
+
+        // Hyprland is still busy with the surface when it reports a change, so the
+        // answer waits for the next frame. Hyprland's own queue would not do: it can
+        // run a call after it unloaded the plugin.
+        enum ePending : uint8_t {
+            PENDING_NONE = 0,
+            PENDING_LOOK,
+            PENDING_GONE,
+        };
+
+        void nextFrame(ePending what) {
+            m_pending = what;
+            if (const auto MONITOR = monitor())
+                schedule(MONITOR);
+        }
+
+        void resolve() {
+            const auto WHAT = std::exchange(m_pending, PENDING_NONE);
+            if (WHAT == PENDING_GONE) {
+                unwatch();
+                clientCursor(*g_pInputManager).name.clear();
+                if (clientCursorShown(*g_pInputManager))
+                    g_pHyprRenderer->setCursorSurface(nullptr, 0, 0);
+            } else if (const auto SURFACE = watched(); SURFACE && WHAT == PENDING_LOOK) {
+                if (const auto SHAPE = surfaceShape(SURFACE->resource()); SHAPE >= 0)
+                    rename(SHAPE);
+                else
+                    giveBack(SURFACE);
+            }
         }
 
         // The watched surface, while it is still the client's cursor.
@@ -258,11 +274,7 @@ namespace {
             m_commit.reset();
             m_destroy.reset();
             m_resource.reset();
-        }
-
-        // A listener must not remove itself while it runs.
-        void later(std::function<void()> run) {
-            m_later = g_pEventLoopManager->doLaterLock(run);
+            m_pending = PENDING_NONE;
         }
 
         void onButton(const IPointer::SButtonEvent& e) {
@@ -321,6 +333,8 @@ namespace {
         }
 
         void onFrame(PHLMONITOR frame) {
+            if (m_pending != PENDING_NONE)
+                resolve();
             if (!m_active || !m_awake || frame != monitor())
                 return;
 
@@ -354,7 +368,7 @@ namespace {
             const double HOT  = SIDE / 2.0;
 
             m_pixels.resize(SIDE * SIDE);
-            if (!brontes_cursor_paint(m_cursor, m_pixels.data(), SIDE, SIDE, HOT, HOT, SCALE))
+            if (!brontes_cursor_paint(m_cursor, m_pixels.data(), SIDE, SCALE))
                 return;
 
             m_scale  = monitor->m_scale;
@@ -389,10 +403,10 @@ namespace {
         // Hyprland's own images come from the theme.
         bool                              m_themed = false;
         WP<CWLSurfaceResource>            m_resource;
+        ePending                          m_pending = PENDING_NONE;
         SP<CEventLoopTimer>               m_timer;
-        UP<SEventLoopDoLaterLock>         m_later;
         CHyprSignalListener               m_commit, m_destroy;
-        CHyprSignalListener               m_changed, m_moved, m_button, m_frame, m_reloaded, m_layout;
+        CHyprSignalListener               m_changed, m_moved, m_button, m_frame, m_reloaded, m_layout, m_requested, m_named;
     };
 
     UP<CLivingCursor> g_cursor;

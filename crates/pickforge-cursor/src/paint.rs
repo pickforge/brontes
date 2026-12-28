@@ -232,17 +232,9 @@ impl Painter {
         rings(cursor, &mut canvas, hot, scale, vignette);
         if cursor.shown.value > 0.0 {
             let bodies = Bodies::of(cursor);
-            let pose = Pose::of(cursor, scale);
-            trail(
-                cursor,
-                &pose,
-                &mut canvas,
-                &mut self.beam,
-                hot,
-                scale,
-                vignette,
-            );
-            head(cursor, &bodies, &pose, &mut canvas, hot, scale);
+            let pose = Pose::of(cursor, hot, scale);
+            trail(cursor, &pose, &mut canvas, &mut self.beam, vignette);
+            head(cursor, &bodies, &pose, &mut canvas);
         }
         for (pixel, out) in self.buf.iter().zip(out.iter_mut()) {
             *out = if pixel[3] <= 0.0 {
@@ -255,8 +247,11 @@ impl Painter {
     }
 }
 
-/// From screen offsets to shape units.
+/// Where the cursor is in the image, and from there to shape units.
 struct Pose {
+    hot: (f32, f32),
+    /// Pixels per logical pixel.
+    scale: f32,
     sin: f32,
     cos: f32,
     /// Units per pixel.
@@ -264,7 +259,7 @@ struct Pose {
 }
 
 impl Pose {
-    fn of(cursor: &Cursor, scale: f32) -> Pose {
+    fn of(cursor: &Cursor, hot: (f32, f32), scale: f32) -> Pose {
         let kite = cursor.bodies[Body::Kite as usize].value.clamp(0.0, 1.0);
         let shown = cursor.shown.value;
         let zoom = cursor.options.size
@@ -273,6 +268,8 @@ impl Pose {
             * (0.72 + 0.28 * shown);
         let (sin, cos) = (cursor.lean.value * kite).sin_cos();
         Pose {
+            hot,
+            scale,
             sin,
             cos,
             inverse: 1.0 / (scale * zoom).max(0.01),
@@ -295,10 +292,9 @@ fn trail(
     pose: &Pose,
     canvas: &mut Canvas,
     beam: &mut Vec<[f32; 2]>,
-    hot: (f32, f32),
-    scale: f32,
     vignette: impl Fn(f32, f32) -> f32,
 ) {
+    let (hot, scale) = (pose.hot, pose.scale);
     let strength = cursor.trail_strength();
     if strength <= 0.0 {
         return;
@@ -363,14 +359,14 @@ fn trail(
     });
 }
 
-fn head(
-    cursor: &Cursor,
-    bodies: &Bodies,
-    pose: &Pose,
-    canvas: &mut Canvas,
-    hot: (f32, f32),
-    scale: f32,
-) {
+/// `base` turned toward the light, or away from it when `lit` is negative.
+#[inline]
+fn relief(base: Rgb, light: Rgb, dark: Rgb, lit: f32) -> Rgb {
+    mix(base, if lit > 0.0 { light } else { dark }, lit.abs())
+}
+
+fn head(cursor: &Cursor, bodies: &Bodies, pose: &Pose, canvas: &mut Canvas) {
+    let (hot, scale) = (pose.hot, pose.scale);
     let shown = cursor.shown.value.clamp(0.0, 1.0);
     let unit = 1.0 / pose.inverse;
     let look = colors(cursor.options.material);
@@ -438,15 +434,8 @@ fn head(
                 // The light comes from the upper left, as on the busts.
                 let (gx, gy) = (bodies.at(u + 0.4, v) - d, bodies.at(u, v + 0.4) - d);
                 let lit = (-(0.5 * gx + 0.866 * gy) / 0.4).clamp(-1.0, 1.0);
-                let tone = |base: Rgb, light: Rgb, dark: Rgb, amount: f32| {
-                    if lit > 0.0 {
-                        mix(base, light, lit * amount)
-                    } else {
-                        mix(base, dark, -lit * amount)
-                    }
-                };
                 let rim = mix(
-                    tone(look.rim, look.rim_lit, look.rim_dim, 1.0),
+                    relief(look.rim, look.rim_lit, look.rim_dim, lit),
                     EMBER,
                     0.5 * glow,
                 );
@@ -455,7 +444,7 @@ fn head(
                 let core = cover(inner * unit, soft);
                 if core > 0.0 {
                     let bevel = (1.0 + inner / 3.2).clamp(0.0, 1.0);
-                    let base = tone(look.core, look.core_lit, look.core_dim, bevel);
+                    let base = relief(look.core, look.core_lit, look.core_dim, lit * bevel);
                     over(
                         pixel,
                         mix(base, mix(EMBER, heart, glow * glow), glow.powf(0.8)),

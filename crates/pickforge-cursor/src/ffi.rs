@@ -1,5 +1,10 @@
 //! The C API for the Hyprland plugin. See `include/brontes_cursor.h`.
 //! A panic never crosses into the compositor: the call does nothing instead.
+//!
+//! # Safety
+//! Each `handle` is null or comes from `brontes_cursor_new`, was not freed, and is
+//! used from one thread.
+#![allow(clippy::missing_safety_doc)]
 
 use crate::{mark, Button, Cursor, Material, Options, Painter, Shape, Step};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -43,9 +48,7 @@ impl From<Config> for Options {
     }
 }
 
-fn with<T>(handle: *mut Handle, or: T, body: impl FnOnce(&mut Handle) -> T) -> T {
-    // SAFETY: the caller passes a live handle from `brontes_cursor_new` and
-    // uses it from one thread.
+unsafe fn with<T>(handle: *mut Handle, or: T, body: impl FnOnce(&mut Handle) -> T) -> T {
     let Some(handle) = (unsafe { handle.as_mut() }) else {
         return or;
     };
@@ -73,8 +76,8 @@ pub unsafe extern "C" fn brontes_cursor_free(handle: *mut Handle) {
 }
 
 #[no_mangle]
-pub extern "C" fn brontes_cursor_configure(handle: *mut Handle, config: Config) {
-    with(handle, (), |h| h.cursor.options = config.into());
+pub unsafe extern "C" fn brontes_cursor_configure(handle: *mut Handle, config: Config) {
+    unsafe { with(handle, (), |h| h.cursor.options = config.into()) };
 }
 
 /// The shape of a theme image, or -1 for any other image.
@@ -115,80 +118,84 @@ pub unsafe extern "C" fn brontes_cursor_name(id: u8, out: *mut u8, len: usize) -
 
 /// `snap` shows the shape at once. An unknown id shows the arrow.
 #[no_mangle]
-pub extern "C" fn brontes_cursor_shape(handle: *mut Handle, id: u8, snap: bool) {
+pub unsafe extern "C" fn brontes_cursor_shape(handle: *mut Handle, id: u8, snap: bool) {
     let shape = Shape::from_id(id).unwrap_or_default();
-    with(handle, (), |h| {
-        if snap {
-            h.cursor.snap_shape(shape)
-        } else {
-            h.cursor.set_shape(shape)
-        }
-    });
+    unsafe {
+        with(handle, (), |h| {
+            if snap {
+                h.cursor.snap_shape(shape)
+            } else {
+                h.cursor.set_shape(shape)
+            }
+        })
+    };
 }
 
 /// Logical pixels and seconds on any steady clock.
 #[no_mangle]
-pub extern "C" fn brontes_cursor_move(handle: *mut Handle, x: f64, y: f64, t: f64) {
-    with(handle, (), |h| h.cursor.move_to(x, y, t));
+pub unsafe extern "C" fn brontes_cursor_move(handle: *mut Handle, x: f64, y: f64, t: f64) {
+    unsafe { with(handle, (), |h| h.cursor.move_to(x, y, t)) };
 }
 
 #[no_mangle]
-pub extern "C" fn brontes_cursor_warp(handle: *mut Handle, x: f64, y: f64) {
-    with(handle, (), |h| h.cursor.warp_to(x, y));
+pub unsafe extern "C" fn brontes_cursor_warp(handle: *mut Handle, x: f64, y: f64) {
+    unsafe { with(handle, (), |h| h.cursor.warp_to(x, y)) };
 }
 
 #[no_mangle]
-pub extern "C" fn brontes_cursor_press(handle: *mut Handle, main: bool, t: f64) {
-    with(handle, (), |h| {
-        h.cursor
-            .press(if main { Button::Main } else { Button::Other }, t)
-    });
+pub unsafe extern "C" fn brontes_cursor_press(handle: *mut Handle, main: bool, t: f64) {
+    unsafe {
+        with(handle, (), |h| {
+            h.cursor
+                .press(if main { Button::Main } else { Button::Other }, t)
+        })
+    };
 }
 
 #[no_mangle]
-pub extern "C" fn brontes_cursor_release(handle: *mut Handle) {
-    with(handle, (), |h| h.cursor.release());
+pub unsafe extern "C" fn brontes_cursor_release(handle: *mut Handle) {
+    unsafe { with(handle, (), |h| h.cursor.release()) };
 }
 
 /// Starts from nothing and fades in.
 #[no_mangle]
-pub extern "C" fn brontes_cursor_appear(handle: *mut Handle) {
-    with(handle, (), |h| {
-        h.cursor.reset_hidden();
-        h.cursor.show();
-    });
+pub unsafe extern "C" fn brontes_cursor_appear(handle: *mut Handle) {
+    unsafe {
+        with(handle, (), |h| {
+            h.cursor.reset_hidden();
+            h.cursor.show();
+        })
+    };
 }
 
 /// 0 rest, 1 call again next frame, 2 paint and call again next frame.
 #[no_mangle]
-pub extern "C" fn brontes_cursor_advance(handle: *mut Handle, t: f64) -> u8 {
-    with(handle, Step::Rest as u8, |h| h.cursor.advance(t) as u8)
+pub unsafe extern "C" fn brontes_cursor_advance(handle: *mut Handle, t: f64) -> u8 {
+    unsafe { with(handle, Step::Rest as u8, |h| h.cursor.advance(t) as u8) }
 }
 
-/// Paints premultiplied ARGB. False when nothing was painted.
+/// Paints a square of premultiplied ARGB with the hotspot in its middle.
+/// False when nothing was painted.
 ///
 /// # Safety
-/// `out` points to `width * height` writable values.
+/// `out` points to `side * side` writable values.
 #[no_mangle]
 pub unsafe extern "C" fn brontes_cursor_paint(
     handle: *mut Handle,
     out: *mut u32,
-    width: usize,
-    height: usize,
-    hot_x: f32,
-    hot_y: f32,
+    side: usize,
     scale: f32,
 ) -> bool {
-    let Some(len) = width
-        .checked_mul(height)
-        .filter(|n| *n <= 4096 * 4096 && !out.is_null())
-    else {
+    if out.is_null() || side > 4096 {
         return false;
-    };
-    let out = unsafe { std::slice::from_raw_parts_mut(out, len) };
-    with(handle, false, |h| {
-        h.painter
-            .paint(&h.cursor, out, (width, height), (hot_x, hot_y), scale);
-        true
-    })
+    }
+    let out = unsafe { std::slice::from_raw_parts_mut(out, side * side) };
+    let hot = side as f32 / 2.0;
+    unsafe {
+        with(handle, false, |h| {
+            h.painter
+                .paint(&h.cursor, out, (side, side), (hot, hot), scale);
+            true
+        })
+    }
 }

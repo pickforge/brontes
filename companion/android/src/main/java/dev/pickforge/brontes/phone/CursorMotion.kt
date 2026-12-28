@@ -199,6 +199,15 @@ class CursorMotion {
         return t * t * (3 - 2 * t) * shown.value
     }
 
+    /** The tail drags behind the tip. Its direction is (0.6, 0.8). Slow, exact work stays still. */
+    private fun tilt(): Float {
+        val past = past(now - SHUTTER / 2)
+        val vx = (x - past.first) / (SHUTTER / 2).toFloat()
+        val vy = (y - past.second) / (SHUTTER / 2).toFloat()
+        val tilt = LEAN_MAX * tanh((0.8f * vx - 0.6f * vy) / 2600f)
+        return if (still || kotlin.math.abs(tilt) < 0.02f) 0f else tilt
+    }
+
     /** Moves everything to [t]. False when nothing changes until the next event. */
     fun advance(t: Double): Boolean {
         val dt = (t - now).coerceIn(0.0, STEP_MAX).toFloat()
@@ -210,19 +219,15 @@ class CursorMotion {
         }
         rings.removeAll { t - it.start >= RING }
 
-        val past = past(t - SHUTTER / 2)
-        val vx = (x - past.first) / (SHUTTER / 2).toFloat()
-        val vy = (y - past.second) / (SHUTTER / 2).toFloat()
-        // The tail drags behind the tip. Its direction is (0.6, 0.8). Slow, exact work stays still.
-        val tilt = LEAN_MAX * tanh((0.8f * vx - 0.6f * vy) / 2600f)
-        lean.to(if (still || kotlin.math.abs(tilt) < 0.02f) 0f else tilt)
+        lean.to(tilt())
         var moving = false
         for (spring in listOf(beam, lean, press, heat, shown)) {
             if (still) spring.snap() else spring.step(dt)
             moving = moving || spring.moving
         }
         // The last frame of a trail is one without it, so it runs until the past has caught up.
-        return moving || glide != null || rings.isNotEmpty() || (!still && travel() > 0f)
+        val trailing = !still && travel() > 0f
+        return moving || trailing || glide != null || rings.isNotEmpty()
     }
 
     companion object {

@@ -38,8 +38,8 @@ void           brontes_cursor_release(BrontesCursor*);
 void           brontes_cursor_appear(BrontesCursor*);
 // REST: nothing until the next event. WAIT: call again next frame. PAINT: paint, then call again.
 uint8_t        brontes_cursor_advance(BrontesCursor*, double t);
-// Premultiplied ARGB, width * height values.
-bool           brontes_cursor_paint(BrontesCursor*, uint32_t* out, size_t width, size_t height, float hot_x, float hot_y, float scale);
+// A square of side * side premultiplied ARGB values with the hotspot in its middle.
+bool           brontes_cursor_paint(BrontesCursor*, uint32_t* out, size_t side, float scale);
 
 #ifdef __cplusplus
 }
