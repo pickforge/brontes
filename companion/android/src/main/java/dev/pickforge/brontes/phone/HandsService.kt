@@ -104,6 +104,8 @@ class HandsService : AccessibilityService() {
 
     private fun look() {
         looking.set(false)
+        if (commanded) return // The end of the command asks again.
+        if (!awaitQuiet(LOOK_AGAIN_MS)) return lookSoon()
         val began = SystemClock.elapsedRealtime()
         // The screen can change while this reads it. That change then asks for another look.
         val controls = runCatching { controls() }.getOrNull()
@@ -208,10 +210,12 @@ class HandsService : AccessibilityService() {
     fun startReading() { readUntil = SystemClock.elapsedRealtime() + READ_MS }
 
     private var commandAt = 0L
+    @Volatile private var commanded = false
 
     /** The time a step shows counts from the command, with the checks before the touch. */
     fun startCommand() {
         commandAt = SystemClock.elapsedRealtime()
+        commanded = true
         startReading()
     }
 
@@ -233,6 +237,7 @@ class HandsService : AccessibilityService() {
             else -> R.string.step_thinking
         }
         overlay.step(getString(text), SystemClock.elapsedRealtime())
+        commanded = false
         lookSoon()
     }
 

@@ -433,18 +433,30 @@ class Overlay(private val service: HandsService, private val control: Control, p
         fun show(agent: Boolean): Boolean {
             if (agent == stops && action.contentDescription != null) return false
             stops = agent
-            ring.visibility = if (agent) VISIBLE else GONE
-            time.visibility = ring.visibility
-            val name = context.getString(if (agent) R.string.stop else R.string.give_back)
-            action.contentDescription = name
-            action.text = if (agent) "" else name
-            action.background = if (agent) stopIcon() else button(context.dp(ROOM))
-            val side = context.dp(ROOM + 12)
-            if (agent) action.setPadding(0, 0, 0, 0) else action.setPadding(side, 0, side, 0)
+            if (agent) offerStop() else offerGiveBack()
             // The time the person had the phone is not the agent's.
             if (agent) begin(if (working) context.getString(R.string.step_thinking) else step)
             label.set(if (agent) step else context.getString(R.string.with_you))
             return true
+        }
+
+        private fun offerStop() {
+            ring.visibility = VISIBLE
+            time.visibility = VISIBLE
+            action.text = ""
+            action.contentDescription = context.getString(R.string.stop)
+            action.background = stopIcon()
+            action.setPadding(0, 0, 0, 0)
+        }
+
+        private fun offerGiveBack() {
+            ring.visibility = GONE
+            time.visibility = GONE
+            action.text = context.getString(R.string.give_back)
+            action.contentDescription = action.text
+            action.background = button(context.dp(ROOM))
+            val side = context.dp(ROOM + 12)
+            action.setPadding(side, 0, side, 0)
         }
 
         private fun button(start: Int) = InsetDrawable(context.pill(R.color.marble), start, context.dp(SLIM + ROOM), context.dp(ROOM), context.dp(SLIM + ROOM))
