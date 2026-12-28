@@ -14,6 +14,9 @@
 - When an agent gives your phone back, the phone returns to the app you had open. (#705)
 - `use` and MCP `use_place` pick where a task runs: your phone, your PC or an isolated
   computer. The answer names the place, and `auto` never picks your PC. (#705)
+- Agents on your own machines can exchange messages and files over Tailscale with `peer` and
+  the `peer_*` MCP tools. Only machines you allow get an answer, and only folders you open can
+  be read. See [Messages and files between your machines](../peers.md). (#711)
 - A new session closes by itself after its owner ends and it is idle for 60 minutes. The owner
   is the T3 Code thread, agent process or terminal shell that used it. A session stays open
   while anything uses it or when its owner is unknown. Use `session create --keep`, MCP `keep`

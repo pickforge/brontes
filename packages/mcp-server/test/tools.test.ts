@@ -24,6 +24,11 @@ import {
 } from "./helpers.js";
 
 const EXPECTED_TOOLS = [
+  "peer_files",
+  "peer_get",
+  "peer_inbox",
+  "peer_list",
+  "peer_send",
   "profile_list",
   "session_create",
   "use_place",
