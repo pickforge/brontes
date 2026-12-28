@@ -52,3 +52,5 @@ paths:
   _Session review · 2026-12-28_ _Enforced:_ review
 - Right after a give back the app in front is the choice of the person, although the agent holds control. Do not count it as the agent's until its first command.
   _PR review · 2026-12-28_ _Enforced:_ review
+- Show on the phone when the agent waits for the person. The capsule said "Thinking" while both waited for each other, and the request of the other app ran out.
+  _Owner report · 2026-12-28_ _Enforced:_ review

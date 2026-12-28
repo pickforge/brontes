@@ -36,6 +36,7 @@
     <string name="step_watching">Assistindo</string>
     <string name="step_listening">Ouvindo</string>
     <string name="step_waiting">Esperando</string>
+    <string name="step_your_turn">Sua vez</string>
     <string name="step_liking">Curtindo</string>
     <string name="step_sending">Enviando</string>
     <string name="step_posting">Publicando</string>

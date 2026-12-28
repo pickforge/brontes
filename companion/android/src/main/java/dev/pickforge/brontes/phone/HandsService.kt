@@ -213,11 +213,15 @@ class HandsService : AccessibilityService() {
     private var commandAt = 0L
     @Volatile private var commanded = false
 
-    /** The time a step shows counts from the command, with the checks before the touch. */
-    fun startCommand() {
+    /**
+     * The time a step shows counts from the command, with the checks before the touch. An [input] ends
+     * the turn of the person at once. A read does not, because the agent may only look if they are done.
+     */
+    fun startCommand(input: Boolean) {
         commandAt = SystemClock.elapsedRealtime()
         commanded = true
         startReading()
+        if (input) overlay.endTurn(getString(R.string.step_thinking), commandAt)
     }
 
     private fun checkTime() {
@@ -235,9 +239,10 @@ class HandsService : AccessibilityService() {
             "listening" -> R.string.step_listening
             "reading" -> R.string.step_reading
             "waiting" -> R.string.step_waiting
+            YOUR_TURN -> R.string.step_your_turn
             else -> R.string.step_thinking
         }
-        overlay.step(getString(text), SystemClock.elapsedRealtime())
+        overlay.step(getString(text), SystemClock.elapsedRealtime(), yours = meanwhile == YOUR_TURN)
         commanded = false
         lookSoon()
     }
@@ -262,7 +267,7 @@ class HandsService : AccessibilityService() {
     // --- Reading ---
 
     fun tree(session: String): JSONObject {
-        step(R.string.step_reading)
+        overlay.look(getString(R.string.step_reading), commandAt)
         requireOpenScreen(session)
         val xml = StringBuilder("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">")
         var left = MAX_NODES
@@ -310,7 +315,7 @@ class HandsService : AccessibilityService() {
     }
 
     fun screenshot(session: String): JSONObject {
-        step(R.string.step_reading)
+        overlay.look(getString(R.string.step_reading), commandAt)
         requireOpenScreen(session)
         val shot = try {
             capture { done -> takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, done) }
@@ -692,6 +697,8 @@ class HandsService : AccessibilityService() {
     }
 
     companion object {
+        /** The agent cannot go on before the person does or allows something. */
+        const val YOUR_TURN = "your_turn"
         private const val MAX_NODES = 5_000
         private const val LOOK_MS = 300L
         private const val LOOK_AGAIN_MS = 1_000L
