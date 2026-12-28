@@ -1324,6 +1324,28 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
         await waitForJs(`document.body.dataset.mode === "control"`);
         await new Promise((r) => setTimeout(r, 120));
         expect(daemonCalls.some((c) => c.op === "click" && Math.abs(Number(c.x) - 640) <= 4 && Math.abs(Number(c.y) - 400) <= 4)).toBe(true);
+
+        // T3's phone viewer can deliver the composed word after the tap on Enviar; text typed later must wait.
+        const typed = () => daemonCalls.filter((c) => c.op === "typeText").map((c) => c.text);
+        const press = (id: string) => evalJs(`(() => {
+          const el = document.querySelector(${JSON.stringify(id)});
+          el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          el.focus();
+          el.click();
+        })()`);
+        await press("#btn-keyboard");
+        daemonCalls.length = 0;
+        await press("#compose-form button[type=submit]");
+        await evalJs(`document.getElementById("compose-input").focus()`);
+        await send("Input.insertText", { text: "ação" });
+        await vi.waitFor(() => expect(typed()).toEqual(["ação"]));
+        await press("#compose-form button[type=submit]");
+        await press("#compose-input");
+        await send("Input.insertText", { text: "depois" });
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+        await send("Input.insertText", { text: "novo" });
+        await vi.waitFor(() => expect(typed()).toEqual(["ação", "depois"]));
+        expect(await evalJs(`document.getElementById("compose-input").value`)).toBe("novo");
       } finally {
         cdp.close();
       }

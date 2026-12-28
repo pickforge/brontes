@@ -10,6 +10,9 @@ const T3_PAINT_MIN_GAP_MS = 160;
 const DESKTOP_HOVER_THROTTLE_MS = 32;
 const PASTE_CHUNK_CHARS = 3500;
 const MAX_CLIENT_PASTE_CHARS = 65_536;
+// T3 Code's phone viewer holds the word being composed until its keyboard loses focus, so the
+// tap on Enviar can arrive before that word does.
+const T3_LATE_TEXT_MS = 1_500;
 
 const els = {
   body: document.body,
@@ -1673,13 +1676,30 @@ els.btnKeyboard.addEventListener("click", () => {
 
 els.btnZoomReset.addEventListener("click", resetZoom);
 
-els.composeForm.addEventListener("submit", (ev) => {
-  ev.preventDefault();
+let lateSend = null;
+
+function sendComposeText() {
   const text = els.composeInput.value;
   if (!text) return;
   sendPasteText(text);
   els.composeInput.value = "";
+}
+
+els.composeForm.addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  sendComposeText();
+  // The Enter key keeps focus in the field, and what is typed next must wait for its own submit.
+  const tapped = document.activeElement !== els.composeInput;
+  lateSend = state.t3Embed && tapped
+    ? { target: captureControlTarget(), until: performance.now() + T3_LATE_TEXT_MS }
+    : null;
 });
+els.composeInput.addEventListener("input", () => {
+  const late = lateSend;
+  lateSend = null;
+  if (late && performance.now() < late.until && isSameControlTarget(late.target)) sendComposeText();
+});
+els.composeInput.addEventListener("pointerdown", () => { lateSend = null; });
 
 els.btnPaste.addEventListener("click", async () => {
   try {
