@@ -13,6 +13,7 @@ export const PEER_PORT = 47706;
 export const PEER_PROTOCOL = 1;
 /** A web page cannot send this header to another origin without asking first, and nobody answers yes. */
 export const PEER_HEADER = "x-brontes-peer";
+export const MESSAGE_HEADER = "x-brontes-message";
 const CONNECT_MS = 5_000;
 const IDLE_MS = 60_000;
 const MAX_JSON_BYTES = 1024 * 1024;
@@ -149,15 +150,33 @@ export async function pushMessage(peer: PeerTarget, { message, paths }: Outgoing
   await dropPending(peer.id, message.id, env);
 }
 
+/** This machine could not save one message. Others may still fit. */
+export class NotSaved extends Error {
+  constructor(readonly id: string, reason: string) {
+    super(reason);
+  }
+}
+
+interface PullOptions {
+  waitMs?: number;
+  /** Messages to leave there for now. */
+  skip?: string[];
+  signal?: AbortSignal;
+}
+
 /** Collects one message that waits for us there. Waits for the next one when there is none. */
-export async function pullMessage(peer: PeerTarget, waitMs: number, env: EnvLike = process.env, signal?: AbortSignal): Promise<string | undefined> {
-  const response = await call(peer, `/v1/outbox?wait=${waitMs}`, { signal });
+export async function pullMessage(peer: PeerTarget, env: EnvLike = process.env, { waitMs = 0, skip = [], signal }: PullOptions = {}): Promise<string | undefined> {
+  const response = await call(peer, `/v1/outbox?wait=${waitMs}&skip=${skip.join(",")}`, { signal });
   if (response.statusCode === 204) {
     response.resume();
     return undefined;
   }
   try {
-    const { id } = await receiveMessage({ id: peer.id, name: peer.name }, new FrameReader(response), env);
+    const { id } = await receiveMessage({ id: peer.id, name: peer.name }, new FrameReader(response), env).catch((error: unknown) => {
+      const waiting = response.headers[MESSAGE_HEADER];
+      if (typeof waiting !== "string" || signal?.aborted) throw error;
+      throw new NotSaved(waiting, (error as Error).message);
+    });
     (await call(peer, `/v1/outbox/done?id=${id}`, { method: "POST" })).resume();
     return id;
   } finally {

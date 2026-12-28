@@ -7,7 +7,7 @@ import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getPeerFile, listPeerFiles, PEER_HEADER, pullMessage, pushMessage } from "../src/peers/client.js";
 import { FrameReader, writeFrame, type PeerMessage } from "../src/peers/frame.js";
-import { pendingMessages, queueMessage, readInbox, receiveMessage } from "../src/peers/mailbox.js";
+import { pendingMessages, queueMessage, readInbox, receiveMessage, sweepMail } from "../src/peers/mailbox.js";
 import { startPeerServer } from "../src/peers/server.js";
 import { describePeers, runPeerService, sendToPeer } from "../src/peers/service.js";
 import { allowPeer, closeFolder, denyPeer, openFolder } from "../src/peers/store.js";
@@ -43,6 +43,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await server.close();
   fs.rmSync(root, { recursive: true, force: true });
@@ -113,9 +114,39 @@ it("sends a message with files once, and hands over what waits", async () => {
 
   const answer = await queueMessage(PC, { text: "fine", replyTo: got!.id }, boat);
   await queueMessage({ id: "nOther9", name: "other" }, { text: "not for the pc" }, boat);
-  expect(await pullMessage(target, 0, pc)).toBe(answer.message.id);
-  expect(await pullMessage(target, 0, pc)).toBeUndefined();
+  expect(await pullMessage(target, pc)).toBe(answer.message.id);
+  expect(await pullMessage(target, pc)).toBeUndefined();
   for (let round = 0; round < 2; round++) expect(await readInbox({ replyTo: got!.id }, pc)).toMatchObject([{ text: "fine", from: { name: "boat" } }]);
+});
+
+it("gives a new message to one reader", async () => {
+  for (const text of ["one", "two"]) {
+    const { message } = await queueMessage(BOAT, { text }, pc);
+    const copies = [0, 1].map(() => receiveMessage(PC, new FrameReader(Readable.from(writeFrame(message, []))), boat));
+    await Promise.all(copies);
+  }
+  const reads = await Promise.all([0, 1, 2, 3].map(() => readInbox({}, boat)));
+  expect(reads.flat().map(({ text }) => text).sort()).toEqual(["one", "two"]);
+  expect((await readInbox({ all: true }, boat)).map(({ text, read }) => [text, read])).toEqual([["one", true], ["two", true]]);
+});
+
+it("passes over a file that does not fit, and says so to the sender", async () => {
+  const file = write(path.join(root, "large.bin"), "x".repeat(20_000_000));
+  const large = await queueMessage(PC, { files: [file] }, boat);
+  const text = await queueMessage(PC, { text: "small" }, boat);
+  const upload = await queueMessage(BOAT, { files: [file] }, pc);
+  vi.spyOn(fs.promises, "statfs").mockResolvedValue({ bavail: 0, bsize: 4096 } as fs.StatsFs);
+  await expect(pullMessage(target, pc)).rejects.toMatchObject({ id: large.message.id, message: "Not enough free space" });
+  expect(await pullMessage(target, pc, { skip: [large.message.id] })).toBe(text.message.id);
+  await expect(pushMessage(target, upload, pc)).rejects.toThrow("Not enough free space");
+});
+
+it("drops what nobody collected for a week", async () => {
+  const old = await queueMessage(BOAT, { text: "old" }, pc);
+  await queueMessage(BOAT, { text: "fresh" }, pc);
+  write(path.join(old.dir, "message.json"), JSON.stringify({ ...old.message, sentAt: new Date(Date.now() - 8 * 86_400_000).toISOString() }));
+  await sweepMail(pc);
+  expect(fs.readdirSync(path.dirname(old.dir))).toHaveLength(1);
 });
 
 it("refuses to send keys and logins", async () => {

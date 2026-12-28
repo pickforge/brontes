@@ -45,7 +45,7 @@ export function registerPeerTools(server: McpServer, { env, projectDir }: Server
       inputSchema: {
         waitSeconds: z.number().int().min(0).max(300).optional(),
         replyTo: z.string().optional().describe("Only answers to this message"),
-        all: z.boolean().optional().describe("Read ones too, newest 50"),
+        all: z.boolean().optional().describe("Read ones too, newest 20"),
       },
     },
     ({ waitSeconds = 0, replyTo, all }, extra) => runTool(async () => {

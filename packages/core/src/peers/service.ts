@@ -1,14 +1,16 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { EnvLike } from "../paths.js";
 import { runCommand } from "../proc.js";
-import { helloPeer, PeerRefused, PeerUnreachable, pullMessage, pushMessage, type PeerTarget } from "./client.js";
-import { dropPending, pendingMessages, queueMessage, requireSendable, type OutgoingInput } from "./mailbox.js";
+import { helloPeer, NotSaved, PeerRefused, PeerUnreachable, pullMessage, pushMessage, type PeerTarget } from "./client.js";
+import { dropPending, pendingMessages, queueMessage, requireSendable, sweepMail, type OutgoingInput } from "./mailbox.js";
 import { startPeerServer } from "./server.js";
 import { readPeerConfig } from "./store.js";
 import { findNode, readTailnet, type Tailnet, type TailnetNode } from "./tailnet.js";
 
 const LOOK_MS = 15_000;
 const PULL_WAIT_MS = 25_000;
+const SKIP_MS = 60_000;
+const MAX_SKIPPED = 200;
 const LOCALSEND_MS = 180_000;
 
 export type Delivery = "delivered" | "queued";
@@ -92,6 +94,7 @@ export async function runPeerService({ env = process.env, signal, log = () => {}
   const pulling = new Set<string>();
   try {
     while (!signal.aborted) {
+      await sweepMail(env).catch((error: Error) => log(error.message));
       const tailnet = await readTailnet().catch(() => undefined);
       if (tailnet !== undefined && tailnet.self.address !== self.address) throw new Error("The private network address changed");
       for (const peer of await reachable(tailnet, env)) {
@@ -133,11 +136,19 @@ async function retryPending(peer: PeerTarget, env: EnvLike, log: (line: string) 
 }
 
 async function pullAll(peer: PeerTarget, env: EnvLike, signal: AbortSignal, log: (line: string) => void): Promise<void> {
+  const failed = new Map<string, number>();
   try {
     while (!signal.aborted) {
       const { allowed } = await readPeerConfig(env);
       if (!allowed.some(({ id }) => id === peer.id)) return;
-      const id = await pullMessage(peer, PULL_WAIT_MS, env, signal);
+      const skip = [...failed].filter(([, until]) => until > Date.now()).map(([id]) => id).slice(-MAX_SKIPPED);
+      const id = await pullMessage(peer, env, { waitMs: PULL_WAIT_MS, skip, signal }).catch((error: unknown) => {
+        // One message that does not fit must not hold the others back.
+        if (!(error instanceof NotSaved)) throw error;
+        failed.set(error.id, Date.now() + SKIP_MS);
+        log(`${peer.name}: ${error.message}`);
+        return undefined;
+      });
       if (id !== undefined) log(`message from ${peer.name}`);
     }
   } catch (error) {

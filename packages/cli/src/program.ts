@@ -1313,7 +1313,7 @@ function registerPeerCommands(program: Command): void {
       .description("Read new messages. Files are already on this machine")
       .option("--wait <seconds>", "wait for a message this long")
       .option("--reply-to <id>", "only answers to this message")
-      .option("--all", "read ones too, newest 50"),
+      .option("--all", "read ones too, newest 20"),
   ).action(lazy(() => load().then((m) => m.runPeerInbox)));
   withJson(peer.command("files").description("List an open folder of another machine").argument("<machine>").argument("[path]"))
     .action(lazy(() => load().then((m) => m.runPeerFiles)));

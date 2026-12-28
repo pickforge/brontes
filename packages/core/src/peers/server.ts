@@ -4,7 +4,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { EnvLike } from "../paths.js";
-import { PEER_HEADER, PEER_PORT, PEER_PROTOCOL } from "./client.js";
+import { MESSAGE_HEADER, PEER_HEADER, PEER_PORT, PEER_PROTOCOL } from "./client.js";
 import { listShared, NotShared, openShared } from "./folders.js";
 import { FrameReader, writeFrame } from "./frame.js";
 import { dropPending, pendingMessages, receiveMessage } from "./mailbox.js";
@@ -65,10 +65,11 @@ async function sendFile({ response, folders, url }: Call): Promise<void> {
 
 async function sendWaiting({ response, peer, env, url }: Call): Promise<void> {
   const end = Date.now() + Math.min(Math.max(Number(url.searchParams.get("wait")) || 0, 0), MAX_WAIT_MS);
+  const skip = new Set((url.searchParams.get("skip") ?? "").split(","));
   while (!response.destroyed) {
-    const [next] = await pendingMessages(peer.id, env);
+    const next = (await pendingMessages(peer.id, env)).find(({ message }) => !skip.has(message.id));
     if (next !== undefined) {
-      response.writeHead(200, { "content-type": "application/octet-stream" });
+      response.writeHead(200, { "content-type": "application/octet-stream", [MESSAGE_HEADER]: next.message.id });
       await pipeline(Readable.from(writeFrame(next.message, next.paths)), response);
       return;
     }

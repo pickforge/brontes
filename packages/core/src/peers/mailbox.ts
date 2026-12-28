@@ -10,6 +10,7 @@ import { peersDir, writeJson, type PeerRef } from "./store.js";
 const KEEP_FREE_BYTES = 1024 ** 3;
 const OUTBOX_DAYS = 7;
 const POLL_MS = 500;
+const INBOX_PAGE = 20;
 
 export interface ReceivedMessage extends Omit<PeerMessage, "files"> {
   from: PeerRef;
@@ -37,6 +38,7 @@ async function staging(env: EnvLike): Promise<string> {
 }
 
 export async function requireSpace(dir: string, bytes: number): Promise<void> {
+  if (bytes === 0) return; // A text always fits.
   const { bavail, bsize } = await fs.promises.statfs(dir);
   if (bavail * bsize < bytes + KEEP_FREE_BYTES) throw new Error("Not enough free space");
 }
@@ -122,11 +124,37 @@ export async function dropPending(peer: string, id: string, env: EnvLike = proce
   if (isMessageId(id)) await fs.promises.rm(path.join(outboxDir(peer, env), id), { recursive: true, force: true });
 }
 
+/** Drops what expired, also for machines that never came back, and what a killed transfer left. */
+export async function sweepMail(env: EnvLike = process.env): Promise<void> {
+  for (const peer of await listNames(path.join(peersDir(env), "outbox"))) await pendingMessages(peer, env);
+  const parent = path.join(peersDir(env), "incoming");
+  for (const name of await listNames(parent)) {
+    const stat = await fs.promises.stat(path.join(parent, name)).catch(() => undefined);
+    if (stat !== undefined && Date.now() - stat.mtimeMs > 86_400_000) await fs.promises.rm(path.join(parent, name), { recursive: true, force: true });
+  }
+}
+
+async function listNames(dir: string): Promise<string[]> {
+  return fs.promises.readdir(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+}
+
 // --- Inbox ---
 
-function inboxFile(id: string, env: EnvLike): string {
-  return path.join(peersDir(env), "inbox", `${id}.json`);
+type Box = "new" | "read";
+
+function boxDir(box: Box, env: EnvLike): string {
+  return path.join(peersDir(env), "inbox", box);
 }
+
+/** The name alone tells the age and what it answers, so a long history is never opened. */
+function recordName({ id, sentAt, replyTo }: PeerMessage): string {
+  return [String(Date.parse(sentAt)).padStart(15, "0"), id, ...(replyTo === undefined ? [] : [replyTo])].join("_") + ".json";
+}
+
+let saving: Promise<unknown> = Promise.resolve();
 
 /** Saves one message with its files, or nothing. The same message twice counts once. */
 export async function receiveMessage(from: PeerRef, reader: FrameReader, env: EnvLike = process.env): Promise<PeerMessage> {
@@ -135,52 +163,68 @@ export async function receiveMessage(from: PeerRef, reader: FrameReader, env: En
   try {
     await requireSpace(dir, message.files.reduce((sum, { size }) => sum + size, 0));
     for (const file of message.files) await reader.saveFile(path.join(dir, file.name), file);
-    const target = path.join(peersDir(env), "received", message.id);
-    await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    if (await fs.promises.access(inboxFile(message.id, env)).then(() => true, () => false)) return message;
-    // Two copies can arrive at once. The folder decides which one counts.
-    try {
-      await fs.promises.rename(dir, target);
-    } catch (error) {
-      if (!["ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-    }
-    const received: ReceivedMessage = {
-      ...message, from, receivedAt: new Date().toISOString(), read: false,
-      files: message.files.map(({ name, size }) => ({ name, size, path: path.join(target, name) })),
-    };
-    await writeJson(inboxFile(message.id, env), received);
+    // Only the service receives, so one copy after the other is enough to notice the second.
+    const saved = saving.then(() => saveMessage(from, message, dir, env));
+    saving = saved.catch(() => {});
+    await saved;
     return message;
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true });
   }
 }
 
+async function saveMessage(from: PeerRef, message: PeerMessage, dir: string, env: EnvLike): Promise<void> {
+  const known = [...await listNames(boxDir("new", env)), ...await listNames(boxDir("read", env))];
+  if (known.some((name) => name.split("_")[1]?.startsWith(message.id))) return;
+  const target = path.join(peersDir(env), "received", message.id);
+  await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  await fs.promises.rm(target, { recursive: true, force: true }); // Left by a crash before the record.
+  await fs.promises.rename(dir, target);
+  await writeJson(path.join(boxDir("new", env), recordName(message)), {
+    ...message, from, receivedAt: new Date().toISOString(), files: message.files.map(({ name, size }) => ({ name, size, path: path.join(target, name) })),
+  });
+}
+
 export interface InboxQuery {
   /** Only answers to this message, also when another agent here read them. */
   replyTo?: string;
-  /** Read ones too, newest 50. */
+  /** Read ones too, the newest. */
   all?: boolean;
   waitMs?: number;
 }
 
+/** A new message goes to one reader only, also when several agents wait. */
 export async function readInbox(query: InboxQuery = {}, env: EnvLike = process.env, signal?: AbortSignal): Promise<ReceivedMessage[]> {
   const end = Date.now() + (query.waitMs ?? 0);
   while (true) {
     const found = await matching(query, env);
-    if (found.length > 0 || Date.now() >= end) {
-      for (const message of found) if (!message.read) await writeJson(inboxFile(message.id, env), { ...message, read: true });
-      return found;
-    }
+    if (found.length > 0 || Date.now() >= end) return found;
     await sleep(POLL_MS, undefined, { signal });
   }
 }
 
 async function matching({ replyTo, all }: InboxQuery, env: EnvLike): Promise<ReceivedMessage[]> {
-  const dir = path.join(peersDir(env), "inbox");
-  const names = (await fs.promises.readdir(dir).catch(() => [])).filter((name) => isMessageId(name.replace(/\.json$/, "")));
-  const messages = await Promise.all(names.map(async (name) => JSON.parse(await fs.promises.readFile(path.join(dir, name), "utf8")) as ReceivedMessage));
-  return messages
-    .filter((message) => replyTo === undefined ? all === true || !message.read : message.replyTo === replyTo)
-    .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt))
-    .slice(-50);
+  const history = all === true || replyTo !== undefined;
+  const list = async (box: Box): Promise<string[]> =>
+    (await listNames(boxDir(box, env))).filter((name) => name.endsWith(replyTo === undefined ? ".json" : `_${replyTo}.json`));
+  // In this order, a message that another reader takes meanwhile still shows in one of the two.
+  const names = await list("new");
+  if (history) names.push(...await list("read"));
+  const sorted = [...new Set(names)].sort();
+  const messages = await Promise.all((history ? sorted.slice(-INBOX_PAGE) : sorted.slice(0, INBOX_PAGE)).map(async (name) => {
+    const first = await claim(name, env);
+    if (!first && !history) return undefined;
+    return { ...(JSON.parse(await fs.promises.readFile(path.join(boxDir("read", env), name), "utf8")) as Omit<ReceivedMessage, "read">), read: !first };
+  }));
+  return messages.filter((message) => message !== undefined);
+}
+
+/** A rename succeeds once, so it decides who reads the message. */
+async function claim(name: string, env: EnvLike): Promise<boolean> {
+  const target = path.join(boxDir("read", env), name);
+  await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  return fs.promises.rename(path.join(boxDir("new", env), name), target).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  });
 }
