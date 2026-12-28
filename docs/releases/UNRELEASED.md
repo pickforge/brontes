@@ -144,6 +144,12 @@
   `pickforge`/`pickforge-viewer` release assets. `pickforge-lab update` transitions global
   legacy `pickforge` installs to `@pickforge/brontes` with rollback on failure. (#554)
 - Evidence reports and exports can now draw Android tap markers when `evidence.androidTapCaptures` is enabled in config (default off). A marker is drawn only when the default display (`mDisplayId=0`), rotation, and rotated logical size match around both the tap and the capture and equal the PNG dimensions, with no automatic density scaling; unknown or changed mappings stay unmarked and `android_tap` MCP arguments and responses are unchanged. (#230)
+- One living Brontes cursor in the viewer, labs, Remote Hub and the phone app. It leans and
+  trails with motion, morphs between shapes, squeezes and glows on a press, and fades softly.
+  Labs show 23 shapes, up from 8. On the phone it shows where the agent taps, swipes and
+  types, and the agent's own screenshots leave it out. Reduced motion is respected. (#718)
+- The same cursor for Hyprland desktops, as a cursor theme with an optional plugin. See
+  `integrations/hyprland`. (#718)
 - `session destroy`, `evidence_outcome` and `artifacts report` stay fast in a project with
   thousands of recorded runs.
 
