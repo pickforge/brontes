@@ -150,7 +150,7 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         // Before the clock starts: the time the person holds the capsule is not the agent's.
         if (op !in READS) hands.awaitCapsule()
         hands.rememberOrigin(session)
-        hands.startCommand()
+        hands.startCommand(input = op !in READS)
         var meanwhile = ""
         try {
             return perform(hands, op, session, q).also { meanwhile = q.optString("meanwhile") }

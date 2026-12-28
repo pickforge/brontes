@@ -129,7 +129,7 @@ same control is on the same screen.
 Say what you do between two calls with `meanwhile`: `watching`, `listening`, `reading` or
 `waiting`. Without it the capsule says that you are thinking. Say `your_turn` when the
 person has to do something on the phone. The capsule turns orange, its hand taps and the border
-beats until your next command. The phone does the same after `needs_confirmation`.
+beats until your next input, or a read without it. The phone does the same after `needs_confirmation`.
 
 One-time codes in messages and notifications are replaced by dots in the tree.
 

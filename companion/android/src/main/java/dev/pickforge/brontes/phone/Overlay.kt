@@ -101,7 +101,6 @@ class Overlay(private val service: HandsService, private val control: Control, p
         shown = false
         held = false
         settle?.cancel()
-        beat.cancel()
         own.removeCallbacks(tick)
         for (view in listOf(border, capsule)) runCatching { windows.removeViewImmediate(view) }
         thread.quitSafely()
@@ -114,6 +113,12 @@ class Overlay(private val service: HandsService, private val control: Control, p
         runClock()
         fitWords()
     }
+
+    /** A look at the screen. It does not hide that the person has to act. */
+    fun look(text: String, at: Long) = onOwnThread { if (!capsule.yours) step(text, at) }
+
+    /** The agent goes on, although its next step is not known yet. */
+    fun endTurn(text: String, at: Long) = onOwnThread { if (capsule.yours) step(text, at) }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -348,22 +353,10 @@ class Overlay(private val service: HandsService, private val control: Control, p
         fitWords()
     }
 
-    private val beat = ObjectAnimator.ofFloat(border, View.ALPHA, 1f, 0.3f).apply {
-        duration = BEAT_MS / 2
-        repeatCount = ValueAnimator.INFINITE
-        repeatMode = ValueAnimator.REVERSE
-    }
-
     /** The border is lit while the agent has the phone, and beats while it waits for the person. */
     private fun glow() {
-        if (capsule.yours && ValueAnimator.areAnimatorsEnabled()) {
-            if (beat.isStarted) return
-            border.animate().cancel()
-            beat.start()
-        } else {
-            beat.cancel()
-            border.glide(STATE_MS) { alpha(if (capsule.stops) 1f else 0f) }
-        }
+        border.beats = capsule.yours
+        if (!border.beats) border.glide(STATE_MS) { alpha(if (capsule.stops) 1f else 0f) }
     }
 
     private fun onOwnThread(run: () -> Unit) { if (Looper.myLooper() == thread.looper) run() else own.post(run) }
@@ -375,7 +368,36 @@ class Overlay(private val service: HandsService, private val control: Control, p
             color = context.getColor(R.color.ember)
         }
 
+        private val beat = ObjectAnimator.ofFloat(this, ALPHA, 1f, 0.3f).apply {
+            duration = BEAT_MS / 2
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+        }
+        private var seen = false
+        var beats = false
+            set(value) {
+                field = value
+                pulse()
+            }
+
         init { alpha = 0f }
+
+        private fun pulse() {
+            // Reduced motion sets the animator scale to zero, and the border stays lit.
+            if (!beats || !seen || !ValueAnimator.areAnimatorsEnabled()) {
+                beat.cancel()
+                if (beats) alpha = 1f
+            } else if (!beat.isStarted) {
+                animate().cancel()
+                beat.start()
+            }
+        }
+
+        override fun onVisibilityAggregated(visible: Boolean) {
+            super.onVisibilityAggregated(visible)
+            seen = visible
+            pulse()
+        }
 
         override fun onDraw(canvas: Canvas) {
             val half = paint.strokeWidth / 2
@@ -489,7 +511,7 @@ class Overlay(private val service: HandsService, private val control: Control, p
 
         /** False when that step is already running. */
         fun step(text: String, at: Long, turn: Boolean): Boolean {
-            if (text == step) return false
+            if (text == step && turn == yours) return false
             step = text
             since = at
             working = true
