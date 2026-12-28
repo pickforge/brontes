@@ -1352,6 +1352,7 @@ describe("Remote Hub HTTP API and WebSocket protocol", () => {
         await press(enviar);
         await press('[data-key="Tab"]');
         await send("Input.insertText", { text: "no" });
+        expect(await evalJs(`document.getElementById("compose-input").value`)).toBe("no");
         await press(enviar);
         await key("Shift", 16);
         await send("Input.insertText", { text: "vo" });
