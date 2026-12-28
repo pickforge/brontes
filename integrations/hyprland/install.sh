@@ -18,12 +18,12 @@ ours() { grep -qs "The Brontes cursor by Pickforge" "$theme/index.theme"; }
 
 # Takes the plugin out of Hyprland and its config.
 remove_plugin() {
-  if [[ -f $hypr/hyprland.lua ]] && grep -qxF "$line" "$hypr/hyprland.lua"; then
+  if [[ -f $hypr/hyprland.lua ]] && LC_ALL=C grep -aqxF "$line" "$hypr/hyprland.lua"; then
     local config next
     config=$(readlink -f "$hypr/hyprland.lua")
     next=$(mktemp "$config.XXXXXX")
     # 1 means that no other line is left. Anything above is a read error.
-    grep -vxF "$line" "$config" >"$next" || [[ $? == 1 ]] || { rm -f "$next"; return 1; }
+    LC_ALL=C grep -avxF "$line" "$config" >"$next" || [[ $? == 1 ]] || { rm -f "$next"; return 1; }
     chmod --reference="$config" "$next"
     mv "$next" "$config"
   fi
@@ -48,7 +48,9 @@ if [[ ${1-} == --uninstall ]]; then
     hyprctl setcursor "$(cat "$home/previous-theme" 2>/dev/null || echo default)" "$size"
   fi
   if ours; then rm -r "$theme"; fi
-  rm -rf "$home"
+  (cd "$home" 2>/dev/null && rm -f install.sh build.sh build.log .build.lock new.so plugin.cpp \
+    brontes-cursor.lua brontes_cursor.h libpickforge_cursor.a previous-theme) || true
+  rmdir "$home" 2>/dev/null || true
   echo "The Brontes cursor is gone. Apps opened before may keep it until they restart."
   exit
 fi
@@ -83,7 +85,7 @@ cp "$here/build.sh" "$here/plugin.cpp" "$here/brontes-cursor.lua" "$here/../../c
 
 # Keep options that the user changed.
 [[ -e $hypr/brontes-cursor.lua ]] || cp "$here/brontes-cursor.lua" "$hypr/"
-if ! grep -qxF "$line" "$hypr/hyprland.lua"; then
+if ! LC_ALL=C grep -aqxF "$line" "$hypr/hyprland.lua"; then
   cp "$hypr/hyprland.lua" "$hypr/hyprland.lua.bak.$(date +%s)"
   [[ -z $(tail -c 1 "$hypr/hyprland.lua") ]] || echo >>"$hypr/hyprland.lua"
   echo "$line" >>"$hypr/hyprland.lua"
