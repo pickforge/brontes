@@ -127,7 +127,10 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         }
         val session = q.getString("session")
         when (op) {
-            "take" -> control.take(session, q.optString("title").filter { !it.isISOControl() }.take(60).ifBlank { "Brontes" })
+            "take" -> {
+                control.take(session, q.optString("title").filter { !it.isISOControl() }.take(60).ifBlank { "Brontes" })
+                HandsService.current().rememberOrigin(session)
+            }
             "wait" -> return JSONObject().put("control", control.awaitAgent(session, q.getLong("timeoutMs").coerceIn(0, 25_000)))
             else -> return act(op, session, q)
         }

@@ -61,26 +61,24 @@ class HandsService : AccessibilityService() {
         if (shown && pkg != null && blocked(pkg)) control.release()
         synchronized(screen) {
             lastChange = SystemClock.elapsedRealtime()
-            if (shown && pkg != null) {
-                windowApps[event.windowId] = pkg
-                if (control.holder == Control.Holder.AGENT) agentApps += pkg
-            }
+            if (shown && pkg != null) windowApps[event.windowId] = pkg
             screen.notifyAll()
         }
+        if (control.holder == Control.Holder.AGENT) appInFront()?.let { agentApp = it }
     }
 
     private val screen = Object()
     private var lastChange = 0L
     private val windowApps = HashMap<Int, String>()
 
-    /** The apps that came up while the agent had the phone. */
-    private val agentApps = HashSet<String>()
+    /** The app in front when the agent last had the phone. */
+    @Volatile private var agentApp: String? = null
     private var origin: String? = null
     private var turn = -1
 
     /**
      * Before the agent acts: which app the person left open, to go back to it at the end. After a give
-     * back it is another one only if the person went somewhere the agent had not been.
+     * back it is another one only if the person went to another app.
      */
     fun rememberOrigin(session: String) {
         val now = control.turn
@@ -93,7 +91,7 @@ class HandsService : AccessibilityService() {
         val found = pkg ?: return
         // It was open before this service, so no window event told about it.
         if (blocked(found)) throw blockedApp(session)
-        synchronized(screen) { if (first || found !in agentApps) origin = found }
+        if (first || found != agentApp) origin = found
     }
 
     /** The agent is done, so the person finds the phone as they handed it over. Nothing moves after [until]. */
@@ -354,8 +352,12 @@ class HandsService : AccessibilityService() {
      */
     private fun inFront(pkg: String): Boolean {
         clearCache()
+        return appInFront() == pkg
+    }
+
+    private fun appInFront(): String? {
         val window = front()?.id
-        return synchronized(screen) { windowApps[window] == pkg }
+        return synchronized(screen) { windowApps[window] }
     }
 
     /**
