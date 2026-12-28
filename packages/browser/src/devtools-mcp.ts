@@ -243,6 +243,12 @@ function toolError(text: string) {
   return { isError: true, content: [{ type: "text", text }] };
 }
 
+/** An address with a part redacted leads elsewhere, so a snapshot does not show it. */
+function withoutCutAddresses(result: unknown) {
+  if (!isObject(result) || typeof result.snapshot !== "string") return result;
+  return { ...result, snapshot: result.snapshot.replace(/ url="[^"\n]*\[REDACTED\][^"\n]*"/g, " ") };
+}
+
 async function invokeTool(record: SessionRecord, env: EnvLike, name: string, args: Record<string, unknown>) {
   if (name === "take_screenshot") return displayCapture(record, env);
   const timeout = typeof args.timeout === "number" ? Math.max(0, Math.min(args.timeout, 60_000)) : 10_000;
@@ -252,11 +258,7 @@ async function invokeTool(record: SessionRecord, env: EnvLike, name: string, arg
     if (!isObject(response)) return toolError("Invalid extension response");
     if (typeof response.error === "string") return toolError(sanitizeErrorText(response.error));
     if (name !== "wait_for" || response.found === true) {
-      const structuredContent = redactStructuredValue(response) as Record<string, unknown>;
-      // An address with a part redacted leads elsewhere.
-      if (name === "take_snapshot" && typeof structuredContent.snapshot === "string") {
-        structuredContent.snapshot = structuredContent.snapshot.replace(/ url="[^"\n]*\[REDACTED\][^"\n]*"/g, " ");
-      }
+      const structuredContent = withoutCutAddresses(redactStructuredValue(response));
       return { content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent };
     }
     if (Date.now() >= deadline) return toolError("Timed out waiting for visible text");

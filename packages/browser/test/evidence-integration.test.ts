@@ -137,7 +137,7 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
         <button draggable="true" id="start">Drag</button>
         <a href="next?q=caf&eacute;">Next</a><a href="javascript:void 0">Script</a>
         <a href="/file?X-Amz-Signature=${QUERY_TOKEN}">File</a><a href="/#login_otp=${QUERY_TOKEN}&lang=en">Hash</a>
-        <a href="/a?hmac=${QUERY_TOKEN}">Hmac</a><a href="/go/?next=/in;session=${QUERY_TOKEN}&page=2">Inner</a>
+        <a href="/j/1?pwd=${QUERY_TOKEN}">Meeting</a><a href="/go/?next=/in;session=${QUERY_TOKEN}&page=2">Inner</a>
         <a href="https://user:${TYPED_PASSWORD}@example.com/a">Signed</a><a href="/${"a".repeat(2048)}">Long</a>
         <button ondragover="event.preventDefault()" ondrop="this.textContent='Dropped'">Target</button>
         <script>
@@ -177,7 +177,7 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       const snapshot = (await call("take_snapshot")).result.structuredContent.snapshot;
       expect(snapshot).toContain(`link "Next" url="${url}/next?q=caf%E9"`);
       expect(snapshot).toContain('link "Signed" url="https://example.com/a"');
-      for (const name of ["Script", "File", "Hash", "Hmac", "Inner", "Long"]) expect(snapshot).toMatch(new RegExp(`link "${name}" *\\n`));
+      for (const name of ["Script", "File", "Hash", "Meeting", "Inner", "Long"]) expect(snapshot).toMatch(new RegExp(`link "${name}" *\\n`));
       const from_uid = /uid=(\d+_\d+) button "Drag"/.exec(snapshot)?.[1];
       const to_uid = /uid=(\d+_\d+) button "Target"/.exec(snapshot)?.[1];
       expect((await call("drag", { from_uid, to_uid })).result.structuredContent.dispatched).toBe(true);
