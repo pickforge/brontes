@@ -168,6 +168,6 @@ it("uses one command for the phone and the PC, and names the place", async () =>
   expect(await cli("use", "phone", "--title", "Nimbo")).toMatchObject({ ok: true, place: "phone", sessions: [{ type: "phone" }] });
   fs.writeFileSync(path.join(projectDir, "brontes-use"), "#!/bin/sh\necho '{\"ok\":true}'\n", { mode: 0o755 });
   for (const [name, value] of Object.entries({ ...env, PATH: `${projectDir}:${env.PATH}` })) vi.stubEnv(name, value);
-  expect(await read(() => runUsePlace("pc", {}))).toEqual({ code: 0, text: "using this PC: brontes-use --mode helium <command>" });
+  expect(await read(() => runUsePlace("pc", {}))).toEqual({ code: 0, text: "using the place: pc\ndrive it with: brontes-use --mode helium <command>" });
   expect(await read(() => runUsePlace("pc", { task: "phone-app" }))).toMatchObject({ code: 1, text: expect.stringContaining("cannot run a phone app") });
 }, 60_000);

@@ -56,7 +56,7 @@ the place it uses in `place`.
 | `phone` | Takes the paired phone, as above |
 | `isolated` | Makes a computer for the task: `browser`, `desktop-app` or `phone-app` (an emulator) |
 | `pc` | The person's real PC, only when they asked for it. Opens no session. Returns `drive`, the `brontes-use` command that controls the PC with its own limits |
-| `auto` (default) | The phone for `phone-app`, an isolated computer for the rest. Never the PC |
+| `auto` (default) | The person's phone for `phone-app`, an isolated computer for the rest. Never the PC |
 
 If a place cannot be used, the call fails with the reason and takes no other place.
 

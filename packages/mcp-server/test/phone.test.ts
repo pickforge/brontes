@@ -110,13 +110,17 @@ it("picks the place, names it and never picks the PC by itself", async () => {
   expect((await call("use_place", { place: "pc" })).errors[0]).toContain("brontes-use is not installed");
 
   const asked = path.join(dirs.root, "asked");
-  writeScript(path.join(dirs.binDir, "brontes-use"), `echo "$*" >> "${asked}"\ncase "$*" in *helium*) echo '{"ok":false}' ;; *) echo '{"ok":true,"memory":{"app":"private"}}' ;; esac`);
-  expect((await call("use_place", { place: "pc" })).errors[0]).toContain("browser of this PC is not connected");
+  writeScript(path.join(dirs.binDir, "brontes-use"), `echo "$*" >> "${asked}"\ncase "$*" in *helium*) echo '{"ok":false,"policy_valid":true,"extension_connected":true,"extension_outdated":true}' ;; *) echo '{"ok":true,"memory":{"app":"private"}}' ;; esac`);
+  expect((await call("use_place", { place: "pc" })).errors[0]).toContain("outdated and must be reloaded");
+  expect((await call("use_place", { place: "pc", task: "desktop-app", url: "https://example.com" })).errors[0]).toContain("url only works");
   const pc = await call("use_place", { place: "pc", task: "desktop-app" });
   expect(pc).toMatchObject({ ok: true, place: "pc", drive: { command: "brontes-use", args: ["--mode", "host"] } });
   expect(JSON.stringify(pc)).not.toContain("private");
   expect(fs.readFileSync(asked, "utf8")).toBe("--mode helium status\n--mode host status\n");
   expect((await call("session_status")).sessions).toHaveLength(1);
+  const before = phone.requests.length;
+  expect((await call("use_place", { place: "phone", task: "desktop-app" })).errors[0]).toContain("cannot run a desktop app");
+  expect(phone.requests).toHaveLength(before);
   phone.on.take = () => ({ error: { code: "phone_locked" } });
   expect(await call("use_place", { place: "phone" })).toMatchObject({ ok: false, code: "phone_locked" });
 });

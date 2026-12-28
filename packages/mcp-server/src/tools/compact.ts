@@ -165,7 +165,7 @@ function registerCompactCoreVerbs(
     {
       title: "Manage Brontes sessions",
       description:
-        "Session lifecycle. Actions: create ({type, title?, width?, height?, avdName?, url?, profile?}; type phone takes the person's own phone), use ({place?: auto|phone|isolated|pc, task?: browser|desktop-app|phone-app, title?, url?}) picks the place and names it, status ({sessionId?}), title ({sessionId, title}), destroy ({sessionId}), profiles ({}).",
+        "Session lifecycle. Actions: create ({type, title?, width?, height?, avdName?, url?, profile?}; type phone takes the person's own phone), use ({place?: auto|phone|isolated|pc, task?: browser|desktop-app|phone-app, title?, url?}) names the place it uses: auto takes the person's phone for phone-app and an isolated computer for the rest, pc only when the person asked for their own PC, status ({sessionId?}), title ({sessionId, title}), destroy ({sessionId}), profiles ({}).",
       inputSchema: {
         action: z.enum(["create", "use", "status", "title", "destroy", "profiles"]),
         params: paramsField,

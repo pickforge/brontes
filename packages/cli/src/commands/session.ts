@@ -301,7 +301,7 @@ export async function runUsePlace(place: Place, opts: UsePlaceOptions): Promise<
   const { task, ...options } = opts;
   let chosen: ChosenPlace;
   try {
-    chosen = choosePlace(place, task);
+    chosen = choosePlace(place, task, options.url);
   } catch (error) {
     return runReported(opts, () => Promise.reject(error));
   }
@@ -309,7 +309,7 @@ export async function runUsePlace(place: Place, opts: UsePlaceOptions): Promise<
   const { mode } = chosen;
   return runReported(opts, async () => {
     const pc = await usePc(mode);
-    return { data: { ...pc }, lines: [`using this PC: ${[pc.drive.command, ...pc.drive.args].join(" ")} <command>`] };
+    return { data: { ...pc }, lines: ["using the place: pc", `drive it with: ${[pc.drive.command, ...pc.drive.args].join(" ")} <command>`] };
   });
 }
 
@@ -323,7 +323,7 @@ export async function runSessionCreate(
     await reapDeadRunningSessions(process.env, reaperRuntime);
     const sessions = await createLocalSessions(opts.type, createRuntime(opts));
 
-    const lines = sessions.map(describeCreated);
+    const lines = [...(opts.place === undefined ? [] : [`using the place: ${opts.place}`]), ...sessions.map(describeCreated)];
     const data: Record<string, unknown> = { ...(opts.place === undefined ? {} : { place: opts.place }), sessions };
     const errors: string[] = [];
     await applyAutoClose(sessions.map((created) => created.id), opts.keep === true ? "keep" : "auto")

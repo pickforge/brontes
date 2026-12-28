@@ -26,7 +26,18 @@ const ISOLATED_TYPES: Record<PlaceTask, SessionType> = {
 };
 
 /** Never picks the person's PC by itself: that needs their own words. */
-export function choosePlace(place: Place = "auto", task: PlaceTask = "browser"): ChosenPlace {
+export function choosePlace(place: Place = "auto", task: PlaceTask = "browser", url?: string): ChosenPlace {
+  const chosen = matchPlace(place, task);
+  if (url !== undefined && !(chosen.place === "isolated" && chosen.type === "browser")) {
+    throw new Error("url only works with an isolated browser. Open the page after the place is ready");
+  }
+  return chosen;
+}
+
+function matchPlace(place: Place, task: PlaceTask): ChosenPlace {
+  if (place === "phone" && task === "desktop-app") {
+    throw new Error("The phone cannot run a desktop app. Use the PC, or an isolated computer");
+  }
   if (place === "phone" || (place === "auto" && task === "phone-app")) return { place: "phone", type: "phone" };
   if (place !== "pc") return { place: "isolated", type: ISOLATED_TYPES[task] };
   if (task === "phone-app") throw new Error("The PC cannot run a phone app. Use the phone, or an isolated emulator");
@@ -45,17 +56,23 @@ export async function usePc(mode: "helium" | "host", env: EnvLike = process.env)
   if (binary === null) throw new Error(`${PC_COMMAND} is not installed, so Brontes cannot use this PC. Use an isolated computer`);
   const args = ["--mode", mode];
   const { stdout } = await runCommand(binary, [...args, "status"], { env, timeoutMs: PC_STATUS_TIMEOUT_MS });
-  if (!isReady(stdout)) {
-    const part = mode === "helium" ? "The browser of this PC is not connected to Brontes" : "The Brontes service of this PC does not answer";
-    throw new Error(`${part}. Tell the person and offer an isolated computer`);
-  }
+  const problem = pcProblem(stdout, mode);
+  if (problem !== undefined) throw new Error(`${problem}. Tell the person and offer an isolated computer`);
   return { place: "pc", drive: { command: PC_COMMAND, args } };
 }
 
-function isReady(stdout: string): boolean {
+/** Only known flags are read. The rest of the status describes the person's PC and stays out of the answer. */
+function pcProblem(stdout: string, mode: "helium" | "host"): string | undefined {
+  let status: Record<string, unknown> | null = null;
   try {
-    return (JSON.parse(stdout) as { ok?: unknown } | null)?.ok === true;
+    status = JSON.parse(stdout);
   } catch {
-    return false;
+    // Reported below as no answer.
   }
+  if (status?.ok === true) return undefined;
+  if (mode === "host" || status === null) return "The Brontes service of this PC does not answer";
+  if (status.policy_valid === false) return "The browser policy of this PC is broken";
+  if (status.extension_connected === false) return "The browser of this PC is not connected to Brontes";
+  if (status.extension_outdated === true) return "The Brontes extension in the browser of this PC is outdated and must be reloaded";
+  return "The browser of this PC is not ready for Brontes";
 }

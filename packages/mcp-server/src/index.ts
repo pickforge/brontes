@@ -49,7 +49,8 @@ function registerProfileTools(server: McpServer, ctx: ServerContext, profile: Mc
 const COMPACT_PROFILE_INSTRUCTIONS = [
   "Compact Brontes MCP profile loaded (7 target-polymorphic verbs + request_user_input).",
   "Map standard workflow steps onto these exact tools:",
-  '- Session lifecycle: brontes_session({action: "create"|"status"|"title"|"destroy"|"profiles", params})',
+  '- Session lifecycle: brontes_session({action: "create"|"use"|"status"|"title"|"destroy"|"profiles", params})',
+  "- One call for the person's phone, their PC or an isolated computer: action \"use\". pc only when the person asked for their own PC; auto takes their phone for phone-app.",
   '- Observe desktop/android: brontes_observe({target: "desktop"|"android", kind: "screenshot"|"region"|"windows"|"ui_tree"|"logcat", params})',
   '- Act on desktop/android: brontes_act({target: "desktop"|"android", action: "...", params})',
   '- Visual wait (desktop): brontes_wait({target: "desktop", params})',
