@@ -107,6 +107,9 @@ export async function startPeerServer(options: PeerServerOptions): Promise<{ por
     answer(request, response).catch((error: unknown) => {
       if (response.headersSent) response.destroy();
       else reply(response, error instanceof NotShared ? 404 : 400, { error: publicReason(error) });
+    }).finally(() => {
+      // After an early answer, an unread upload would hide that the other side hung up.
+      request.removeAllListeners("readable");
       request.resume();
     });
   });

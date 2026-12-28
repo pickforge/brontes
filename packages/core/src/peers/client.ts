@@ -53,9 +53,19 @@ function connect(peer: PeerTarget, route: string, { method = "GET", body, signal
       clearTimeout(timer);
     }));
     request.setTimeout(IDLE_MS, () => request.destroy(new Error(`${peer.name} stopped answering`)));
-    request.once("response", resolve);
+    // An answer can come before the upload ends. Then nobody reads the rest, and the connection would stay open.
+    // Node marks the request as done then, so only the socket itself can still be closed.
+    const finish = (): void => {
+      request.socket?.destroy();
+      body?.destroy();
+    };
+    request.once("response", (response) => {
+      response.once("end", finish).once("close", finish);
+      resolve(response);
+    });
     request.once("error", (error) => {
       clearTimeout(timer);
+      finish();
       reject(connected || signal?.aborted ? error : new PeerUnreachable(peer.name));
     });
     if (body === undefined) request.end();

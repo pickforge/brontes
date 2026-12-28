@@ -135,6 +135,8 @@ it("passes over a file that does not fit, and says so to the sender", async () =
   const large = await queueMessage(PC, { files: [file] }, boat);
   const text = await queueMessage(PC, { text: "small" }, boat);
   const upload = await queueMessage(BOAT, { files: [file] }, pc);
+  const open = () => process.getActiveResourcesInfo().filter((kind) => kind === "TCPSocketWrap" || kind === "FSReqPromise").length;
+  const before = open();
   vi.spyOn(fs.promises, "statfs").mockResolvedValue({ bavail: 0, bsize: 4096 } as fs.StatsFs);
   await expect(pullMessage(target, pc)).rejects.toMatchObject({ id: large.message.id, message: "Not enough free space" });
   expect(await pullMessage(target, pc, { skip: [large.message.id] })).toBe(text.message.id);
@@ -143,6 +145,7 @@ it("passes over a file that does not fit, and says so to the sender", async () =
   await pushMessage(target, upload);
   vi.spyOn(fs.promises, "statfs").mockResolvedValue({ bavail: 0, bsize: 4096 } as fs.StatsFs);
   await pushMessage(target, upload); // It has this one, so the size does not matter.
+  await expect.poll(open).toBeLessThanOrEqual(before); // An answer in the middle of an upload ends the upload.
   expect(await readInbox({}, boat)).toHaveLength(1);
 });
 
