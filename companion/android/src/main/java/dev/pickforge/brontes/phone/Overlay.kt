@@ -123,10 +123,14 @@ class Overlay(private val service: HandsService, private val control: Control, p
 
     // --- Place ---
 
+    private fun widest(area: Placement.Area): Int {
+        val scale = service.resources.configuration.fontScale.coerceAtLeast(1f)
+        return minOf((service.dp(CAPSULE_WIDTH) * scale).toInt(), area.right - area.left)
+    }
+
     /** As wide as its words. Larger text gets a wider capsule, as far as the screen goes. */
     private fun size(): Size {
-        val scale = service.resources.configuration.fontScale.coerceAtLeast(1f)
-        val widest = area().let { minOf((service.dp(CAPSULE_WIDTH) * scale).toInt(), it.right - it.left) }
+        val widest = widest(area())
         val any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         capsule.measure(View.MeasureSpec.makeMeasureSpec(widest, View.MeasureSpec.AT_MOST), any)
         return Size(capsule.measuredWidth, capsule.measuredHeight)
@@ -152,7 +156,12 @@ class Overlay(private val service: HandsService, private val control: Control, p
      * when the words get longer or shorter, because a finger may already be on its way there.
      */
     private fun home(size: Size, area: Placement.Area): Point {
-        val left = store.capsule ?: return Point(((area.left + area.right + service.dp(USUAL_WIDTH)) / 2 - size.width).coerceAtLeast(area.left), area.bottom - size.height)
+        val left = store.capsule
+        if (left == null) {
+            // Even the longest words fit between the edge of the screen and here.
+            val end = maxOf((area.left + area.right + service.dp(USUAL_WIDTH)) / 2, area.left + widest(area))
+            return Point(end - size.width, area.bottom - size.height)
+        }
         return Point(left.x(size.width, area), left.y(size.height, area))
     }
 
