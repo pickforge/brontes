@@ -11,6 +11,7 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.Semaphore
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
@@ -117,7 +118,9 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
                 return JSONObject()
             }
             "release" -> {
-                control.release(if (q.optBoolean("any")) null else q.getString("session"))
+                val session = if (q.optBoolean("any")) null else q.getString("session")
+                session?.let(::returnToOrigin)
+                control.release(session)
                 return JSONObject()
             }
         }
@@ -130,11 +133,18 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         return JSONObject()
     }
 
+    /** After the last input, never during one. A phone that does not answer in time is given back as it is. */
+    private fun returnToOrigin(session: String) {
+        val done = INPUTS.submit { runCatching { HandsService.current().returnToOrigin(session) } }
+        runCatching { done.get(RETURN_MS, TimeUnit.MILLISECONDS) }.onFailure { done.cancel(false) }
+    }
+
     private fun act(op: String, session: String, q: JSONObject): JSONObject {
         app.control.requireAgent(session)
         val hands = HandsService.current()
         // Before the clock starts: the time the person holds the capsule is not the agent's.
         if (op !in READS) hands.awaitCapsule()
+        hands.rememberOrigin()
         hands.startCommand()
         var meanwhile = ""
         try {
@@ -203,6 +213,7 @@ class LinkServer(private val app: PhoneApp, address: InetAddress, private val pa
         private const val MAX_REQUEST = 256 * 1024
         private const val HELLO_MS = 10_000
         private const val REJECT_MS = 1_000L
+        private const val RETURN_MS = 1_500L
         /** One hand: input from every connection runs in order. SIDE_OPS keep answering meanwhile. */
         private val INPUTS = Executors.newSingleThreadExecutor()
         private val READS = setOf("tree", "screenshot")
