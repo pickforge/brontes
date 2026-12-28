@@ -9,6 +9,7 @@ import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerCompactTools } from "./tools/compact.js";
 import { registerDesktopTools } from "./tools/desktop.js";
 import { registerLearnTools } from "./tools/learn.js";
+import { registerPeerTools } from "./tools/peer.js";
 import { registerSessionTools } from "./tools/session.js";
 import { registerTakeoverTools } from "./tools/takeover.js";
 import { registerUnslopTools } from "./tools/unslop.js";
@@ -41,7 +42,10 @@ function registerProfileTools(server: McpServer, ctx: ServerContext, profile: Mc
   if (profile !== "desktop") registerAndroidTools(server, ctx);
   registerArtifactTools(server, ctx);
   registerTakeoverTools(server, ctx);
-  if (profile === "all") registerLearnTools(server, ctx);
+  if (profile === "all") {
+    registerLearnTools(server, ctx);
+    registerPeerTools(server, ctx);
+  }
   registerUnslopTools(server, ctx);
   registerUserTools(server);
 }

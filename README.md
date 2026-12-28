@@ -935,6 +935,7 @@ pickforge-lab agents add --name my-agent --mcp-command "pickforge-lab mcp serve"
 | Android | `android start`, `android install-apk <apk> [--wait-ready <s>]`, `android launch-app <pkg> [--wait-ready <s>]`, `android screenshot`, `android tap <x> <y>`, `android swipe <x1> <y1> <x2> <y2> [durationMs]`, `android type <text>`, `android back`, `android home`, `android ui-tree`, `android logcat`, `android adb [args...]` |
 | Place | `use [auto\|phone\|pc\|isolated] --task <task>` ([one command for the three places](docs/phone-control.md#one-command-for-the-three-places)) |
 | Phone | `phone pair --serial <serial> [--apk <path>]`, `phone status`, `phone stop`, `phone forget` ([your own phone](docs/phone-control.md)) |
+| Peers | `peer list`, `peer send <machine> [files] --text <text>`, `peer inbox`, `peer files`, `peer get`, `peer allow`, `peer open`, `peer start` ([messages and files between your machines](docs/peers.md)) |
 | Artifacts | `artifacts list`, `artifacts open <runId>`, `artifacts report [runId]` (shareable HTML path and size; JSON includes `shareReportPath`, `shareReportBytes`, `reportPath`, `outcome`, `device`), `artifacts export [runId]` (glyph frames, pointer track, optional `--video` slideshow) |
 | Agents | `agents list`, `agents install <agent> [--browser]`, `agents link <agent> [--browser]`, `agents unlink <agent>`, `agents doctor`, `agents add` |
 | Browser | `browser devtools-mcp`, `profile list`, `profile delete <name> [--yes]` |
@@ -1053,6 +1054,7 @@ Profiles reduce the catalog size. They do not restrict access to devices.
 - **Sessions:** `session_create` (optional `title`), `use_place` ([phone, PC or isolated](docs/phone-control.md#one-command-for-the-three-places)), `session_status`, `session_title`
   (sets or clears the title so the human watching can tell sessions apart),
   `session_destroy`.
+- **Peers:** `peer_list`, `peer_send`, `peer_inbox`, `peer_files`, `peer_get` ([your other machines](docs/peers.md))
 - **Desktop:** `desktop_windows`, `desktop_focus`, `desktop_launch`, `desktop_exec`,
   `desktop_screenshot`, `desktop_wait`, `desktop_click`, `desktop_move`, `desktop_scroll`,
   `desktop_drag`, `desktop_double_click`, `desktop_type`, `desktop_key`,

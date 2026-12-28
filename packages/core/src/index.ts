@@ -617,3 +617,8 @@ export {
   type ImportedVideoSummary,
   type VideoProbeInfo,
 } from "./learn-video.js";
+export { getPeerFile, listPeerFiles } from "./peers/client.js";
+export { readInbox } from "./peers/mailbox.js";
+export { allowedPeer, describePeers, runPeerService, sendToPeer } from "./peers/service.js";
+export { allowPeer, closeFolder, denyPeer, openFolder } from "./peers/store.js";
+export { findNode, readTailnet } from "./peers/tailnet.js";
