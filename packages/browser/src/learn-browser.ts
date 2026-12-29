@@ -12,7 +12,7 @@ import {
   sanitizeUntrustedText,
   sanitizeUrlForEvidence,
   startRedemonstration,
-  withAgentPermit,
+  withCapturePermit,
   type EnvLike,
   type LearnMomentKind,
   type LearnSessionRecord,
@@ -464,7 +464,8 @@ export async function applyPortableSkillInBrowser(
 
   // Keep the permit between steps so a short handoff cannot split a replay.
   // Each extension request also checks for a pending takeover before acting.
-  return withAgentPermit(opts.sessionId, env, async () => {
+  // What it reports is text of the page.
+  return withCapturePermit(opts.sessionId, env, async () => {
     const chosen = await chooseTab(opts.sessionId, env, opts.targetId);
     const request: TabRequest = (method, params) =>
       extensionRequest(opts.sessionId, env, method, { tabId: Number(chosen.targetId), ...params });

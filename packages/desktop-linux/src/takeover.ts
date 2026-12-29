@@ -15,9 +15,9 @@ import {
   readHumanLease,
   releaseHumanLease,
   renewHumanLease,
-  secretMayBeShown,
   setHumanLeaseVncPending,
   updateSession,
+  withCaptureLock,
   StaleHumanLeaseError,
   type DesktopSessionInfo,
   type EnvLike,
@@ -642,8 +642,8 @@ export async function endHumanTakeover(
             "screenshots",
             `${actionId}.png`,
             async (outPath) => {
-              if (await secretMayBeShown(handle.sessionId, registryEnv)) throw new Error("A filled secret may be on the screen");
-              await screenshot({ display: handle.display, outPath, env: opts.env });
+              await withCaptureLock(handle.sessionId, registryEnv, () =>
+                screenshot({ display: handle.display, outPath, env: opts.env }));
             },
           );
           screenshotPath = path.join("screenshots", `${actionId}.png`);

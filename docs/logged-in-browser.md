@@ -62,19 +62,21 @@ some-vault read password | brontes-lab browser secret-fill \
 - `--kind` is `user`, `password` or `code`. Exactly one visible field must fit. Two that fit are
   as good as none, so a page to change a password is refused.
 - The value goes to one document. If the page moves on first, nothing is written.
-- `--submit` then sends the form as the Enter key would, only when it goes to the same origin.
+- `--submit` then sends the form as the Enter key would, only when it goes to the same origin
+  and does not put its fields in the address.
 
 | Answer | Exit | Meaning |
 |---|---|---|
 | `filled` | 0 | Written. With `--submit`, the form was not seen to be sent |
 | `sent` | 0 | Written, and the form was sent. It does not say that the login worked |
 | `wrong_site` | 3 | Nothing written: another origin |
-| `no_field` | 3 | Nothing written: no field fits, more than one does, or the page moved on |
+| `no_field` | 3 | Nothing written: no field fits, more than one does, or the page is gone |
 | `busy` | 3 | Nothing written: a person has control, an agent action or a demonstration is running, or the page is loading |
-| an error | 1 | Not known. Look at the page before another try |
+| an error | 1 | Not known, also when the page moved on at that moment. Look at the page before another try |
 
 After a password or a code, `take_snapshot`, `wait_for` and every screenshot of the session are
 refused until its field is gone or the page changes. A person still sees the page in the viewer.
+For the rest of that session, no picture is kept when a person gives control back.
 
 This is a command for programs, not an MCP tool. It does not protect the value from other
 programs that run as the same user, or from the page that receives it.

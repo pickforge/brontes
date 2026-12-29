@@ -623,4 +623,4 @@ export { allowedPeer, describePeers, runPeerService, sendToPeer } from "./peers/
 export { allowPeer, closeFolder, denyPeer, openFolder } from "./peers/store.js";
 export { findNode, readTailnet } from "./peers/tailnet.js";
 
-export { SecretShownError, secretMayBeShown, withCapturePermit, withSecretFill } from "./secret-guard.js";
+export { SecretShownError, withCaptureLock, withCapturePermit, withSecretFill } from "./secret-guard.js";

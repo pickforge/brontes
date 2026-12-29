@@ -24,8 +24,13 @@ const PAGES: Record<string, string> = {
   "/login": login(),
   "/away": login("https://other.test/in"),
   "/two": `<form><input type="password" name="a"><input type="password" name="b"></form>`,
+  "/needs": `<form method="post" action="/in"><input name="shop" required><input type="password" name="p"><button>Go</button></form>`,
+  "/get": `<form action="/in"><input type="password" name="p"><button>Go</button></form>`,
+  "/names": `<form><input name="a" autocomplete="username"><input name="b" autocomplete="username"><input type="password" name="p"></form>`,
   "/news": `<input type="email" name="email" placeholder="Newsletter">`,
-  "/code": `<input autocomplete="one-time-code" name="otp">`,
+  "/code": `<input autocomplete="one-time-code" name="otp"><p></p><script>onpageshow=()=>document.querySelector("p").textContent="holds:"+document.querySelector("input").value</script>`,
+  "/returns": "<p>Turning</p><script>onload=()=>setTimeout(()=>history.back(),50)</script>",
+  "/both": `<input type="password" name="p"><input type="number" autocomplete="one-time-code">`,
   "/late": `<form method="post" action="/in"><input type="password" name="p" oninput="setTimeout(()=>document.querySelector('button').disabled=false,150)"><button disabled>Go</button></form>`,
   "/shows": `<main><input type="password" name="p" oninput="const t=document.createElement('input');t.value=this.value;this.replaceWith(t);document.querySelector('p').textContent=t.value"><p></p></main>`,
   "/in": "<p>Welcome</p>",
@@ -102,7 +107,7 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
     await vi.waitFor(async () => expect(await snapshot()).toContain("Welcome"), { timeout: 5_000 });
     await open(`${at("shop.test")}/late`);
     expect(await fill("password", at("shop.test"), true)).toBe("sent");
-    expect(posted).toHaveLength(2);
+    await vi.waitFor(() => expect(posted).toHaveLength(2), { timeout: 5_000 });
   });
 
   it("writes nothing for another site, a look-alike, http, another port or a foreign frame", { timeout: 60_000 }, async () => {
@@ -126,16 +131,28 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
   it("takes no guess, and sends no form to another site", { timeout: 60_000 }, async () => {
     const shop = at("shop.test");
     const before = posted.length;
-    for (const [page, kind] of [["/two", "password"], ["/news", "user"], ["/login", "code"], ["/in", "password"]] as const) {
+    for (const [page, kind] of [["/two", "password"], ["/names", "user"], ["/news", "user"], ["/login", "code"], ["/in", "password"]] as const) {
       await open(shop + page);
       expect(await fill(kind), page).toBe("no_field");
     }
-    await open(`${shop}/away`);
-    expect(await fill("password", shop, true)).toBe("filled");
+    for (const page of ["/away", "/needs", "/get"]) {
+      await open(shop + page);
+      expect(await fill("password", shop, true), page).toBe("filled");
+    }
     await open(`${shop}/code`);
     expect(await fill("code")).toBe("filled");
     await expect(capture()).rejects.toThrow("still on this page");
+    // A password and a code on one page: emptying one does not clear the other.
+    await open(`${shop}/both`);
+    expect(await fill("password")).toBe("filled");
+    expect(await fill("code")).toBe("no_field");
+    await expect(capture()).rejects.toThrow("still on this page");
+    await open(`${shop}/code`);
+    expect(await fill("code")).toBe("filled");
     expect(posted).toHaveLength(before);
+    // "Back" brings the page without the code.
+    await open(`${shop}/returns`);
+    await vi.waitFor(async () => expect(await snapshot()).toMatch(/holds:(?!zebra)/), { timeout: 5_000 });
     // The page put it in another field, and in its text.
     await open(`${shop}/shows`);
     expect(await fill("password")).toBe("filled");
@@ -151,7 +168,7 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
     expect(await fill("password")).toBe("busy");
     done();
     await looking;
-    await withSecretFill(session.id, env, async () => {
+    await withSecretFill(session.id, env, true, async () => {
       await expect(capture()).rejects.toThrow("still on this page");
       expect(await fill("password")).toBe("busy");
     });

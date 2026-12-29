@@ -1,5 +1,8 @@
 /* global chrome, recording */
 // Writes a password, a user name or a code for `browser secret-fill`. No page tool reaches this.
+/** An error page of the browser, or a closed tab. */
+const NO_PAGE = /showing error page|No tab with id/i;
+
 async function inDocuments(target, func, args) {
   await chrome.scripting.executeScript({ target, world: "ISOLATED", files: ["secret-page.js"] });
   return chrome.scripting.executeScript({ target, world: "ISOLATED", func, args });
@@ -7,8 +10,16 @@ async function inDocuments(target, func, args) {
 
 /** The one document that has the field, or why there is none. The secret is not sent to any page for this. */
 async function findDocument(tabId, origin, kind) {
-  const frames = await inDocuments({ tabId, allFrames: true }, (...args) => globalThis.brontesSecret?.look(...args), [origin, kind]);
+  let frames;
+  try {
+    frames = await inDocuments({ tabId, allFrames: true }, (...args) => globalThis.brontesSecret?.look(...args), [origin, kind]);
+  } catch (error) {
+    if (NO_PAGE.test(error?.message)) return { answer: "no_field" };
+    throw error;
+  }
   if (!frames.find((frame) => frame.frameId === 0)?.result?.here) return { answer: "wrong_site" };
+  // A second field may be on its way.
+  if (frames.some((frame) => frame.result?.here && frame.result.loading)) return { answer: "busy" };
   const withField = frames.filter((frame) => frame.result?.field);
   const fits = withField.filter((frame) => frame.result.here);
   if (fits.length === 1) return { documentId: fits[0].documentId };
@@ -57,7 +68,7 @@ async function secretShown(tab) {
     });
     return frames.some((frame) => frame.result !== false);
   } catch (error) {
-    return !/showing error page|No tab with id/i.test(error?.message);
+    return !NO_PAGE.test(error?.message);
   }
 }
 

@@ -45,7 +45,7 @@ export async function fillSecret({ sessionId, origin, kind, value, submit = fals
     throw new Error("Expected a running Chromium session with the Brontes extension");
   }
   try {
-    const reply = await withSecretFill(sessionId, env, () => extensionRequest(sessionId, env, "secret.fill", { origin, kind, value, submit }));
+    const reply = await withSecretFill(sessionId, env, kind !== "user", () => extensionRequest(sessionId, env, "secret.fill", { origin, kind, value, submit }));
     if (reply === undefined) return "busy";
     const answer = ANSWERS.find((one) => one === reply?.answer);
     if (!answer) throw new Error("no answer");
