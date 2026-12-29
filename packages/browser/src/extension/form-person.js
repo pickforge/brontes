@@ -26,9 +26,7 @@
       ...told(small.map((node) => node.innerText ?? "")),
     ];
     // The current one of a menu is no name: it may be "Settings". It only counts for the seal.
-    // A line may have more in it than the name. One that begins with a name that is known says nothing new.
-    const rest = told(page).filter((name) => !clear.some((one) => one && name?.startsWith(one.trim())));
-    const names = new Set([...clear, ...rest].map((name) => name?.trim()).filter(Boolean));
+    const names = new Set([...clear, ...told(page)].map((name) => name?.trim()).filter(Boolean));
     const seal = [marks, small.flatMap((node) => lines(node.innerText ?? "")), all("header,nav,[role=banner]").flatMap((node) => lines(node.innerText ?? "")), page.filter((line) => AS.test(line) || HELLO.test(line))];
     return { account: names.size === 1 ? [...names][0] : undefined, seal };
   }

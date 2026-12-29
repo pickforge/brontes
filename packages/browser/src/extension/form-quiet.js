@@ -3,23 +3,23 @@
 (() => {
   /** The address that our form goes to, until its "navigate" was heard. */
   let going;
-  /** Only the one warning that belongs to it. Any later one is for the work of a person that was not saved. */
+  /** The warning of unsaved work that follows it at once. Any other one is for the page. */
   let leaving = false;
   let timer;
   navigation.addEventListener("navigate", (event) => {
-    if (going === undefined) return;
+    if (going === undefined || !event.formData || event.destination.url !== going) return;
     event.stopImmediatePropagation();
-    if (event.formData && event.destination.url === going) going = undefined;
+    [going, leaving] = [undefined, true];
+    setTimeout(() => { leaving = false; }, 0);
   }, true);
   addEventListener("beforeunload", (event) => {
-    if (!leaving) return;
-    event.stopImmediatePropagation();
+    if (leaving) event.stopImmediatePropagation();
     leaving = false;
   }, true);
   globalThis.brontesQuiet = (to) => {
-    [going, leaving] = [to, true];
+    going = to;
     clearTimeout(timer);
     // The browser may never begin, such as when a rule of the page forbids it.
-    timer = setTimeout(() => { [going, leaving] = [undefined, false]; }, 5_000);
+    timer = setTimeout(() => { going = undefined; }, 5_000);
   };
 })();

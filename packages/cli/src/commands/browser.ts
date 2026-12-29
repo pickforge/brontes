@@ -103,7 +103,7 @@ export async function runBrowserFormSend(opts: BrowserFormOptions & { form: stri
     return {
       data: { ...went }, lines: [Object.values(went).join(" ")],
       errors: went.answer !== "unknown" ? [] : [went.why
-        ? "The form left, and the site asked to send it again, which was not done. Never send it again by yourself."
+        ? "The form left, and the site asked for it once more. Look at the page, and never send it again by yourself."
         : "The form may have left. Look at the page, and never send it again by yourself."],
     };
   });

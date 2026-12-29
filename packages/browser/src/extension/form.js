@@ -2,12 +2,15 @@
 // Reads the forms of a page for `browser form-look`, and sends one for `browser form-send`. No page tool reaches this.
 const [KEEP_OUT, LET_IN, LET_POST] = [1, 2, 3];
 const LONGEST_SEND = 18_000;
+/** A page that a dialog held for longer is not the one that was looked at. */
+const LONGEST_HOLD = 5_000;
 
 /** Another one each time a person takes control, the line to this worker falls, or the worker begins. */
 let formTurn = crypto.randomUUID();
 /** The one form that is on its way, until the browser has really ended with it. */
 let sending;
-let lastSend;
+/** The one that waits for the word to go. */
+let planned;
 globalThis.formsChangeTurn = () => {
   formTurn = crypto.randomUUID();
   // The person may want to go elsewhere, and the rules of the tab are in the way until this one ends.
@@ -87,18 +90,17 @@ function beginSend(tabId, target, origin) {
   const watch = watchSend(tabId, origin);
   async function giveUp() {
     watch.tell({ answer: "unknown" });
+    // A dialog of the page may hold our script. If it still runs when the dialog is gone, what it sends is stopped here.
+    await noMorePosts();
     await stopPage(target);
+    await new Promise((resolve) => setTimeout(resolve, 300));
     if (!watch.begun()) watch.end({ answer: "unknown" });
   }
   const timer = setTimeout(giveUp, LONGEST_SEND);
-  const one = { ...watch, giveUp, said: undefined };
-  void watch.answer.then(async (said) => {
-    clearTimeout(timer);
-    if (said.answer === "sent") await settled(tabId);
-    one.said = said;
-  });
+  const one = { ...watch, giveUp };
+  void watch.answer.then(() => clearTimeout(timer));
   // Not before: as long as the request lives, the site may still ask for another.
-  void watch.over.then(freeTab).finally(() => { if (sending === one) sending = undefined; });
+  one.freed = watch.over.then(freeTab).finally(() => { if (sending === one) sending = undefined; });
   return one;
 }
 
@@ -111,7 +113,7 @@ async function settled(tabId) {
   }
 }
 
-const readForms = (target) => chrome.scripting.executeScript({ target, world: "ISOLATED", files: ["form-dom.js", "form-read.js", "form-person.js", "form-page.js"] });
+const readForms = (target) => chrome.scripting.executeScript({ target, world: "ISOLATED", files: ["form-dom.js", "form-button.js", "form-read.js", "form-person.js", "form-page.js"] });
 const GONE = /showing error page|No tab with id|^No document with id/i;
 async function askForms(target, name, args) {
   const [{ result } = {}] = await chrome.scripting.executeScript({
@@ -142,42 +144,72 @@ async function lookAtForms({ origin }) {
   }
 }
 
-async function sendSealed({ origin, form, given }) {
+/** All that has to fit before anything may leave. `ready` waits for the word to go. */
+async function planSend({ origin, form, given }) {
   const { answer, tabId, target } = await formDocument(origin);
   if (answer) return { answer };
-  const turn = formTurn;
-  const args = [origin, turn, form, given];
-  let plan;
+  const args = [origin, formTurn, form, given];
   try {
     await readForms(target);
-    plan = await askForms(target, "plan", args);
+    const { to, ...said } = await askForms(target, "plan", args);
+    if (said.answer !== "fits") return said;
+    planned = { ticket: crypto.randomUUID(), tabId, target, args, to };
+    return { answer: "ready", ticket: planned.ticket };
   } catch (error) {
     if (GONE.test(error?.message)) return { answer: "changed" };
     throw error;
   }
-  if (plan.answer !== "fits") return plan;
-  if (sending || turn !== formTurn) return { answer: "busy" };
+}
+async function sendPlanned({ ticket }) {
+  if (planned?.ticket !== ticket || sending) return { answer: "busy" };
+  const { tabId, target, args: [origin, turn, ...more], to } = planned;
+  planned = undefined;
   const one = beginSend(tabId, target, origin);
   sending = one;
-  lastSend = one;
-  /** Only while the page was not asked. */
-  const nothingLeft = (said) => { one.end(said); return said; };
+  /** Only while the page was not asked, or when it says so itself. */
+  async function nothingLeft(said) {
+    one.end(said);
+    await one.freed;
+    return said;
+  }
   // An address that is too long for a rule.
-  if (!await keepTab(tabId, origin, plan.to).then(() => true, () => false)) return nothingLeft({ answer: "refused", why: "too_big" });
+  if (!await keepTab(tabId, origin, to).then(() => true, () => false)) return nothingLeft({ answer: "refused", why: "too_big" });
   // A person who took control meanwhile has another turn, and the page is not asked.
   if (turn !== formTurn) return nothingLeft({ answer: "busy" });
-  const said = await askForms(target, "send", [...args, plan.to]).catch(() => undefined);
-  if (said && said.answer !== "left") return nothingLeft(said);
-  // The page went away before it answered. It may have left, whatever the error says, so only the watch knows.
-  if (!said) setTimeout(() => { if (!one.begun()) one.end({ answer: "unknown" }); }, 1_000);
-  return { sending: true };
+  void askForms(target, "send", [origin, turn, ...more, to, Date.now() + LONGEST_HOLD]).catch(() => undefined).then((said) => {
+    if (said && said.answer !== "left") return one.end(said);
+    // The page went away before it answered. It may have left, whatever the error says, so only the watch knows.
+    if (!said) setTimeout(() => { if (!one.begun()) one.end({ answer: "unknown" }); }, 1_000);
+  });
+  const said = await one.answer;
+  if (said.answer === "sent") await settled(tabId);
+  else if (said.answer !== "unknown") await one.freed;
+  return said;
 }
-/** Asked again and again, so that a person who takes control never has to wait for a slow site. */
-const sentNow = () => (lastSend ? lastSend.said ?? { sending: true } : { answer: "unknown" });
+
+/**
+ * The page may hold any of these for long, with a dialog or a slow site. So each begins at once, and who asked comes
+ * back for the result. A person who takes control then never waits for one of them.
+ */
+const jobs = new Map();
+function begin(work) {
+  const [id, job] = [crypto.randomUUID(), { said: undefined }];
+  jobs.set(id, job);
+  setTimeout(() => jobs.delete(id), 60_000);
+  void work.then((said) => { job.said = said; }, () => { job.said = { answer: "failed" }; });
+  return { job: id };
+}
+function resultOf(id) {
+  const job = jobs.get(id);
+  if (!job) return { answer: "failed" };
+  if (job.said) jobs.delete(id);
+  return job.said ?? { waiting: true };
+}
 
 globalThis.handleForm = async (method, params) => {
-  if (method === "form.look") return lookAtForms(params);
-  if (method === "form.send") return sendSealed(params);
-  if (method === "form.sent") return sentNow();
+  if (method === "form.look") return begin(lookAtForms(params));
+  if (method === "form.plan") return begin(planSend(params));
+  if (method === "form.go") return begin(sendPlanned(params));
+  if (method === "form.result") return resultOf(params.job);
   throw new Error("Unknown page operation");
 };

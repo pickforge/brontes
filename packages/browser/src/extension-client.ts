@@ -27,12 +27,13 @@ const assets = {
   "extension/manifest.json": "5cdb14bab7f56e4621cba51bc58fecf5a226701c026215703896769cf011498d",
   "extension/fill-page.js": "13960d42fb254b9a5b7d6d8df8b96a0378a493ac1eb3833d7622ce7531dd2897",
   "extension/fill.js": "5e647206f54654d3e8f09f7ad942f5933fe90ad9be9a7eeeb39a8c4714233e00",
+  "extension/form-button.js": "5b270172853cfda1320790db7fe250c4c7e04404a5ff2875e360a5f50963e592",
   "extension/form-dom.js": "8714003118c6bf1a3b8cd40fb2b721ee6b2154efab29f7ee46a9775487832119",
-  "extension/form-page.js": "997fe422bc4d948def78b91e7c308e7f80e7c057aff88e6414f9a2ad5af41c3d",
-  "extension/form-person.js": "13c70b649c6197c0b3ecaf2880764b9f8f570eb89caf06d682c7e6c4e22d9f54",
-  "extension/form-quiet.js": "fb7dbd763fc0676e301fc21f797202699d297cc64cb6c5186dc4de13a4bea341",
-  "extension/form-read.js": "fd97482894c2bb1063ccbbc172d4a94e8b6341afdeb01dc25fa0e1304bf401a7",
-  "extension/form.js": "6d55f7f1d0dbfaa01f6bac14fdd037a0cb569c12eda0a5c418781b289db31015",
+  "extension/form-page.js": "81897f771dab7cb773b00de930683e90570bb9545dd2304a8c6e54dcf30fc825",
+  "extension/form-person.js": "6fa3eabccf8e7fe7233626bc337f77c90b857653724d502ee1a87a595ad00dcc",
+  "extension/form-quiet.js": "0911aae5591bb82a04b3bad066554a70fd2147e03c255d2423163a870c765554",
+  "extension/form-read.js": "5fd6686597635c1add64b181c4047359e895414603d2946543dbe6862f788537",
+  "extension/form.js": "54aee9e6f4ea2c93b6471b6dc8f876412dfe9cafac00104201284e4ef57dbea9",
   "extension/tools.js": "8f9fae6aaf3a3e8e8fbbe9af04a526ec63339377bc57bb119b87f7e765012170",
 };
 

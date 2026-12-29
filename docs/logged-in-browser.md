@@ -108,16 +108,17 @@ it has. A box or a group of `radio` with an empty value is not sent. In one step
 and sends a form of its own, so the page gets no event, key or click before it leaves. It is a real
 navigation of that tab. A redirect with 301, 302 or 303 is followed inside the same origin only.
 A person who takes control meanwhile gets it at once: the browser stops the request, and the answer
-is `unknown`. The same happens when the site has not answered after 18 seconds.
+is `unknown`. The same happens when the site has not answered after 18 seconds. A dialog of the page
+does not keep them waiting either, and what it held is not sent when it closes.
 
 | Answer | Exit | Meaning |
 |---|---|---|
 | `sent` | 0 | The site answered. `status` is of the last answer. With `stopped: "other_site"`, it wanted to go on to another origin, and the browser did not |
 | `changed` | 3 | Nothing left: the page or the form is not the one of the look, a person had control since, or this seal was used |
 | `wrong_site` | 3 | Nothing left: another origin |
-| `busy` | 3 | Nothing left: a person has control, an agent action or a demonstration is running, or the page is loading |
-| `refused` | 3 | Nothing left. `why` is `password`, `file`, `secret` (a card or a code), `unreadable` (such as an `input` of the type `image`), `too_big`, `values`, `script`, `other_site` or `not_post` |
-| `unknown` | 1 | It may have left. With `why: "asked_again"`, it left, and the site asked for the same post again (307 or 308), which is not done |
+| `busy` | 3 | Nothing left: a person has control, an agent action or a demonstration is running, or the page is loading or held by a dialog |
+| `refused` | 3 | Nothing left. `why` is `password`, `file`, `secret` (a card or a code), `unreadable` (such as an `input` of the type `image`, or a button with an address that is not valid), `too_big`, `values`, `script`, `other_site` or `not_post` |
+| `unknown` | 1 | It may have left. With `why: "asked_again"`, it left, and the site asked for the same post again (307 or 308), which is not followed. See the limits below |
 
 Any other end is an error of the call, with exit 1. Never send again by yourself after `unknown`.
 

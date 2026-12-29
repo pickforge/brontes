@@ -31,7 +31,14 @@ const PAGES: Record<string, string> = {
   "/round": form(NOTE, "/round"),
   "/again": form(NOTE, "/again"),
   "/same": form(NOTE, "/same?q=a^b|c*#x"),
-  "/slow": form(NOTE, "/slow"),
+  // A frame with the name of a method of the window, which has to be stopped by that very method.
+  "/slow": `${form(NOTE, "/slow")}<iframe name="stop"></iframe>`,
+  "/dialog": `${form(NOTE)}<script>fetch("/hold").then(() => alert("Stay?"))</script>`,
+  "/charset": `<form method="post" action="/note"><input name="m"><input name="_charset_" value="original"></form>`,
+  "/charset-own": `<form method="post" action="/note"><input name="m"><input type="hidden" name="_charset_"></form>`,
+  "/lost": form(NOTE).replace("<button", `<button formaction="https://[" `),
+  "/policy": `${form(NOTE)}<script>addEventListener("beforeunload", () => navigator.sendBeacon("/warned"))</script>`,
+  "/two-anas": `<p>Signed in as Ana</p><p>Commenting as Ana Maria</p>${form(NOTE)}`,
   "/base-target": `<base target="_blank">${form(NOTE)}`,
   "/base-frame": `<base target="f"><iframe name="f"></iframe>${form(NOTE, "/again")}`,
   "/unsaved": `${form(NOTE, "/none")}<script>addEventListener("beforeunload", () => navigator.sendBeacon("/warned"))</script>`,
@@ -114,18 +121,35 @@ describe("the browser side of form-send, with a browser that answers when the te
     });
     vm.runInContext(fs.readFileSync(new URL("../src/extension/form.js", import.meta.url), "utf8"), context);
     const handle = context.handleForm as (method: string, params?: object) => Promise<unknown>;
-    return { fire, calls, rules, sent: () => handle("form.sent"), send: () => handle("form.send", { origin, form: "seal", given: { values: [] } }) };
+    let job: unknown;
+    const sent = () => handle("form.result", job as object);
+    /** The word to go. What comes of it is asked with `sent`. */
+    async function send() {
+      job = await handle("form.plan", { origin, form: "seal", given: { values: [] } });
+      const plan = await vi.waitFor(async () => {
+        const said = await sent() as { answer?: string };
+        expect(said.answer).toBe("ready");
+        return said;
+      });
+      job = await handle("form.go", plan);
+    }
+    const settle = (answer: object, timeout = 1_000) => vi.waitFor(async () => {
+      const said = await sent() as { waiting?: true };
+      if (said.waiting) throw new Error("waiting");
+      expect(said).toEqual(answer);
+    }, { timeout });
+    return { fire, calls, rules, send, sent, settle, takeControl: () => (context.formsChangeTurn as () => void)() };
   }
   const left = { answer: "left" };
 
   it("never says that nothing left when the page went away after it was asked", async () => {
     const it = begin((fire) => { fire("onBeforeRequest", {}); throw new Error("No document with id d"); });
-    expect(await it.send()).toEqual({ sending: true });
+    await it.send();
     it.fire("onCompleted", { statusCode: 200 });
-    await vi.waitFor(async () => expect(await it.sent()).toEqual({ answer: "sent", status: 200 }));
+    await it.settle({ answer: "sent", status: 200 });
     const silent = begin(() => { throw new Error("No document with id d"); });
-    expect(await silent.send()).toEqual({ sending: true });
-    await vi.waitFor(async () => expect(await silent.sent()).toEqual({ answer: "unknown" }), { timeout: 3_000 });
+    await silent.send();
+    await silent.settle({ answer: "unknown" }, 3_000);
   });
 
   it("never says sent after the site asked for the post again, whatever came then", async () => {
@@ -134,7 +158,7 @@ describe("the browser side of form-send, with a browser that answers when the te
     it.fire("onBeforeRequest", {});
     it.fire("onBeforeRedirect", { statusCode: 307, redirectUrl: "https://shop.test/note" });
     it.fire("onCompleted", { statusCode: 200 });
-    await vi.waitFor(async () => expect(await it.sent()).toEqual({ answer: "unknown", why: "asked_again" }));
+    await it.settle({ answer: "unknown", why: "asked_again" });
   });
 
   it("stops a request that takes too long, and keeps the rules until it has ended", async () => {
@@ -146,8 +170,9 @@ describe("the browser side of form-send, with a browser that answers when the te
       await vi.advanceTimersByTimeAsync(18_000);
       expect(await it.sent()).toEqual({ answer: "unknown" });
       expect(it.calls).toEqual(["plan", "send", "stop"]);
-      expect(it.rules).toContain(1);
-      expect(await it.send()).toEqual({ answer: "busy" });
+      expect([...it.rules]).toEqual([1, 2]);
+      await it.send();
+      expect(await it.sent()).toEqual({ answer: "busy" });
       it.fire("onErrorOccurred", {});
       await vi.advanceTimersByTimeAsync(1);
       expect([...it.rules]).toEqual([]);
@@ -167,6 +192,8 @@ describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
   let dropped = false;
   /** How long the site takes to ask for the same post again. */
   let pause = 20;
+  /** Lets the page show its dialog. */
+  let release = () => {};
 
   /** Answers late, in part or not at all. */
   function breaks(where: string, res: ServerResponse) {
@@ -199,6 +226,9 @@ describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
         const [status, to] = ({ "/away": [303, other], "/round": [302, "/done"], "/again": [307, "/note"], "/again-away": [308, other], "/same?q=a^b|c*": [307, where] } as Record<string, [number, string]>)[where] ?? [];
         if (req.method === "POST" && breaks(where, res)) return;
         res.setHeader("Content-Type", "text/html; charset=utf-8");
+        // No "allow-forms" here, so the browser does not even begin.
+        if (where === "/policy") res.setHeader("Content-Security-Policy", "sandbox allow-scripts allow-same-origin");
+        if (where === "/hold") { release = () => res.end(); return; }
         if (req.method === "POST" && status) Object.assign(res, { statusCode: status }).setHeader("Location", to ?? "");
         else if (req.method === "POST") res.statusCode = { "/none": 204, "/bad": 422 }[where] ?? 200;
         // For its own address again, the browser has to hear that the first one left.
@@ -355,6 +385,56 @@ describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
     expect(await send((await look()).forms[0]!)).toEqual({ answer: "sent", status: 200 });
   });
 
+  /** The page is held by a dialog from here on. */
+  async function showDialog() {
+    release();
+    await quiet();
+  }
+  /** What a person does with the dialog, while they have control. */
+  async function takeAndClose() {
+    const began = Date.now();
+    const lease = await acquireHumanLease(session.id, env);
+    expect(Date.now() - began).toBeLessThan(2_000);
+    execFileSync("xdotool", ["key", "Return"], { env: { ...process.env, DISPLAY: session.display } });
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await releaseHumanLease(session.id, lease.leaseId, env);
+  }
+
+  it("gives control at once while a dialog holds the page, and nothing leaves when it closes", { timeout: 60_000 }, async () => {
+    const one = await open("/dialog");
+    await showDialog();
+    const sent = send(one);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await takeAndClose();
+    expect(await sent).toEqual({ answer: "busy" });
+    // The dialog comes when the page was read, and before it is asked to send.
+    const two = await open("/dialog");
+    const ask = (method: string, params: Record<string, unknown>) => extensionRequest(session.id, env, method, params);
+    const result = async (job: Record<string, unknown>) => {
+      const said = await ask("form.result", job);
+      expect(said).not.toHaveProperty("waiting");
+      return said;
+    };
+    const plan = await ask("form.plan", { origin: shop, form: two.id, given: given(two) });
+    const ready = await vi.waitFor(() => result(plan));
+    await showDialog();
+    const going = await ask("form.go", ready);
+    await takeAndClose();
+    expect(await vi.waitFor(() => result(going))).toEqual({ answer: "unknown" });
+    await quiet();
+    expect(got).toEqual([]);
+    expect(await send(await open("/plain"))).toEqual({ answer: "sent", status: 200 });
+  });
+
+  it("sends a field called _charset_ as it was shown", { timeout: 60_000 }, async () => {
+    expect(await send(await open("/charset"))).toEqual({ answer: "sent", status: 200 });
+    expect(got).toEqual([`shop.test/note m=${MARKER}&_charset_=original`]);
+    const own = await open("/charset-own");
+    expect(own.fields[1]).toMatchObject({ type: "hidden", value: "UTF-8" });
+    expect(await send(own)).toEqual({ answer: "sent", status: 200 });
+    expect(got).toEqual([`shop.test/note m=${MARKER}&_charset_=UTF-8`]);
+  });
+
   it("voids a seal when the line to the browser fell", { timeout: 60_000 }, async () => {
     const one = await open("/plain");
     // Only the one of this session: its path has the folder of this test in it, or an alias of it.
@@ -386,6 +466,14 @@ describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
     await vi.waitFor(() => expect(got.map((one) => one.split(" ")[0])).toEqual(["shop.test/none", "shop.test/warned"]), { timeout: 2_000 });
   });
 
+  it("leaves that warning alone also when a rule of the page forbids the sending", { timeout: 60_000 }, async () => {
+    const sent = send(await open("/policy"));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await go("/plain");
+    await vi.waitFor(() => expect(got.map((one) => one.split(" ")[0])).toEqual(["shop.test/warned"]), { timeout: 2_000 });
+    expect(await sent).toEqual({ answer: "unknown" });
+  });
+
   it("reads empty attributes, names and pictures as the browser does", { timeout: 60_000 }, async () => {
     expect(await send(await open("/names"))).toEqual({ answer: "sent", status: 200 });
     const one = await open("/empty");
@@ -393,6 +481,9 @@ describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
     expect(one.buttons[1]).not.toHaveProperty("to");
     expect(await send(one)).toEqual({ answer: "sent", status: 200 });
     expect(got).toEqual([`shop.test/empty m=${MARKER}&s=`]);
+    expect(await open("/lost")).toMatchObject({ refused: "unreadable" });
+    await go("/two-anas");
+    expect(await look()).not.toHaveProperty("account");
     expect(await open("/picture")).toMatchObject({ refused: "unreadable", buttons: [] });
     await go("/settings");
     expect(await look()).not.toHaveProperty("account");

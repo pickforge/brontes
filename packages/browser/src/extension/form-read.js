@@ -1,7 +1,8 @@
 // One form, as facts: where it goes, and all that would leave with it.
 (() => {
   if (globalThis.brontesForms) return;
-  const { get, all, attr, baseOf, inSight, textOf, spoken, labelOf } = globalThis.brontesFormDom;
+  const { get, attr, inSight, textOf, spoken, labelOf } = globalThis.brontesFormDom;
+  const { isButton, isLost, hasPicture, buttonOf, address, methodOf, encodingOf } = globalThis.brontesFormButton;
   const elementsOf = (form) => [...get(HTMLFormElement.prototype, "elements").call(form)];
 
   const [MOST_FIELDS, MOST_BUTTONS, MOST_CHOICES, MOST_TEXT] = [300, 50, 1_000, 100_000];
@@ -10,7 +11,9 @@
   const CARD = /card.?(num|no\b|holder|code|exp|cvv)|\bcc.?(num|exp|csc|cvv|name)|\b(cvv|cvc|csc)\d?\b|cart[aã]o.{0,4}(cr[eé]dito|d[eé]bito)|n[uú]mero.{0,4}cart[aã]o/i;
 
   const groupOf = (node) => textOf(node.closest("fieldset")?.querySelector("legend")) || attr(node.closest("[role=radiogroup]") ?? node, "aria-label");
-  const isButton = (node) => node.type === "submit" && ["button", "input"].includes(node.localName);
+  /** The browser fills this one in by itself, with the name of the encoding. */
+  const isCharset = (node) => node.type === "hidden" && node.name.toLowerCase() === "_charset_";
+  const charset = () => get(Document.prototype, "characterSet").call(document).replace(/^utf-16.*/i, "UTF-8");
   const isBox = (node) => node.type === "checkbox" || node.type === "radio";
   const leavesNothing = (node) => ["fieldset", "output", "object", "button"].includes(node.localName) || ["button", "reset"].includes(node.type);
 
@@ -26,6 +29,7 @@
     if (type.startsWith("select")) return [...node.options].filter((one) => !one.matches(":disabled")).map((one) => choice(one, one.label));
     return isBox(node) ? [choice(node, labelOf(node))] : undefined;
   }
+  const valueOf = (node) => (isCharset(node) ? charset() : node.value);
   function fieldOf(node, id) {
     const type = node.type === "select-one" ? "select" : node.type;
     const box = isBox(node);
@@ -35,7 +39,7 @@
     return {
       id, name: node.name, label: type === "radio" ? groupOf(node) : labelOf(node), type: seen ? type : "hidden",
       autocomplete: attr(node, "autocomplete"),
-      value: secretOf(node) || (box && !node.checked) ? "" : node.value,
+      value: secretOf(node) || (box && !node.checked) ? "" : valueOf(node),
       ...(choices && { choices }), must: Boolean(node.required), fixed: Boolean(node.readOnly),
       ...(node.maxLength > 0 && { most: node.maxLength }),
     };
@@ -66,29 +70,17 @@
     return { fields, boxes };
   }
 
-  function address(text) {
-    try { return new URL(text, baseOf()).href; } catch { return undefined; }
+  /** What leaves, or where it goes, cannot be read or said here. */
+  function isUnreadable(form, nodes, parts) {
+    const own = attr(form, "accept-charset");
+    const isOdd = (node) => node.localName.includes("-") || node.type === "select-multiple" || attr(node, "dirname");
+    if (hasPicture(form) || nodes.some(isLost)) return true;
+    return parts.some((node) => isOdd(node) || (own && isCharset(node)));
   }
-  const methodOf = (text) => (["post", "dialog"].includes(text.toLowerCase()) ? text.toLowerCase() : "get");
-  const encodingOf = (text) => (["multipart/form-data", "text/plain"].includes(text.toLowerCase()) ? text.toLowerCase() : "application/x-www-form-urlencoded");
-  function buttonOf(node, i) {
-    // One that is there and empty is its own too. For an address that is the one of the document, and not of the form.
-    const own = (name, read) => (node.hasAttribute(name) ? read(attr(node, name)) : undefined);
-    const [to, method, encoding] = [own("formaction", (text) => address(text.trim() || get(Document.prototype, "URL").call(document))), own("formmethod", methodOf), own("formenctype", encodingOf)];
-    return {
-      id: String(i + 1), name: node.name, value: node.value,
-      label: node.localName === "input" && node.type === "submit" ? node.value || spoken(node) : textOf(node) || attr(node, "alt") || spoken(node),
-      ...(to && { to }), ...(method && { method }), ...(encoding && { encoding }),
-    };
-  }
-
-  /** The list of a form leaves these out. They send where they were pressed, as two values, which a button here cannot say. */
-  const hasPicture = (form) => all("input[type=image]").some((node) => node.form === form && !node.matches(":disabled") && inSight(node));
-  function whyNot(form, parts, fields, buttons) {
+  function whyNot(form, nodes, parts, fields, buttons) {
     const secret = parts.map(secretOf).find(Boolean);
     if (secret) return secret;
-    // What these add is not in any attribute that can be read here.
-    if (hasPicture(form) || parts.some((node) => node.localName.includes("-") || node.type === "select-multiple" || attr(node, "dirname"))) return "unreadable";
+    if (isUnreadable(form, nodes, parts)) return "unreadable";
     const big = fields.length > MOST_FIELDS || buttons.length > MOST_BUTTONS
       || fields.some((field) => field.choices?.length > MOST_CHOICES || field.value.length > MOST_TEXT);
     return big ? "too_big" : undefined;
@@ -99,7 +91,7 @@
     const { fields, boxes } = fieldsOf(parts.filter((node) => node.name && !node.localName.includes("-")));
     const buttons = nodes.filter((node) => isButton(node) && inSight(node)).map(buttonOf);
     const to = attr(form, "action") ? address(attr(form, "action")) : undefined;
-    const refused = whyNot(form, parts, fields, buttons);
+    const refused = whyNot(form, nodes, parts, fields, buttons);
     const shown = refused === "too_big" ? { fields: [], buttons: [] } : { fields, buttons };
     const what = { ...(to && { to }), method: methodOf(attr(form, "method")), encoding: encodingOf(attr(form, "enctype")), ...shown, ...(refused && { refused }) };
     return { what, boxes, more: [attr(form, "accept-charset"), refused && parts.map((node) => node.value)] };

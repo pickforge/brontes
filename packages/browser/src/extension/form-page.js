@@ -60,11 +60,8 @@
     // The page may have a <base target>, which would take it out of this tab.
     for (const [name, value] of Object.entries({ target: "_self", action: to, method: "post", enctype: encoding, "accept-charset": charset })) form.setAttribute(name, value);
     // All at once: after it, a field called "append" or "submit" takes the place of the real one.
-    form.append(...entries.map(([name, value]) => {
-      const input = make("input");
-      Object.assign(input, { type: "hidden", name, value });
-      return input;
-    }));
+    // Not as a hidden input: the browser puts another value in one that is called "_charset_".
+    form.append(...entries.map(([name, value]) => Object.assign(make("textarea"), { name, value })));
     const host = make("div");
     host.attachShadow({ mode: "closed" }).append(form);
     root.append(host);
@@ -99,7 +96,8 @@
     return { answer, ...(why && { why }), ...(to && { to }) };
   }
   /** All in one step, with nothing to wait for, so no script of the page runs between the look at the seal and the sending. */
-  function send(origin, turn, seal, given, to) {
+  function send(origin, turn, seal, given, to, until) {
+    if (Date.now() > until) return { answer: "changed" };
     const { answer, why, ...ready } = check(origin, turn, seal, given);
     if (answer !== "fits") return { answer, ...(why && { why }) };
     if (ready.to !== to) return { answer: "changed" };
