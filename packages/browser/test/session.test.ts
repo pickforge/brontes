@@ -30,7 +30,7 @@ import {
   teardownBrowserSession,
   type BrowserSessionHandle,
 } from "../src/index.js";
-import { installBridge } from "../src/extension-client.js";
+import { extensionIdentity, installBridge } from "../src/extension-client.js";
 import { skipAfterSigterm } from "../../core/test/skip-clock.js";
 import { fakePath, writeExecutable, writeFakeChrome } from "./fakes.js";
 import type { FakeChromeMode } from "./fakes.js";
@@ -64,6 +64,24 @@ it("refuses a changed native host before registering or launching it", async () 
   fs.writeFileSync(path.join(tmp, "native.cjs"), "unexpected code");
   await expect(installBridge(tmp, home, home, "host")).rejects.toThrow("asset mismatch: native.cjs");
   expect(fs.existsSync(path.join(home, "native.cjs"))).toBe(false);
+});
+
+// Chrome goes on with the scripts that a profile already has until the version and the background script have other values.
+it("gives each set of extension files a version and a background script of its own", async () => {
+  const dir = path.join(tmp, "bridge");
+  fs.mkdirSync(dir);
+  await installBridge(path.join(import.meta.dirname, "../src"), dir, dir, "host");
+  const extension = path.join(dir, "extension");
+  const manifest = JSON.parse(fs.readFileSync(path.join(extension, "manifest.json"), "utf8"));
+  expect({ version: manifest.version, background: manifest.background.service_worker }).toEqual(extensionIdentity());
+  expect(fs.existsSync(path.join(extension, manifest.background.service_worker))).toBe(true);
+  const parts = manifest.version.split(".").map(Number);
+  expect(parts).toHaveLength(4);
+  expect(parts.every((one: number) => Number.isInteger(one) && one >= 0 && one <= 65_535)).toBe(true);
+  const [one, same, other] = [{ a: "1", b: "2" }, { b: "2", a: "1" }, { a: "1", b: "3" }].map((digests) => extensionIdentity(digests));
+  expect(same).toEqual(one);
+  expect(other!.version).not.toBe(one!.version);
+  expect(other!.background).not.toBe(one!.background);
 });
 
 /**

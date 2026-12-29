@@ -30,10 +30,24 @@ const assets = {
   "extension/tools.js": "c541afe5af89a6938c066c3febe8c0bda916cef39fcc902643d585e89443eba8",
 };
 
+/**
+ * Chrome keeps the scripts of an extension in the profile. With the same version it does not register them again, and with another version
+ * but the same name of the background script it goes on with what it had. So each set of assets gets both of its own, or a profile from
+ * before an update keeps the old scripts for good.
+ */
+export function extensionIdentity(digests: Record<string, string> = assets) {
+  const all = createHash("sha256").update(JSON.stringify(Object.keys(digests).sort().map((name) => [name, digests[name]]))).digest();
+  return {
+    version: [1, all.readUInt16BE(0), all.readUInt16BE(2), all.readUInt16BE(4)].join("."),
+    background: `background-${all.toString("hex", 0, 6)}.js`,
+  };
+}
+
 type Isolation = "host" | "sandbox" | "container";
 
 export async function installBridge(source: string, dir: string, target: string, isolation: Isolation) {
   await fs.promises.mkdir(path.join(dir, "extension"), { mode: 0o700 });
+  const { version, background } = extensionIdentity();
   const runtime = { host: path.join(target, "node"), sandbox: "/home/lab-node", container: "/usr/bin/node" };
   for (const [name, digest] of Object.entries(assets)) {
     const content = await fs.promises.readFile(path.join(source, name));
@@ -46,6 +60,11 @@ export async function installBridge(source: string, dir: string, target: string,
       if (isolation === "host") await fs.promises.symlink(process.execPath, path.join(dir, "node"));
       const node = runtime[isolation];
       await fs.promises.writeFile(file, content.toString().replace("#!/usr/bin/node", "#!" + node), { mode: 0o700, flag: "wx" });
+    } else if (name === "extension/manifest.json") {
+      const manifest = { ...JSON.parse(content.toString()), version, background: { service_worker: background } };
+      await fs.promises.writeFile(file, JSON.stringify(manifest), { mode: 0o400, flag: "wx" });
+    } else if (name === "extension/background.js") {
+      await fs.promises.writeFile(path.join(dir, "extension", background), content, { mode: 0o400, flag: "wx" });
     } else {
       await fs.promises.writeFile(file, content, { mode: 0o400, flag: "wx" });
     }
