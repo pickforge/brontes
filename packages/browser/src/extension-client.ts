@@ -19,7 +19,7 @@ const EXTENSION_ORIGIN = "chrome-extension://pacaciphgbleednnalfohhpndoemdndn/";
 // Regenerate with sha256sum native.cjs extension/* in packages/browser/src.
 const assets = {
   "native.cjs": "110b721e4d5504c0b29d10d8a81bcc43fac47618d3d176d5432c967573e9c149",
-  "extension/background.js": "bc5e1b2379889ed400e4b1e1ae82710f384f64d8cdc25f71b4cab1434e365469",
+  "extension/background.js": "79fe88cd7fa88ba11f89ddbab693478e997787ec1501993ef0ef0e5c943fb670",
   "extension/console-main.js": "271d3427ef72e14b728c271d304b736a7109e633bca0ae75f55da8c241b751d5",
   "extension/console.js": "eea899658249bb2b5cc4fb1edf1269e3f0e73826999007662ee984b3668fa725",
   "extension/learn-page.js": "7c909a51a2eab02f44a165218d7bec078aedf3bcd29bb3cb998a9fcfe2df95cc",
@@ -35,6 +35,7 @@ const assets = {
   "extension/form-read.js": "8668c7f2335a0f6bf107a00df01216ce7de542ab7dd2d0d77d7530c6b53026bc",
   "extension/form.js": "28924b2af6136c23633a0111562909405523649d469278ee188c34e0a0d4bcb0",
   "extension/tools.js": "c541afe5af89a6938c066c3febe8c0bda916cef39fcc902643d585e89443eba8",
+  "extension/webauthn.js": "1cf26be016c1a11cf7ebed2f4e7c48ceb37c91ec55cc661871444593385f4d6b",
 };
 
 /**
@@ -52,9 +53,10 @@ export function extensionIdentity(digests: Record<string, string> = assets) {
 
 type Isolation = "host" | "sandbox" | "container";
 
-export async function installBridge(source: string, dir: string, target: string, isolation: Isolation) {
+export async function installBridge(source: string, dir: string, target: string, isolation: Isolation, passkeys = true) {
   await fs.promises.mkdir(path.join(dir, "extension"), { mode: 0o700 });
-  const { version, background } = extensionIdentity();
+  // Another permission is another extension for a profile that is used both ways.
+  const { version, background } = extensionIdentity(passkeys ? assets : { ...assets, passkeys: "refused" });
   const runtime = { host: path.join(target, "node"), sandbox: "/home/lab-node", container: "/usr/bin/node" };
   for (const [name, digest] of Object.entries(assets)) {
     const content = await fs.promises.readFile(path.join(source, name));
@@ -69,6 +71,7 @@ export async function installBridge(source: string, dir: string, target: string,
       await fs.promises.writeFile(file, content.toString().replace("#!/usr/bin/node", "#!" + node), { mode: 0o700, flag: "wx" });
     } else if (name === "extension/manifest.json") {
       const manifest = { ...JSON.parse(content.toString()), version, background: { service_worker: background } };
+      if (!passkeys) manifest.permissions.push("webAuthenticationProxy");
       await fs.promises.writeFile(file, JSON.stringify(manifest), { mode: 0o400, flag: "wx" });
     } else if (name === "extension/background.js") {
       await fs.promises.writeFile(path.join(dir, "extension", background), content, { mode: 0o400, flag: "wx" });
@@ -79,12 +82,12 @@ export async function installBridge(source: string, dir: string, target: string,
 }
 
 /** The browser sees the package and native socket, never the controller socket. */
-export async function prepareExtension(layout: BrowserRuntimeLayout, profile: string, isolation: Isolation) {
+export async function prepareExtension(layout: BrowserRuntimeLayout, profile: string, isolation: Isolation, passkeys = true) {
   const source = path.dirname(fileURLToPath(import.meta.url));
   const dir = path.join(layout.tmpDir, "bridge");
   const target = isolation !== "host" ? "/home/lab-bridge" : path.join(layout.chromeTmpDir, "bridge");
   await fs.promises.mkdir(dir, { mode: 0o700 });
-  await installBridge(source, dir, target, isolation);
+  await installBridge(source, dir, target, isolation, passkeys);
   const root = await DirHandle.open(profile);
   try {
     await fs.promises.mkdir(root.resolve("NativeMessagingHosts"), { mode: 0o700 }).catch((error) => {
