@@ -7,7 +7,7 @@
   /** Every seal that was given, with all that it stands for. */
   let seals = [];
   /** `turn` changes when a person takes control, and no older seal fits then. */
-  const stateOf = (form, { what, more }, who, turn) => ({ form, turn, text: JSON.stringify([what, more, who.seal]) });
+  const stateOf = (form, { what, boxes, more }, who, turn) => ({ form, turn, text: JSON.stringify([what, boxes, more, who.seal]) });
   const same = (one, two) => one.form === two.form && one.turn === two.turn && one.text === two.text;
   function sealFor(state) {
     const known = seals.find((one) => same(one, state));

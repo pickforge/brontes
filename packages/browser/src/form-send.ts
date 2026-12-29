@@ -19,7 +19,8 @@ export type FormLook = { answer: "seen"; account?: string; forms: PageForm[] } |
 export interface FormValues { button?: string; values: { field: string; value: string }[] }
 /**
  * `sent`: the site answered with this status. With `stopped`, it wanted to go on to another site, and the browser did not.
- * `unknown`: it may have left. With `why`, it left, and the site asked for the same post again (307 or 308), which is not followed.
+ * `unknown`: it may have left. With `why`, it left, and the site asked for the same post again (307 or 308). That is stopped,
+ * but one more may leave when the site asks at once for the very same address.
  * The others sent nothing.
  */
 export type FormSend =

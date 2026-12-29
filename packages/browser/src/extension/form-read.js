@@ -70,12 +70,14 @@
     return { fields, boxes };
   }
 
+  /** An empty value says "not chosen", so a choice with an empty value of its own cannot be told from none. */
+  const isMute = (node) => isBox(node) && node.name !== "" && node.value === "";
   /** What leaves, or where it goes, cannot be read or said here. */
   function isUnreadable(form, nodes, parts) {
     const own = attr(form, "accept-charset");
     const isOdd = (node) => node.localName.includes("-") || node.type === "select-multiple" || attr(node, "dirname");
     if (hasPicture(form) || nodes.some(isLost)) return true;
-    return parts.some((node) => isOdd(node) || (own && isCharset(node)));
+    return parts.some((node) => isOdd(node) || isMute(node) || (own && isCharset(node)));
   }
   function whyNot(form, nodes, parts, fields, buttons) {
     const secret = parts.map(secretOf).find(Boolean);

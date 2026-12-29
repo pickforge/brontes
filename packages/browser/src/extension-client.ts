@@ -29,10 +29,10 @@ const assets = {
   "extension/fill.js": "5e647206f54654d3e8f09f7ad942f5933fe90ad9be9a7eeeb39a8c4714233e00",
   "extension/form-button.js": "5b270172853cfda1320790db7fe250c4c7e04404a5ff2875e360a5f50963e592",
   "extension/form-dom.js": "8714003118c6bf1a3b8cd40fb2b721ee6b2154efab29f7ee46a9775487832119",
-  "extension/form-page.js": "81897f771dab7cb773b00de930683e90570bb9545dd2304a8c6e54dcf30fc825",
+  "extension/form-page.js": "5f5cdbec689324e83f5ffc820cf13d3897eda83c4d632e394a4951e405ea7d9e",
   "extension/form-person.js": "6fa3eabccf8e7fe7233626bc337f77c90b857653724d502ee1a87a595ad00dcc",
   "extension/form-quiet.js": "0911aae5591bb82a04b3bad066554a70fd2147e03c255d2423163a870c765554",
-  "extension/form-read.js": "5fd6686597635c1add64b181c4047359e895414603d2946543dbe6862f788537",
+  "extension/form-read.js": "8668c7f2335a0f6bf107a00df01216ce7de542ab7dd2d0d77d7530c6b53026bc",
   "extension/form.js": "54aee9e6f4ea2c93b6471b6dc8f876412dfe9cafac00104201284e4ef57dbea9",
   "extension/tools.js": "8f9fae6aaf3a3e8e8fbbe9af04a526ec63339377bc57bb119b87f7e765012170",
 };

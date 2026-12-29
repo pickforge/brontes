@@ -44,6 +44,11 @@ const PAGES: Record<string, string> = {
   "/unsaved": `${form(NOTE, "/none")}<script>addEventListener("beforeunload", () => navigator.sendBeacon("/warned"))</script>`,
   "/names": `${form(NOTE)}<img name="createElement"><img name="createTreeWalker"><svg role="banner"></svg>`,
   "/empty": `<form method="post" action="/note" enctype="text/plain"><input name="m"><select name="s" hidden><option value=""></option></select><input type="checkbox" name="b" hidden><button formaction="" formenctype="">Send</button><button formmethod="">Find</button></form>`,
+  "/mute-box": `<form method="post" action="/note"><input name="m"><input type="checkbox" name="consent" value="" checked><button>Send</button></form>`,
+  "/mute-radio": `<form method="post" action="/note"><input name="m"><input type="radio" name="to" value="ana" checked><input type="radio" name="to" value=""><button>Send</button></form>`,
+  // A hidden list with nothing chosen turns into a box that is not ticked. They look the same, and only the list sends "s=".
+  "/turned": `<form method="post" action="/note"><input name="m"><select name="s" hidden><option value="x"></option></select><button>Send</button></form>
+    <script>document.querySelector("select").selectedIndex = -1</script>${later(`document.querySelector("select").outerHTML = '<input type="checkbox" name="s" value="x" hidden>'`)}`,
   "/picture": `<form method="post" action="/note"><input name="m"><input type="image" name="go" alt="Send" style="width:9px;height:9px"></form>`,
   "/settings": `<nav class="account-menu"><a aria-current="page">Settings</a></nav>${form(NOTE)}`,
   "/again-away": form(NOTE, "/again-away"),
@@ -302,7 +307,7 @@ describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
   });
 
   it("does nothing when anything under the seal changed", { timeout: 60_000 }, async () => {
-    for (const page of ["/text", "/hidden", "/action", "/base", "/button", "/moved", "/account"]) {
+    for (const page of ["/text", "/hidden", "/action", "/base", "/button", "/moved", "/turned", "/account"]) {
       const one = await open(page);
       await go(`${page}#now`);
       expect(await send(one), page).toEqual({ answer: "changed" });
@@ -357,7 +362,7 @@ describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
     expect(got).toHaveLength(arrived);
   });
 
-  it("never posts a second time, whatever the site asks", { timeout: 60_000 }, async () => {
+  it("stops a site that asks for the post again, and never says sent", { timeout: 60_000 }, async () => {
     for (const page of ["/again", "/again-away", "/same"]) {
       const one = await open(page);
       expect(await send(one), page).toEqual({ answer: "unknown", why: "asked_again" });
@@ -481,6 +486,12 @@ describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
     expect(one.buttons[1]).not.toHaveProperty("to");
     expect(await send(one)).toEqual({ answer: "sent", status: 200 });
     expect(got).toEqual([`shop.test/empty m=${MARKER}&s=`]);
+    for (const page of ["/mute-box", "/mute-radio"]) {
+      const mute = await open(page);
+      expect(mute, page).toMatchObject({ refused: "unreadable" });
+      expect(await send(mute), page).toEqual({ answer: "refused", why: "unreadable" });
+    }
+    expect(got).toEqual([]);
     expect(await open("/lost")).toMatchObject({ refused: "unreadable" });
     await go("/two-anas");
     expect(await look()).not.toHaveProperty("account");
