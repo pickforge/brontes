@@ -24,6 +24,8 @@ function connect() {
     human = true;
     globalThis.setHumanControl?.(true);
     void globalThis.handleLearn("learn.abort", {});
+    // A person may be there while nobody can say so.
+    globalThis.formsChangeTurn();
     void chrome.runtime.lastError;
     setTimeout(connect, 2000);
   });

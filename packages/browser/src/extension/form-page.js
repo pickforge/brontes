@@ -1,7 +1,7 @@
 // The seals of the forms, and the sending. They end with the document.
 (() => {
   if (globalThis.brontesForms) return;
-  const { get, all, root } = globalThis.brontesFormDom;
+  const { get, all, make, root } = globalThis.brontesFormDom;
   const [read, person, MOST_FORMS] = [globalThis.brontesFormRead, globalThis.brontesFormPerson, 50];
 
   /** Every seal that was given, with all that it stands for. */
@@ -31,16 +31,16 @@
   }
 
   /** The name and value of each one that leaves, or nothing when what was given does not fit the form. */
-  function entriesOf({ fields, buttons }, { button, values }) {
+  function entriesOf({ what: { fields, buttons }, boxes }, { button, values }) {
     const given = new Map(values.map((one) => [one.field, one.value]));
     const key = buttons.find((one) => one.id === button);
     if (given.size !== values.length || [...given.keys()].some((id) => !fields.some((field) => field.id === id))) return undefined;
     if (button === undefined ? buttons.length > 0 : !key) return undefined;
     const leaving = fields.filter((field) => given.has(field.id));
     if (!leaving.every((field) => fits(field, given.get(field.id)))) return undefined;
-    const entries = leaving.map((field) => [field.name, given.get(field.id), field]);
+    const entries = leaving.map((field) => [field.name, given.get(field.id), field.id]);
     // A box that is not ticked is not sent. That is how the web says "no".
-    return { key, entries: entries.filter(([, value, field]) => value !== "" || !field.choices || field.type === "select") };
+    return { key, entries: entries.filter(([, value, id]) => value !== "" || !boxes.includes(id)) };
   }
   function fits({ type, choices, value: now, fixed, most }, value) {
     // Nobody sees a hidden one, so it leaves as the page has it.
@@ -56,35 +56,32 @@
   }
   function leave({ to, encoding, charset, entries }) {
     // A form of our own, where no script of the page can reach. The one of the page is not touched and hears nothing.
-    const form = document.createElement("form");
-    for (const [name, value] of Object.entries({ action: to, method: "post", enctype: encoding, "accept-charset": charset })) form.setAttribute(name, value);
+    const form = make("form");
+    // The page may have a <base target>, which would take it out of this tab.
+    for (const [name, value] of Object.entries({ target: "_self", action: to, method: "post", enctype: encoding, "accept-charset": charset })) form.setAttribute(name, value);
     // All at once: after it, a field called "append" or "submit" takes the place of the real one.
     form.append(...entries.map(([name, value]) => {
-      const input = document.createElement("input");
+      const input = make("input");
       Object.assign(input, { type: "hidden", name, value });
       return input;
     }));
-    const host = document.createElement("div");
+    const host = make("div");
     host.attachShadow({ mode: "closed" }).append(form);
     root.append(host);
-    globalThis.brontesQuiet();
+    globalThis.brontesQuiet(to);
     seals = [];
     HTMLFormElement.prototype.submit.call(form);
     host.remove();
   }
   /** What would leave, or why nothing may. */
-  function prepare(origin, { what, keys, more: [charset] }, given) {
-    const { key, entries } = entriesOf(what, given) ?? {};
+  function prepare(origin, it, given) {
+    const { what, more: [charset] } = it;
+    const { key, entries } = entriesOf(it, given) ?? {};
     const [to, method] = [key?.to ?? what.to, key?.method ?? what.method];
     const why = what.refused ?? (entries ? whyNotTo(origin, to, method) : "values");
     if (why) return { why };
-    if (key) entries.push(...pressed(key, keys[Number(key.id) - 1]));
+    if (key?.name) entries.push([key.name, key.value]);
     return { to: to.replace(/#.*/s, ""), encoding: key?.encoding ?? what.encoding, charset, entries };
-  }
-  function pressed({ name, value }, node) {
-    // A picture sends where it was pressed. From a keyboard that is 0,0.
-    if (node.type === "image") return ["x", "y"].map((axis) => [name ? `${name}.${axis}` : axis, "0"]);
-    return name ? [[name, value]] : [];
   }
   function check(origin, turn, seal, given) {
     if (!here(origin)) return { answer: "wrong_site" };

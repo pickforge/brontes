@@ -1,4 +1,5 @@
 import { HumanControlActiveError, SecretShownError, getSession, withCapturePermit, withSecretFill, type EnvLike } from "@pickforge/lab-core";
+import { setTimeout as delay } from "node:timers/promises";
 import { extensionRequest } from "./extension-client.js";
 import { assertSecretOrigin } from "./secret-fill.js";
 
@@ -64,6 +65,8 @@ async function assertPage(sessionId: string, origin: string, env: EnvLike): Prom
   }
 }
 
+/** A little more than the browser takes to give up. */
+const LONGEST_WAIT = 21_000;
 /** The broker says these before the browser hears anything. */
 const NOTHING_ASKED = ["Human control is active", "Extension unavailable", "Extension busy"];
 const nothingAsked = (error: unknown) => error instanceof HumanControlActiveError || error instanceof SecretShownError
@@ -81,14 +84,29 @@ export async function lookAtForms({ sessionId, origin, env = process.env }: Look
   }
 }
 
+/** Each question is short, so a person who wants control gets it between two of them. */
+async function followSend(sessionId: string, env: EnvLike): Promise<FormSend> {
+  for (const deadline = Date.now() + LONGEST_WAIT; Date.now() < deadline; await delay(75)) {
+    const reply = await extensionRequest(sessionId, env, "form.sent");
+    if (reply?.sending !== true) return reply;
+  }
+  return { answer: "unknown" };
+}
+
 /** Sends the very form of that seal once, or does nothing. Never call it again after `unknown`. */
 export async function sendForm({ sessionId, origin, form, given, env = process.env }: SendFormOptions): Promise<FormSend> {
   await assertPage(sessionId, origin, env);
+  let left = false;
   try {
     // No capture and no other sending at the same time.
-    const reply = await withSecretFill(sessionId, env, false, () => extensionRequest(sessionId, env, "form.send", { origin, form, given }));
+    const reply = await withSecretFill(sessionId, env, false, async () => {
+      const said = await extensionRequest(sessionId, env, "form.send", { origin, form, given });
+      if (said?.sending !== true) return said;
+      left = true;
+      return followSend(sessionId, env);
+    });
     return reply ?? { answer: "busy" };
   } catch (error) {
-    return { answer: nothingAsked(error) ? "busy" : "unknown" };
+    return { answer: !left && nothingAsked(error) ? "busy" : "unknown" };
   }
 }

@@ -19,7 +19,7 @@ const EXTENSION_ORIGIN = "chrome-extension://pacaciphgbleednnalfohhpndoemdndn/";
 // Regenerate with sha256sum native.cjs extension/* in packages/browser/src.
 const assets = {
   "native.cjs": "110b721e4d5504c0b29d10d8a81bcc43fac47618d3d176d5432c967573e9c149",
-  "extension/background.js": "28ef27b76c753c6efe84a35b08e2e1f16119ab99223b163f87dff605303358ea",
+  "extension/background.js": "bc5e1b2379889ed400e4b1e1ae82710f384f64d8cdc25f71b4cab1434e365469",
   "extension/console-main.js": "271d3427ef72e14b728c271d304b736a7109e633bca0ae75f55da8c241b751d5",
   "extension/console.js": "eea899658249bb2b5cc4fb1edf1269e3f0e73826999007662ee984b3668fa725",
   "extension/learn-page.js": "7c909a51a2eab02f44a165218d7bec078aedf3bcd29bb3cb998a9fcfe2df95cc",
@@ -27,12 +27,12 @@ const assets = {
   "extension/manifest.json": "5cdb14bab7f56e4621cba51bc58fecf5a226701c026215703896769cf011498d",
   "extension/fill-page.js": "13960d42fb254b9a5b7d6d8df8b96a0378a493ac1eb3833d7622ce7531dd2897",
   "extension/fill.js": "5e647206f54654d3e8f09f7ad942f5933fe90ad9be9a7eeeb39a8c4714233e00",
-  "extension/form-dom.js": "c4d725c96bb05f0126f5aca31c88711c4fab1481e49f869b86f29dcd12849a49",
-  "extension/form-page.js": "240480b8d82e09871f2cd5b9c9b98e58dac1c645f9ddc32179abc80f33b746f8",
-  "extension/form-person.js": "4ec27db8bca4536e8ff5d587598e573d9e5fde95ce3d668f462b457c65a55d9f",
-  "extension/form-quiet.js": "3e77f3b9a9a4a68088ed2fb675abe87cd44186e136c57d25dd9afc3289598e6c",
-  "extension/form-read.js": "2ce692ae6d1d77f8c7fe6eeee20ad0f4452873ecf245c29d173d05b0a04096c6",
-  "extension/form.js": "123b0ec85aaffbd52ebe5f6df53d7ab510bf025cdc90f6ee2e96f90529a16e25",
+  "extension/form-dom.js": "8714003118c6bf1a3b8cd40fb2b721ee6b2154efab29f7ee46a9775487832119",
+  "extension/form-page.js": "997fe422bc4d948def78b91e7c308e7f80e7c057aff88e6414f9a2ad5af41c3d",
+  "extension/form-person.js": "13c70b649c6197c0b3ecaf2880764b9f8f570eb89caf06d682c7e6c4e22d9f54",
+  "extension/form-quiet.js": "fb7dbd763fc0676e301fc21f797202699d297cc64cb6c5186dc4de13a4bea341",
+  "extension/form-read.js": "fd97482894c2bb1063ccbbc172d4a94e8b6341afdeb01dc25fa0e1304bf401a7",
+  "extension/form.js": "6d55f7f1d0dbfaa01f6bac14fdd037a0cb569c12eda0a5c418781b289db31015",
   "extension/tools.js": "8f9fae6aaf3a3e8e8fbbe9af04a526ec63339377bc57bb119b87f7e765012170",
 };
 

@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import type { ServerResponse } from "node:http";
 import https from "node:https";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { acquireHumanLease, releaseHumanLease, sessionDataDir, type EnvLike } from "@pickforge/lab-core";
+import vm from "node:vm";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { acquireHumanLease, chromeTmpAlias, releaseHumanLease, sessionDataDir, type EnvLike } from "@pickforge/lab-core";
 import { findOnPath } from "@pickforge/lab-desktop-linux";
 import {
   createBrowserSession, destroyBrowserSession, detectChromeBinary, lookAtForms, parseFormValues, sendForm,
@@ -29,6 +31,14 @@ const PAGES: Record<string, string> = {
   "/round": form(NOTE, "/round"),
   "/again": form(NOTE, "/again"),
   "/same": form(NOTE, "/same?q=a^b|c*#x"),
+  "/slow": form(NOTE, "/slow"),
+  "/base-target": `<base target="_blank">${form(NOTE)}`,
+  "/base-frame": `<base target="f"><iframe name="f"></iframe>${form(NOTE, "/again")}`,
+  "/unsaved": `${form(NOTE, "/none")}<script>addEventListener("beforeunload", () => navigator.sendBeacon("/warned"))</script>`,
+  "/names": `${form(NOTE)}<img name="createElement"><img name="createTreeWalker"><svg role="banner"></svg>`,
+  "/empty": `<form method="post" action="/note" enctype="text/plain"><input name="m"><select name="s" hidden><option value=""></option></select><input type="checkbox" name="b" hidden><button formaction="" formenctype="">Send</button><button formmethod="">Find</button></form>`,
+  "/picture": `<form method="post" action="/note"><input name="m"><input type="image" name="go" alt="Send" style="width:9px;height:9px"></form>`,
+  "/settings": `<nav class="account-menu"><a aria-current="page">Settings</a></nav>${form(NOTE)}`,
   "/again-away": form(NOTE, "/again-away"),
   "/bad": form(NOTE, "/bad"),
   // It tells of all that it hears, wants to stop what leaves, and has a trap in each name.
@@ -68,6 +78,83 @@ it("takes the fields only in one shape, and repeats nothing of them", () => {
   }
 });
 
+describe("the browser side of form-send, with a browser that answers when the test says", () => {
+  /** Runs the real file. `during` is what the browser does while the page is asked to send. */
+  function begin(during: (fire: (name: string, event: object) => void) => unknown) {
+    const heard: Record<string, ((event: object) => void)[]> = {};
+    const event = (name: string) => ({
+      addListener: (one: (event: object) => void) => { (heard[name] ??= []).push(one); },
+      removeListener: (one: (event: object) => void) => { heard[name] = heard[name]!.filter((other) => other !== one); },
+    });
+    const fire = (name: string, more: object) => heard[name]?.forEach((one) => one({ requestId: "1", tabId: 1, frameId: 0, method: "POST", ...more }));
+    const calls: string[] = [];
+    const rules = new Set<number>();
+    const origin = "https://shop.test";
+    const context = vm.createContext({
+      URL, crypto, setTimeout, clearTimeout, recording: false,
+      chrome: {
+        tabs: { query: async () => [{ id: 1, url: `${origin}/a` }], get: async () => ({ status: "complete" }) },
+        webNavigation: { getFrame: async () => ({ documentId: "d" }), onCommitted: event("onCommitted") },
+        webRequest: Object.fromEntries(["onBeforeRequest", "onBeforeRedirect", "onCompleted", "onErrorOccurred"].map((name) => [name, event(name)])),
+        declarativeNetRequest: {
+          updateSessionRules: async ({ removeRuleIds, addRules = [] }: { removeRuleIds: number[]; addRules?: { id: number }[] }) => {
+            removeRuleIds.forEach((id) => rules.delete(id));
+            addRules.forEach(({ id }) => rules.add(id));
+          },
+        },
+        scripting: {
+          executeScript: async ({ args, files }: { args?: [string]; files?: string[] }) => {
+            if (files) return [];
+            calls.push(args?.[0] ?? "stop");
+            if (args?.[0] === "plan") return [{ result: { answer: "fits", to: `${origin}/note` } }];
+            return [{ result: args ? await during(fire) : undefined }];
+          },
+        },
+      },
+    });
+    vm.runInContext(fs.readFileSync(new URL("../src/extension/form.js", import.meta.url), "utf8"), context);
+    const handle = context.handleForm as (method: string, params?: object) => Promise<unknown>;
+    return { fire, calls, rules, sent: () => handle("form.sent"), send: () => handle("form.send", { origin, form: "seal", given: { values: [] } }) };
+  }
+  const left = { answer: "left" };
+
+  it("never says that nothing left when the page went away after it was asked", async () => {
+    const it = begin((fire) => { fire("onBeforeRequest", {}); throw new Error("No document with id d"); });
+    expect(await it.send()).toEqual({ sending: true });
+    it.fire("onCompleted", { statusCode: 200 });
+    await vi.waitFor(async () => expect(await it.sent()).toEqual({ answer: "sent", status: 200 }));
+    const silent = begin(() => { throw new Error("No document with id d"); });
+    expect(await silent.send()).toEqual({ sending: true });
+    await vi.waitFor(async () => expect(await silent.sent()).toEqual({ answer: "unknown" }), { timeout: 3_000 });
+  });
+
+  it("never says sent after the site asked for the post again, whatever came then", async () => {
+    const it = begin(() => left);
+    await it.send();
+    it.fire("onBeforeRequest", {});
+    it.fire("onBeforeRedirect", { statusCode: 307, redirectUrl: "https://shop.test/note" });
+    it.fire("onCompleted", { statusCode: 200 });
+    await vi.waitFor(async () => expect(await it.sent()).toEqual({ answer: "unknown", why: "asked_again" }));
+  });
+
+  it("stops a request that takes too long, and keeps the rules until it has ended", async () => {
+    vi.useFakeTimers();
+    try {
+      const it = begin((fire) => { fire("onBeforeRequest", {}); return left; });
+      await it.send();
+      expect(it.calls).toEqual(["plan", "send"]);
+      await vi.advanceTimersByTimeAsync(18_000);
+      expect(await it.sent()).toEqual({ answer: "unknown" });
+      expect(it.calls).toEqual(["plan", "send", "stop"]);
+      expect(it.rules).toContain(1);
+      expect(await it.send()).toEqual({ answer: "busy" });
+      it.fire("onErrorOccurred", {});
+      await vi.advanceTimersByTimeAsync(1);
+      expect([...it.rules]).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
   let tmp: string;
   let env: EnvLike;
@@ -76,6 +163,23 @@ describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
   let shop: string;
   /** All that arrived, but the pages themselves. */
   const got: string[] = [];
+  /** When the line of a slow post fell, before the site had answered. */
+  let dropped = false;
+  /** How long the site takes to ask for the same post again. */
+  let pause = 20;
+
+  /** Answers late, in part or not at all. */
+  function breaks(where: string, res: ServerResponse) {
+    if (where === "/cut") res.socket?.destroy();
+    else if (where === "/half") {
+      res.writeHead(200, { "Content-Type": "text/html", "Content-Length": 900 });
+      res.write("<p>Tha", () => setTimeout(() => res.socket?.destroy(), 100));
+    } else if (where === "/slow") {
+      res.on("close", () => { dropped = !res.writableEnded; });
+      setTimeout(() => res.writeHead(307, { Location: "/note" }).end(), 1_500);
+    } else return false;
+    return true;
+  }
 
   beforeAll(async () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pf-form-send-"));
@@ -93,17 +197,12 @@ describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
         if (req.method === "POST" || host === "other.test") got.push(`${host}${where} ${body}`);
         const other = `${shop.replace("shop", "other")}/in`;
         const [status, to] = ({ "/away": [303, other], "/round": [302, "/done"], "/again": [307, "/note"], "/again-away": [308, other], "/same?q=a^b|c*": [307, where] } as Record<string, [number, string]>)[where] ?? [];
-        if (req.method === "POST" && where === "/cut") { req.socket.destroy(); return; }
-        if (req.method === "POST" && where === "/half") {
-          res.writeHead(200, { "Content-Type": "text/html", "Content-Length": 900 });
-          res.write("<p>Tha", () => setTimeout(() => req.socket.destroy(), 100));
-          return;
-        }
+        if (req.method === "POST" && breaks(where, res)) return;
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         if (req.method === "POST" && status) Object.assign(res, { statusCode: status }).setHeader("Location", to ?? "");
         else if (req.method === "POST") res.statusCode = { "/none": 204, "/bad": 422 }[where] ?? 200;
-        // For its own address again, the browser has to hear that the first one left. No site answers faster than this.
-        setTimeout(() => res.end(req.method === "POST" ? "<p>Thanks</p>" : `<!doctype html>${PAGES[where] ?? "<p>Done</p>"}`), where.startsWith("/same") ? 20 : 0);
+        // For its own address again, the browser has to hear that the first one left.
+        setTimeout(() => res.end(req.method === "POST" ? "<p>Thanks</p>" : `<!doctype html>${PAGES[where] ?? "<p>Done</p>"}`), where.startsWith("/same") ? pause : 0);
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -236,6 +335,67 @@ describe.skipIf(!ready)("browser form-send in a real Chromium", () => {
       await quiet();
       expect(got, page).toHaveLength(1);
     }
+    // At once, one more may get through, and that is never told as sent.
+    pause = 0;
+    expect(await send(await open("/same"))).toEqual({ answer: "unknown", why: "asked_again" });
+    pause = 20;
+  });
+
+  it("gives the page to a person at once, and the slow post ends there", { timeout: 60_000 }, async () => {
+    const one = await open("/slow");
+    const sent = send(one);
+    await vi.waitFor(() => expect(got).toHaveLength(1), { timeout: 5_000 });
+    const lease = await acquireHumanLease(session.id, env);
+    expect(await sent).toEqual({ answer: "unknown" });
+    await vi.waitFor(() => expect(dropped).toBe(true), { timeout: 1_000 });
+    await releaseHumanLease(session.id, lease.leaseId, env);
+    await go("/plain");
+    await new Promise((resolve) => setTimeout(resolve, 1_600));
+    expect(got).toHaveLength(1);
+    expect(await send((await look()).forms[0]!)).toEqual({ answer: "sent", status: 200 });
+  });
+
+  it("voids a seal when the line to the browser fell", { timeout: 60_000 }, async () => {
+    const one = await open("/plain");
+    // Only the one of this session: its path has the folder of this test in it, or an alias of it.
+    const bridge = fs.realpathSync(path.join(chromeTmpAlias(sessionDataDir(session.id, env)), "bridge", "native.cjs"));
+    const host = fs.readdirSync("/proc").find((pid) => {
+      try {
+        return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").some((word) => word.endsWith("/native.cjs") && fs.realpathSync(word) === bridge);
+      } catch { return false; }
+    });
+    expect(host).toBeDefined();
+    process.kill(Number(host), "SIGKILL");
+    await vi.waitFor(async () => expect((await tab()).url).toBe(`${shop}/plain`), { timeout: 10_000 });
+    expect(await send(one)).toEqual({ answer: "changed" });
+    expect(got).toEqual([]);
+  });
+
+  it("stays in the tab, whatever the page calls its target", { timeout: 60_000 }, async () => {
+    expect(await send(await open("/base-target"))).toEqual({ answer: "sent", status: 200 });
+    expect((await tab()).url).toBe(`${shop}/note`);
+    expect(await send(await open("/base-frame"))).toEqual({ answer: "unknown", why: "asked_again" });
+    await quiet();
+    expect(got).toHaveLength(1);
+  });
+
+  it("leaves the warning of unsaved work to the page as soon as it is not ours", { timeout: 60_000 }, async () => {
+    expect(await send(await open("/unsaved"))).toEqual({ answer: "sent", status: 204 });
+    expect(got.map((one) => one.split(" ")[0])).toEqual(["shop.test/none"]);
+    await go("/plain");
+    await vi.waitFor(() => expect(got.map((one) => one.split(" ")[0])).toEqual(["shop.test/none", "shop.test/warned"]), { timeout: 2_000 });
+  });
+
+  it("reads empty attributes, names and pictures as the browser does", { timeout: 60_000 }, async () => {
+    expect(await send(await open("/names"))).toEqual({ answer: "sent", status: 200 });
+    const one = await open("/empty");
+    expect(one.buttons).toMatchObject([{ to: `${shop}/empty`, encoding: "application/x-www-form-urlencoded" }, { method: "get" }]);
+    expect(one.buttons[1]).not.toHaveProperty("to");
+    expect(await send(one)).toEqual({ answer: "sent", status: 200 });
+    expect(got).toEqual([`shop.test/empty m=${MARKER}&s=`]);
+    expect(await open("/picture")).toMatchObject({ refused: "unreadable", buttons: [] });
+    await go("/settings");
+    expect(await look()).not.toHaveProperty("account");
   });
 
   it("sends the exact choice, and address and encoding of the button", { timeout: 60_000 }, async () => {

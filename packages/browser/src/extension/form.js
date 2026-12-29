@@ -3,38 +3,50 @@
 const [KEEP_OUT, LET_IN, LET_POST] = [1, 2, 3];
 const LONGEST_SEND = 18_000;
 
-/** Another one each time a person takes control, and each time this worker begins. */
+/** Another one each time a person takes control, the line to this worker falls, or the worker begins. */
 let formTurn = crypto.randomUUID();
-globalThis.formsChangeTurn = () => { formTurn = crypto.randomUUID(); };
+/** The one form that is on its way, until the browser has really ended with it. */
+let sending;
+let lastSend;
+globalThis.formsChangeTurn = () => {
+  formTurn = crypto.randomUUID();
+  // The person may want to go elsewhere, and the rules of the tab are in the way until this one ends.
+  void sending?.giveUp();
+};
 
 /** The rules live longer than this worker. */
 const freeTab = () => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [KEEP_OUT, LET_IN, LET_POST] });
 void freeTab();
 /** Any other address is shut already. This is for a site that sends the post back to the very same one, and takes a moment to be in force. */
 const noMorePosts = () => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [LET_POST] });
-/** Until it is freed, this tab posts only to this address, and goes nowhere but to this origin, also when a site sends it on. */
+/** An exact address. "*", "^" and "|" have a meaning in the simple filter, and the other one takes only a short address. */
+const only = (to) => (/[*^|]/.test(to)
+  ? { regexFilter: `^${to.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}$` } : { urlFilter: `|${to}|` });
+/** Until it is freed, what this page begins in the tab posts only to this address, and goes nowhere but to this origin, also when a site sends it on. */
 function keepTab(tabId, origin, to) {
   const rule = (id, type, more) => ({ id, priority: id, action: { type }, condition: { tabIds: [tabId], resourceTypes: ["main_frame"], ...more } });
   return chrome.declarativeNetRequest.updateSessionRules({
     removeRuleIds: [KEEP_OUT, LET_IN, LET_POST],
     addRules: [
-      rule(KEEP_OUT, "block", {}),
+      rule(KEEP_OUT, "block", { initiatorDomains: [new URL(origin).hostname] }),
       rule(LET_IN, "allow", { urlFilter: `|${origin}/`, requestMethods: ["get"] }),
-      // These two have a meaning in a filter. A star stands for them.
-      rule(LET_POST, "allow", { urlFilter: `|${to.replace(/[|^]/g, "*")}|`, isUrlFilterCaseSensitive: true, requestMethods: ["post"] }),
+      rule(LET_POST, "allow", { ...only(to), isUrlFilterCaseSensitive: true, requestMethods: ["post"] }),
     ],
   });
 }
 
-/** Follows the one POST of this tab to its last answer. `end()` says what is known of it until then. */
+/** Follows the one POST of this tab. `answer` comes when it is known, and `over` when nothing more of it can leave. */
 function watchSend(tabId, origin) {
-  const { webRequest } = chrome;
+  const { webRequest, webNavigation } = chrome;
   const filter = { urls: ["https://*/*", "http://*/*"], tabId, types: ["main_frame"] };
   let request;
   let away;
-  let tell;
-  const done = new Promise((resolve) => { tell = resolve; });
+  const [answer, over] = [Promise.withResolvers(), Promise.withResolvers()];
   const mine = (event) => event.requestId === request;
+  function end(said) {
+    answer.resolve(away ?? said);
+    over.resolve();
+  }
   const listeners = {
     onBeforeRequest: (event) => {
       if (event.method !== "POST" || request !== undefined) return;
@@ -42,25 +54,52 @@ function watchSend(tabId, origin) {
       void noMorePosts();
     },
     onBeforeRedirect: (event) => {
-      if (!mine(event)) return;
+      if (!mine(event) || away) return;
       const { statusCode: status, redirectUrl } = event;
       // The site wants the same post once more. Nobody knows what it did with this one.
       if (status === 307 || status === 308) away = { answer: "unknown", why: "asked_again" };
       else if (new URL(redirectUrl).origin !== origin) away = { answer: "sent", status, stopped: "other_site" };
     },
-    onCompleted: (event) => { if (mine(event)) tell({ answer: "sent", status: event.statusCode }); },
-    onErrorOccurred: (event) => { if (mine(event)) tell(away ?? { answer: "unknown" }); },
+    onCompleted: (event) => { if (mine(event)) end({ answer: "sent", status: event.statusCode }); },
+    onErrorOccurred: (event) => { if (mine(event)) end({ answer: "unknown" }); },
   };
   for (const [name, listener] of Object.entries(listeners)) webRequest[name].addListener(listener, filter);
-  // A worker of the site took the request. What it did with it is not seen here.
-  const landed = (event) => { if (event.tabId === tabId && event.frameId === 0 && request === undefined) tell({ answer: "unknown" }); };
-  chrome.webNavigation.onCommitted.addListener(landed);
-  setTimeout(() => tell({ answer: "unknown" }), LONGEST_SEND);
-  function stop() {
-    chrome.webNavigation.onCommitted.removeListener(landed);
+  const landed = (event) => {
+    if (event.tabId !== tabId || event.frameId !== 0) return;
+    // With no request, a worker of the site took it. What it did with it is not seen here.
+    if (request === undefined) end({ answer: "unknown" });
+    // A page that has begun is not sent on any more. Its status comes when all of it is here.
+    over.resolve();
+  };
+  webNavigation.onCommitted.addListener(landed);
+  void answer.promise.then(() => over.promise).then(() => {
+    webNavigation.onCommitted.removeListener(landed);
     for (const [name, listener] of Object.entries(listeners)) webRequest[name].removeListener(listener);
+  });
+  return { answer: answer.promise, over: over.promise, begun: () => request !== undefined, end, tell: answer.resolve };
+}
+
+/** The request may have left already. This only keeps the browser from going on with it. */
+function stopPage(target) {
+  return chrome.scripting.executeScript({ target, world: "ISOLATED", injectImmediately: true, func: () => window.stop() }).catch(() => {});
+}
+function beginSend(tabId, target, origin) {
+  const watch = watchSend(tabId, origin);
+  async function giveUp() {
+    watch.tell({ answer: "unknown" });
+    await stopPage(target);
+    if (!watch.begun()) watch.end({ answer: "unknown" });
   }
-  return { done, stop };
+  const timer = setTimeout(giveUp, LONGEST_SEND);
+  const one = { ...watch, giveUp, said: undefined };
+  void watch.answer.then(async (said) => {
+    clearTimeout(timer);
+    if (said.answer === "sent") await settled(tabId);
+    one.said = said;
+  });
+  // Not before: as long as the request lives, the site may still ask for another.
+  void watch.over.then(freeTab).finally(() => { if (sending === one) sending = undefined; });
+  return one;
 }
 
 /** So that who asks finds the page of the answer there. */
@@ -117,26 +156,28 @@ async function sendSealed({ origin, form, given }) {
     throw error;
   }
   if (plan.answer !== "fits") return plan;
-  await keepTab(tabId, origin, plan.to);
-  const watch = watchSend(tabId, origin);
-  try {
-    // A person who took control meanwhile has another turn, and the page is not asked.
-    if (turn !== formTurn) return { answer: "busy" };
-    // The page may be gone before it answers. Then only the watch knows.
-    const said = await askForms(target, "send", [...args, plan.to]).catch((error) => (
-      GONE.test(error?.message) ? { answer: "changed" } : undefined));
-    if (said && said.answer !== "left") return said;
-    const end = await watch.done;
-    if (end.answer === "sent") await settled(tabId);
-    return end;
-  } finally {
-    watch.stop();
-    await freeTab();
-  }
+  if (sending || turn !== formTurn) return { answer: "busy" };
+  const one = beginSend(tabId, target, origin);
+  sending = one;
+  lastSend = one;
+  /** Only while the page was not asked. */
+  const nothingLeft = (said) => { one.end(said); return said; };
+  // An address that is too long for a rule.
+  if (!await keepTab(tabId, origin, plan.to).then(() => true, () => false)) return nothingLeft({ answer: "refused", why: "too_big" });
+  // A person who took control meanwhile has another turn, and the page is not asked.
+  if (turn !== formTurn) return nothingLeft({ answer: "busy" });
+  const said = await askForms(target, "send", [...args, plan.to]).catch(() => undefined);
+  if (said && said.answer !== "left") return nothingLeft(said);
+  // The page went away before it answered. It may have left, whatever the error says, so only the watch knows.
+  if (!said) setTimeout(() => { if (!one.begun()) one.end({ answer: "unknown" }); }, 1_000);
+  return { sending: true };
 }
+/** Asked again and again, so that a person who takes control never has to wait for a slow site. */
+const sentNow = () => (lastSend ? lastSend.said ?? { sending: true } : { answer: "unknown" });
 
 globalThis.handleForm = async (method, params) => {
   if (method === "form.look") return lookAtForms(params);
   if (method === "form.send") return sendSealed(params);
+  if (method === "form.sent") return sentNow();
   throw new Error("Unknown page operation");
 };
