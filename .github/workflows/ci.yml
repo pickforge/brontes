@@ -4,12 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
 
-# A new push to a pull request supersedes its older run. Every other run gets
-# its own group, so no run on main is cancelled.
+# A new push to a pull request supersedes its older run. Merge-group and main
+# runs keep their own group and are never cancelled mid-flight.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   dependency-audit:
@@ -73,7 +74,7 @@ jobs:
 
       - name: Check test-to-source ratio budget
         env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           if [ -n "$PR_BASE_SHA" ]; then
             pickcheck tests --base "$PR_BASE_SHA" --fail-on new,worsened
@@ -127,8 +128,8 @@ jobs:
       - name: Check for design drift
         run: sh scripts/design-check.sh --base "$BASE" $ACCEPTED
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD' }}
-          ACCEPTED: ${{ github.event_name != 'pull_request' && '--accepted' || '' }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD' }}
+          ACCEPTED: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' && '--accepted' || '' }}
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -301,6 +302,8 @@ jobs:
           test -f .vitest-reports/blob-1-2.json
           test -f .vitest-reports/blob-2-2.json
           bun run test:coverage --merge-reports
+          test -s coverage/lcov.info
+          grep -qE '^LF:[1-9][0-9]*$' coverage/lcov.info
 
       - name: Summarize coverage
         if: ${{ !cancelled() }}
