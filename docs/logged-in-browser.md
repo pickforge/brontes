@@ -68,7 +68,7 @@ some-vault read password | brontes-lab browser secret-fill \
 | Answer | Exit | Meaning |
 |---|---|---|
 | `filled` | 0 | Written. With `--submit`, the form was not seen to be sent |
-| `sent` | 0 | Written, and the form was sent. It does not say that the login worked |
+| `sent` | 0 | Written, and the page was told to send the form. A page that sends by script may still refuse it, so look at the page |
 | `wrong_site` | 3 | Nothing written: another origin |
 | `no_field` | 3 | Nothing written: no field fits, more than one does, or the page is gone |
 | `busy` | 3 | Nothing written: a person has control, an agent action or a demonstration is running, or the page is loading |

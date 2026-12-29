@@ -30,7 +30,7 @@ const PAGES: Record<string, string> = {
   "/news": `<input type="email" name="email" placeholder="Newsletter">`,
   "/code": `<input autocomplete="one-time-code" name="otp"><p></p><script>onpageshow=()=>document.querySelector("p").textContent="holds:"+document.querySelector("input").value</script>`,
   "/returns": "<p>Turning</p><script>onload=()=>setTimeout(()=>history.back(),50)</script>",
-  "/both": `<input type="password" name="p"><input type="number" autocomplete="one-time-code">`,
+  "/both": `<input type="password" name="p"><input autocomplete="one-time-code" oninput="this.value=''">`,
   "/late": `<form method="post" action="/in"><input type="password" name="p" oninput="setTimeout(()=>document.querySelector('button').disabled=false,150)"><button disabled>Go</button></form>`,
   "/shows": `<main><input type="password" name="p" oninput="const t=document.createElement('input');t.value=this.value;this.replaceWith(t);document.querySelector('p').textContent=t.value"><p></p></main>`,
   "/in": "<p>Welcome</p>",
@@ -142,10 +142,10 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
     await open(`${shop}/code`);
     expect(await fill("code")).toBe("filled");
     await expect(capture()).rejects.toThrow("still on this page");
-    // A password and a code on one page: emptying one does not clear the other.
+    // A password and a code on one page: the page empties one, and the other is still there.
     await open(`${shop}/both`);
     expect(await fill("password")).toBe("filled");
-    expect(await fill("code")).toBe("no_field");
+    expect(await fillSecret({ sessionId: session.id, origin: shop, kind: "code", value: "123456", env })).toBe("filled");
     await expect(capture()).rejects.toThrow("still on this page");
     await open(`${shop}/code`);
     expect(await fill("code")).toBe("filled");

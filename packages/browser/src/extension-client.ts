@@ -25,7 +25,7 @@ const assets = {
   "extension/learn-page.js": "7c909a51a2eab02f44a165218d7bec078aedf3bcd29bb3cb998a9fcfe2df95cc",
   "extension/learn.js": "c57b166f3a9e364cd43979ee8e963f999031a9f36e76e94a5ed7face218379f3",
   "extension/manifest.json": "8bad5af5b73a178efbee6479ca04ea882ffd17b163d380d970b5ec6c65850d33",
-  "extension/secret-page.js": "f215e9d2e271452f0ece713488afa1ff7a2eb67484c040980ad6ca11a83c6464",
+  "extension/secret-page.js": "e4b18e69710a999337d7a4b6a77c5ea935e5682fd4ca450f07e51d7b670dff3c",
   "extension/secret.js": "6b780b8ebf04e9e4139a0428f87b6a1d642c25592e82f536a7adf4abb78d1bcd",
   "extension/tools.js": "8f9fae6aaf3a3e8e8fbbe9af04a526ec63339377bc57bb119b87f7e765012170",
 };

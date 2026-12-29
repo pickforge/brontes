@@ -70,6 +70,7 @@
     return new URL(button?.getAttribute("formaction") || form.getAttribute("action") || location.href, document.baseURI).origin;
   }
   function send(form, button, origin) {
+    // True when the page was told to send. A page that sends by script cancels the event, sent or not.
     // The browser says nothing when another field of the form is empty or wrong and it does not send.
     let sent = false;
     const begins = (event) => { sent ||= event.target === form; };
@@ -108,7 +109,8 @@
   }
   // "Back" must not bring the page with the secret in it.
   addEventListener("pagehide", () => {
-    for (const { value } of secrets) for (const node of holding(value)) node.value = "";
+    // A longer text that only contains it, such as a draft with the same digits, stays.
+    for (const { node, value } of secrets) for (const one of [node, ...holding(value)]) if (one === node || one.value === value) one.value = "";
   });
   const look = (origin, kind) => ({ here: here(origin), field: Boolean(field(kind)), loading: document.readyState === "loading" });
   globalThis.brontesSecret = { look, write, submit, shown };
