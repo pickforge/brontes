@@ -227,13 +227,15 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
     </script>`));
     await new Promise<void>((resolve) => server.listen(0, resolve));
     const url = `http://localhost:${(server.address() as { port: number }).port}/`;
-    const session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnv, passkeys: false, startUrl: url });
+    let session: BrowserSessionHandle | undefined;
     try {
-      await vi.waitFor(async () => expect(await extensionRequest(session.id, registryEnv, "tabs.list")).toMatchObject([{ title: "NotAllowedError NotAllowedError" }]), { timeout: 10_000, interval: 200 });
+      session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnv, passkeys: false, startUrl: url });
+      const { id } = session;
+      await vi.waitFor(async () => expect(await extensionRequest(id, registryEnv, "tabs.list")).toMatchObject([{ title: "NotAllowedError NotAllowedError" }]), { timeout: 10_000, interval: 200 });
     } finally {
       server.closeAllConnections();
       server.close();
-      await destroyBrowserSession(session.id, registryEnv);
+      if (session) await destroyBrowserSession(session.id, registryEnv);
     }
   });
 
