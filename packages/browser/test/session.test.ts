@@ -75,6 +75,14 @@ it("gives each set of extension files a version and a background script of its o
   const manifest = JSON.parse(fs.readFileSync(path.join(extension, "manifest.json"), "utf8"));
   expect({ version: manifest.version, background: manifest.background.service_worker }).toEqual(extensionIdentity());
   expect(fs.existsSync(path.join(extension, manifest.background.service_worker))).toBe(true);
+  expect(manifest.permissions).not.toContain("webAuthenticationProxy");
+  // The same profile may be opened with and without passkeys.
+  const without = path.join(tmp, "without");
+  fs.mkdirSync(without);
+  await installBridge(path.join(import.meta.dirname, "../src"), without, without, "host", false);
+  const refusing = JSON.parse(fs.readFileSync(path.join(without, "extension/manifest.json"), "utf8"));
+  expect(refusing.permissions).toContain("webAuthenticationProxy");
+  expect(refusing.version).not.toBe(manifest.version);
   const parts = manifest.version.split(".").map(Number);
   expect(parts).toHaveLength(4);
   expect(parts.every((one: number) => Number.isInteger(one) && one >= 0 && one <= 65_535)).toBe(true);

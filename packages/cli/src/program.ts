@@ -167,6 +167,7 @@ function registerSessionCommands(program: Command): void {
           ).choices(["host", "sandbox", "container"]),
         )
         .option("--offline", "sandbox: disable network access with --unshare-net (requires --isolation sandbox)")
+        .option("--no-passkeys", "browser: answer every passkey request as cancelled, with no native dialog (Chromium only)")
         .option("--title <text>", "activity title that viewers show for the session")
         .option("--keep", "never close the session automatically")
         .option("--width <pixels>", "desktop display width")

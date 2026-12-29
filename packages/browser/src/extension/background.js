@@ -1,5 +1,5 @@
 /* global chrome, importScripts */
-importScripts("learn.js", "tools.js", "fill.js", "form.js");
+importScripts("learn.js", "tools.js", "fill.js", "form.js", "passkeys.js");
 
 async function dispatch(method, params) {
   if (method === "ping") return { version: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] };

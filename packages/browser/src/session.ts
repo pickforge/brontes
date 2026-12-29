@@ -168,6 +168,8 @@ export interface CreateBrowserSessionOptions {
   engine?: BrowserEngine;
   /** Per-session egress policy (`direct`, `offline`, `proxy`, `wireguard`, or `tailscale`). */
   egress?: EgressConfig;
+  /** `false` answers every passkey request of a page as cancelled, so no native dialog opens. Chromium only. */
+  passkeys?: boolean;
   extraArgs?: string[];
   startUrl?: string;
   readyTimeoutMs?: number;
@@ -646,7 +648,7 @@ async function launchBrowserDaemon(
     return launchCamoufoxDaemon(ctx, xvfb);
   }
   const isolated = ctx.container !== undefined || ctx.sandbox !== undefined;
-  const extension = await prepareExtension(ctx.layout, ctx.profileDir, ctx.container ? "container" : ctx.sandbox ? "sandbox" : "host");
+  const extension = await prepareExtension(ctx.layout, ctx.profileDir, ctx.container ? "container" : ctx.sandbox ? "sandbox" : "host", ctx.opts.passkeys);
   const args = buildChromeArgs({
     extensionDir: extension.extensionDir,
     profileDir: chromeProfileDirForLaunch(ctx),
@@ -1159,6 +1161,9 @@ async function prepareBrowserLaunch(
   camoufox?: BrowserCreationContext["camoufox"];
 }> {
   if (engine === "camoufox") {
+    if (opts.passkeys === false) {
+      throw new Error("--no-passkeys requires the chromium engine");
+    }
     if (opts.extraArgs !== undefined && opts.extraArgs.length > 0) {
       throw new Error(
         "Camoufox sessions do not accept --extra-args; configure viewport, locale, and timezone via identity",
