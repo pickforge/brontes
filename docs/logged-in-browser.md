@@ -46,6 +46,41 @@ back to Watch when done. Page tools cannot run arbitrary scripts, emulate a devi
 run Lighthouse audits or collect DevTools performance traces.
 If the extension is unavailable, use desktop input and screenshots in the same session.
 
+### Let a password manager fill a field
+
+A program that holds a login can write one value without showing it to an agent:
+
+```sh
+some-vault read password | brontes-lab browser secret-fill \
+  --session brow-1a2b3c4d --origin https://conta.example.com --kind password --submit
+```
+
+- The value comes on stdin only. It is never an argument, a log line or evidence.
+- `--origin` is the exact HTTPS origin, with the port when it is not 443. The active page and
+  every frame around the field must have it. A look-alike name, a subdomain, HTTP or a foreign
+  frame gets nothing.
+- `--kind` is `user`, `password` or `code`. Exactly one visible field must fit. Two that fit are
+  as good as none, so a page to change a password is refused.
+- The value goes to one document. If the page moves on first, nothing is written.
+- `--submit` then sends the form as the Enter key would, only when it goes to the same origin
+  and does not put its fields in the address.
+
+| Answer | Exit | Meaning |
+|---|---|---|
+| `filled` | 0 | Written. With `--submit`, the form was not seen to be sent |
+| `sent` | 0 | Written, and the page was told to send the form. A page that sends by script may still refuse it, so look at the page |
+| `wrong_site` | 3 | Nothing written: another origin |
+| `no_field` | 3 | Nothing written: no field fits, more than one does, or the page is gone |
+| `busy` | 3 | Nothing written: a person has control, an agent action or a demonstration is running, or the page is loading |
+| an error | 1 | Not known, also when the page moved on at that moment. Look at the page before another try |
+
+After a password or a code, `take_snapshot`, `wait_for` and every screenshot of the session are
+refused until its field is gone or the page changes. A person still sees the page in the viewer.
+For the rest of that session, no picture is kept when a person gives control back.
+
+This is a command for programs, not an MCP tool. It does not protect the value from other
+programs that run as the same user, or from the page that receives it.
+
 ## 2. Ensure the human has a viewer
 
 Human takeover from MCP uses the native viewer:

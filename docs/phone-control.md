@@ -62,9 +62,14 @@ If a place cannot be used, the call fails with the reason and takes no other pla
 
 ## The person is in charge
 
-- The phone shows a border and a capsule with **Stop** while an agent has it. The capsule
-  says what the agent does and for how long, such as "Watching 1,200 ms", with the step
-  before it and the time that took. "Thinking" means that the phone waits for the agent.
+- The phone shows a border and a capsule with a stop button while an agent has it. The capsule
+  says what the agent does and for how long, such as "Watching 4s". "Thinking" means
+  that the phone waits for the agent. The button stays next to the edge that holds the capsule.
+- A cursor shows where the agent taps, swipes and types, and fades out shortly after.
+  Screenshots that the agent takes do not show it.
+- The capsule moves away from buttons, text fields and the keyboard by itself, also while the
+  person has control. It reads only where they are. On a screen full of buttons it goes where
+  it hides the least.
 - Drag the capsule out of the way. It rests against the nearest side and stays there next
   time. Dragging it does not stop the agent. A gesture under way may finish, and the next
   action waits until the finger lifts.
@@ -124,7 +129,9 @@ Ask the person. After a yes to that exact action, repeat the call with
 same control is on the same screen.
 
 Say what you do between two calls with `meanwhile`: `watching`, `listening`, `reading` or
-`waiting`. Without it the capsule says that you are thinking.
+`waiting`. Without it the capsule says that you are thinking. Say `your_turn` when the
+person has to do something on the phone. The capsule turns orange, its hand taps and the border
+beats until your next input, or a read without it. The phone does the same after `needs_confirmation`.
 
 One-time codes in messages and notifications are replaced by dots in the tree.
 

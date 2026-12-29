@@ -10,7 +10,7 @@ import {
   requireLearnSession,
   runCommand,
   sanitizeUntrustedText,
-  withAgentPermit,
+  withCapturePermit,
   type EnvLike,
   type LearnSessionRecord,
 } from "@pickforge/lab-core";
@@ -134,7 +134,7 @@ export async function captureDesktopLearnMoment(
     throw new Error("tesseract não encontrado no PATH; captura desktop recusada (fail-closed sem triagem OCR).");
   }
 
-  return withAgentPermit(opts.sessionId, env, async () => {
+  return withCapturePermit(opts.sessionId, env, async () => {
     const { display } = await resolveOwnedDesktopDisplay(opts.sessionId, env);
     const wins = await desktopWindows(display, env);
     const chosen = wins.find((w) => w.id === requestedWindowId);

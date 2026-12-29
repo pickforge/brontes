@@ -17,6 +17,7 @@ import {
   renewHumanLease,
   setHumanLeaseVncPending,
   updateSession,
+  withCaptureLock,
   StaleHumanLeaseError,
   type DesktopSessionInfo,
   type EnvLike,
@@ -640,10 +641,10 @@ export async function endHumanTakeover(
             run,
             "screenshots",
             `${actionId}.png`,
-            (outPath) =>
-              screenshot({ display: handle.display, outPath, env: opts.env }).then(
-                () => undefined,
-              ),
+            async (outPath) => {
+              await withCaptureLock(handle.sessionId, registryEnv, () =>
+                screenshot({ display: handle.display, outPath, env: opts.env }));
+            },
           );
           screenshotPath = path.join("screenshots", `${actionId}.png`);
         } catch {

@@ -16,6 +16,13 @@
 - When an agent gives your phone back, the phone returns to the app you had open. (#705)
 - `use` and MCP `use_place` pick where a task runs: your phone, your PC or an isolated
   computer. The answer names the place, and `auto` never picks your PC. (#705)
+- Agents on your own machines can exchange messages and files over Tailscale with `peer` and
+  the `peer_*` MCP tools. Only machines you allow get an answer, and only folders you open can
+  be read. See [Messages and files between your machines](../peers.md). (#711)
+- `browser secret-fill` lets a password manager write a user name, password or code from stdin
+  into the one matching field of a page, only on the exact HTTPS origin. Snapshots and
+  screenshots are refused while the secret is on the page. See
+  [Let a password manager fill a field](../logged-in-browser.md#let-a-password-manager-fill-a-field).
 - A new session closes by itself after its owner ends and it is idle for 60 minutes. The owner
   is the T3 Code thread, agent process or terminal shell that used it. A session stays open
   while anything uses it or when its owner is unknown. Use `session create --keep`, MCP `keep`
@@ -143,6 +150,12 @@
   `pickforge`/`pickforge-viewer` release assets. `pickforge-lab update` transitions global
   legacy `pickforge` installs to `@pickforge/brontes` with rollback on failure. (#554)
 - Evidence reports and exports can now draw Android tap markers when `evidence.androidTapCaptures` is enabled in config (default off). A marker is drawn only when the default display (`mDisplayId=0`), rotation, and rotated logical size match around both the tap and the capture and equal the PNG dimensions, with no automatic density scaling; unknown or changed mappings stay unmarked and `android_tap` MCP arguments and responses are unchanged. (#230)
+- One living Brontes cursor in the viewer, labs, Remote Hub and the phone app. It leans and
+  trails with motion, morphs between shapes, squeezes and glows on a press, and fades softly.
+  Labs show 23 shapes, up from 8. On the phone it shows where the agent taps, swipes and
+  types, and the agent's own screenshots leave it out. Reduced motion is respected. (#718)
+- The same cursor for Hyprland desktops, as a cursor theme with an optional plugin. See
+  `integrations/hyprland`. (#718)
 - `session destroy`, `evidence_outcome` and `artifacts report` stay fast in a project with
   thousands of recorded runs.
 

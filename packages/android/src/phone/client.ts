@@ -20,7 +20,7 @@ const INPUT_OPS = new Set(["tap", "swipe", "type", "back", "home", "launch"]);
 const REPEATABLE_OPS = new Set(["status", "tree", "screenshot", "release"]);
 
 /** What an agent may say it does after a command. The phone shows it in the person's language. */
-export const PHONE_ACTIVITIES = ["watching", "listening", "reading", "waiting"] as const;
+export const PHONE_ACTIVITIES = ["watching", "listening", "reading", "waiting", "your_turn"] as const;
 export type PhoneActivity = typeof PHONE_ACTIVITIES[number];
 
 export interface PhoneCallOptions {

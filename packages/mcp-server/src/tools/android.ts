@@ -153,7 +153,7 @@ const askedArg = z
 const meanwhileArg = z
   .enum(PHONE_ACTIVITIES)
   .optional()
-  .describe("Phone only: what you do until the next call, shown to the person. Omit it while you think");
+  .describe("Phone only: what you do until the next call, shown to the person. your_turn when they have to do something on the phone. Omit it while you think");
 
 const waitReadySecondsArg = z
   .number()

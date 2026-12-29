@@ -381,6 +381,15 @@ function registerWatchAndBrowserCommands(program: Command): void {
     .description("Serve Brontes extension page tools over MCP stdio")
     .option("--project-dir <dir>", "project directory (defaults to cwd)")
     .action(lazy(() => import("./commands/browser.js").then((m) => m.runBrowserDevtoolsMcp)));
+
+  withJson(browser
+    .command("secret-fill")
+    .description("Write one value from stdin into the one matching field of the active page, only on this exact https origin")
+    .requiredOption("--session <id>", "browser session id")
+    .requiredOption("--origin <origin>", "exact https origin, such as https://conta.example.com")
+    .requiredOption("--kind <kind>", "user, password or code")
+    .option("--submit", "then send the form, only to the same origin"))
+    .action(lazy(() => import("./commands/browser.js").then((m) => m.runBrowserSecretFill)));
 }
 
 function registerDesktopWindowCommands(desktop: Command): void {
@@ -664,7 +673,7 @@ const ASKED_HELP = 'phone only: the label of the control, such as "Like" or "Sen
 
 function meanwhileOption(): Option {
   return new Option("--meanwhile <activity>", "phone only: what you do until the next command, shown to the person")
-    .choices(["watching", "listening", "reading", "waiting"]);
+    .choices(["watching", "listening", "reading", "waiting", "your_turn"]);
 }
 
 function registerAndroidInputCommands(android: Command): void {
@@ -1293,6 +1302,49 @@ function registerPhoneCommands(program: Command): void {
   ).action(lazy(() => import("./commands/phone.js").then((m) => m.runPhoneForget)));
 }
 
+function registerPeerCommands(program: Command): void {
+  const peer = program.command("peer").description("Messages and files between agents on your own machines, over Tailscale");
+  const load = () => import("./commands/peer.js");
+  withJson(peer.command("list").description("Allowed machines, whether they answer and their open folders"))
+    .action(lazy(() => load().then((m) => m.runPeerList)));
+  withJson(
+    peer
+      .command("send")
+      .description("Send a text, files or both. It waits here while the machine is off")
+      .argument("<machine>")
+      .argument("[files...]")
+      .option("--text <text>", "the message")
+      .option("--reply-to <id>", "the message this one answers"),
+  ).action(lazy(() => load().then((m) => m.runPeerSend)));
+  withJson(
+    peer
+      .command("inbox")
+      .description("Read new messages. Files are already on this machine")
+      .option("--wait <seconds>", "wait for a message this long")
+      .option("--reply-to <id>", "only answers to this message")
+      .option("--all", "read ones too, newest 20"),
+  ).action(lazy(() => load().then((m) => m.runPeerInbox)));
+  withJson(peer.command("files").description("List an open folder of another machine").argument("<machine>").argument("[path]"))
+    .action(lazy(() => load().then((m) => m.runPeerFiles)));
+  withJson(
+    peer.command("get").description("Fetch a file from an open folder of another machine").argument("<machine>").argument("<path>")
+      .option("--out <dir>", "folder to save in"),
+  ).action(lazy(() => load().then((m) => m.runPeerGet)));
+  withJson(peer.command("allow").description("Let a machine send here and read the open folders").argument("<machine>"))
+    .action(lazy(() => load().then((m) => m.runPeerAllow)));
+  withJson(peer.command("deny").description("Stop answering a machine").argument("<machine>"))
+    .action(lazy(() => load().then((m) => m.runPeerDeny)));
+  withJson(peer.command("open").description("Let allowed machines read a folder").argument("<folder>"))
+    .action(lazy(() => load().then((m) => m.runPeerOpen)));
+  withJson(peer.command("close").description("Close an open folder").argument("<folder>"))
+    .action(lazy(() => load().then((m) => m.runPeerClose)));
+  withJson(peer.command("start").description("Answer other machines now and after every login"))
+    .action(lazy(() => load().then((m) => m.runPeerStart)));
+  withJson(peer.command("stop").description("Stop answering and remove the service"))
+    .action(lazy(() => load().then((m) => m.runPeerStop)));
+  peer.command("serve").description("Answer other machines in the foreground").action(lazy(() => load().then((m) => m.runPeerServe)));
+}
+
 function registerRemoteCommands(program: Command): void {
   const remote = program
     .command("remote")
@@ -1370,6 +1422,7 @@ its own. Use brontes update to install the release.
   registerRemoteCommands(program);
   registerMacosCommands(program);
   registerPhoneCommands(program);
+  registerPeerCommands(program);
   registerDesktopCommands(program);
   registerAndroidCommands(program);
   registerArtifactCommands(program);

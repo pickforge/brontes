@@ -36,6 +36,7 @@
     <string name="step_watching">Watching</string>
     <string name="step_listening">Listening</string>
     <string name="step_waiting">Waiting</string>
+    <string name="step_your_turn">Your turn</string>
     <string name="step_liking">Liking</string>
     <string name="step_sending">Sending</string>
     <string name="step_posting">Posting</string>

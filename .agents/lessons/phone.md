@@ -42,5 +42,15 @@ paths:
   _PR review · 2026-12-28_ _Enforced:_ review
 - A blocked app can already be open when the accessibility service starts, and no window event tells about it. Check the app in front when the agent takes the phone.
   _PR review · 2026-12-28_ _Enforced:_ review
+- Keep every overlay off the controls the person needs, not only off the point the agent taps. The capsule once lay on the Accept button of a request that arrived while the agent waited.
+  _Owner report · 2026-12-28_ _Enforced:_ test
+- Ask for the content of a window only after its app has sent an event of its own. Android's window events come before the app has started.
+  _Session review · 2026-12-28_ _Enforced:_ review
+- Freeze the capsule while a finger is on its button. A redraw on touch down shrank it, and the finger then lifted outside **Stop**, so the session stayed open.
+  _PR review · 2026-12-28_ _Enforced:_ review
+- Keep the button of the capsule in one place while its words get longer or shorter. At the left edge it slid away, and a tap on **Give back** reached the app below.
+  _Session review · 2026-12-28_ _Enforced:_ review
 - Right after a give back the app in front is the choice of the person, although the agent holds control. Do not count it as the agent's until its first command.
   _PR review · 2026-12-28_ _Enforced:_ review
+- Show on the phone when the agent waits for the person. The capsule said "Thinking" while both waited for each other, and the request of the other app ran out.
+  _Owner report · 2026-12-28_ _Enforced:_ review

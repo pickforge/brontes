@@ -23,3 +23,7 @@ paths:
   [PR #7](https://github.com/pickforge/brontes/pull/7#discussion_r3525656407) [PR #11](https://github.com/pickforge/brontes/pull/11#discussion_r3544835627) _Enforced:_ review
 - Delimit remote diagnostic output before parsing it. Shell startup files can print a banner even without a terminal. Test that the parser ignores the banner and keeps it out of the report.
   [Issue #676](https://github.com/pickforge/brontes/issues/676) _Enforced:_ test
+- Close the socket yourself when an HTTP answer can come before the upload ends, and keep the server reading until then. Node marks the request as done, so `request.destroy()` does nothing, and an unread upload hides that the other side hung up.
+  _PR review · 2026-12-28_ _Enforced:_ test
+- Point a user service at the installed command, not at `process.argv[1]`. An update moves the program to another folder.
+  _Session review · 2026-12-28_ _Enforced:_ review

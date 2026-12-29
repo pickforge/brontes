@@ -256,7 +256,8 @@ fixes.XFixesGetCursorImage.restype = ctypes.POINTER(CursorImage)
 image = fixes.XFixesGetCursorImage(connection).contents
 pixels = {image.pixels[i] & 0xffffffff for i in range(image.width * image.height)}
 print(image.width, image.height, image.xhot, image.yhot,
-      0xff0a0a0b in pixels, 0xffe9e6df in pixels, flush=True)
+      0xff0a0a0b in pixels,  # the dark core, then the light rim, which is shaded
+      any(p >> 24 == 0xff and (p >> 8) & 0xff > 0xc0 for p in pixels), flush=True)
 sys.stdin.read()
 xlib.XCloseDisplay(connection)
 `,

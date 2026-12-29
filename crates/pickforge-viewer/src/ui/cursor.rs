@@ -1,9 +1,18 @@
-//! Geometry in logical pixels, independent of the session's X cursor theme.
+//! The living Brontes cursor in the viewer window: where it glides, what it
+//! damages and how it lands on the canvas. `pickforge_cursor` owns its look
+//! and motion.
 use super::{palette, Canvas, Metrics, Rect, Text};
+use pickforge_cursor::{shape, Button, Cursor, Material, Options, Painter, Shape, Step};
 use std::time::{Duration, Instant};
 
 pub const HOLD: Duration = Duration::from_millis(320);
 pub const FADE: Duration = Duration::from_millis(280);
+/// How long a click or a tap stays pressed.
+pub const PRESS: Duration = Duration::from_millis(90);
+/// The redraw interval while the cursor moves.
+pub const FRAME: Duration = Duration::from_millis(8);
+/// The longest a click ring lasts.
+pub const RING: Duration = Duration::from_millis((pickforge_cursor::RING * 1000.0) as u64);
 
 /// A single viewer-only transition in session pixels. Small deltas (notably
 /// continuous drag samples) follow the real pointer directly.
@@ -11,7 +20,6 @@ pub struct Glide {
     from: (f64, f64),
     started: Instant,
     duration: Duration,
-    pub next_frame: Instant,
 }
 
 impl Glide {
@@ -21,7 +29,6 @@ impl Glide {
             from,
             started: now,
             duration: Duration::from_millis((distance * 0.42).clamp(120.0, 200.0) as u64),
-            next_frame: now + crate::pulse::FRAME,
         })
     }
 
@@ -46,277 +53,291 @@ impl Glide {
     }
 }
 
-// The distance to the inset kite, dilated with a round 3 px nib.
-// Match the root cursor in desktop-linux.
-fn distance(x: f32, y: f32) -> f32 {
-    let mut d = f32::INFINITY;
-    let mut inside = false;
-    let mut a = (6.0, 19.0);
-    for b in [(3.0, 3.0), (18.0, 11.0), (10.0, 13.0), (6.0, 19.0)] {
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let (u, v) = (x - a.0, y - a.1);
-        let t = ((u * dx + v * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-        d = d.min((u - t * dx).hypot(v - t * dy));
-        if (a.1 > y) != (b.1 > y) && u < v * dx / dy {
-            inside = !inside;
+/// How far the painted image reaches from the hotspot, a point of the trail
+/// and a click, in logical pixels. The engine fades effects out before the
+/// image ends.
+const HEAD: (f64, f64) = (-24.0, 44.0);
+const TRAIL: (f64, f64) = (-16.0, 32.0);
+const CLICK: (f64, f64) = (-56.0, 56.0);
+/// The trail ends this far behind the tip, where the image edge fades it out.
+/// A wider image would cost more than a frame on a long flick.
+const TRAIL_REACH: f64 = 140.0;
+
+/// One engine cursor and the last image it painted. Positions come in window
+/// pixels; the engine works in logical ones.
+pub struct Sprite {
+    cursor: Cursor,
+    painter: Painter,
+    pixels: Vec<u32>,
+    /// The painted window area. Empty when nothing shows.
+    area: Rect,
+    /// The part of `area` inside the image.
+    drawn: Rect,
+    image: Rect,
+    scale: f64,
+    /// Recent positions and their times, which the trail follows.
+    path: Vec<(f64, f64, f64)>,
+    /// Running clicks: position and start.
+    clicks: Vec<(f64, f64, f64)>,
+    epoch: Instant,
+    placed: bool,
+    stale: bool,
+}
+
+impl Sprite {
+    pub fn new() -> Self {
+        let mut cursor = Cursor::new(Options::default());
+        cursor.reset_hidden();
+        Self {
+            cursor,
+            painter: Painter::default(),
+            pixels: Vec::new(),
+            area: Rect::default(),
+            drawn: Rect::default(),
+            image: Rect::default(),
+            scale: 1.0,
+            path: Vec::new(),
+            clicks: Vec::new(),
+            epoch: Instant::now(),
+            placed: false,
+            stale: false,
         }
-        a = b;
     }
-    (if inside { -d } else { d }) - 3.0
+
+    fn time(&self, now: Instant) -> f64 {
+        now.saturating_duration_since(self.epoch).as_secs_f64()
+    }
+
+    /// The window rows and columns the last image covers.
+    pub fn drawn(&self) -> Rect {
+        self.drawn
+    }
+
+    pub fn shape(&self) -> Shape {
+        self.cursor.shape()
+    }
+
+    pub fn material(&self) -> Material {
+        self.cursor.options.material
+    }
+
+    /// Forgets the position, which a new layout made stale.
+    pub fn unplace(&mut self) {
+        self.placed = false;
+    }
+
+    pub fn has_clicks(&self) -> bool {
+        !self.clicks.is_empty()
+    }
+
+    /// The hotspot in window pixels, once the cursor was placed.
+    pub fn hot(&self) -> Option<(f64, f64)> {
+        let (x, y) = self.cursor.position();
+        self.placed.then_some((x * self.scale, y * self.scale))
+    }
+
+    pub fn style(&mut self, material: Material, reduced_motion: bool) {
+        self.stale |= self.cursor.options.material != material;
+        self.cursor.options.material = material;
+        self.cursor.options.reduced_motion = reduced_motion;
+    }
+
+    /// Shows `shape` with its hotspot at `hot`, fading in if it was gone.
+    /// `warp` jumps there without a trail.
+    pub fn place(&mut self, hot: (f64, f64), scale: f64, shape: Shape, warp: bool, now: Instant) {
+        let t = self.time(now);
+        let (x, y) = (hot.0 / scale, hot.1 / scale);
+        let gone = self.cursor.is_hidden();
+        if gone {
+            self.cursor.snap_shape(shape);
+        } else if self.cursor.shape() != shape {
+            self.cursor.set_shape(shape);
+        }
+        self.stale |= gone || self.cursor.position() != (x, y) || self.scale != scale;
+        if warp || gone || !self.placed || self.scale != scale {
+            self.path.clear();
+            self.cursor.warp_to(x, y);
+        }
+        self.scale = scale;
+        self.placed = true;
+        self.cursor.move_to(x, y, t);
+        self.path.push((t, x, y));
+        self.cursor.show();
+    }
+
+    /// Fades out where it is.
+    pub fn hide(&mut self) {
+        self.cursor.hide();
+    }
+
+    /// Takes the cursor and its clicks off the screen at once.
+    pub fn clear(&mut self) {
+        // A new engine cursor, so no press or heat outlives the interruption.
+        let (x, y) = self.cursor.position();
+        self.cursor = Cursor::new(self.cursor.options);
+        self.cursor.warp_to(x, y);
+        self.cursor.reset_hidden();
+        // Its first image is this empty one.
+        let _ = self.cursor.advance(0.0);
+        self.path.clear();
+        self.clicks.clear();
+        self.area = Rect::default();
+        self.drawn = Rect::default();
+    }
+
+    /// Presses at the hotspot and starts a click ring there.
+    pub fn press(&mut self, now: Instant) {
+        let t = self.time(now);
+        self.cursor.press(Button::Main, t);
+        let (x, y) = self.cursor.position();
+        self.clicks.push((x, y, t));
+    }
+
+    pub fn release(&mut self) {
+        self.cursor.release();
+    }
+
+    /// Only the ring, at a window point away from the cursor.
+    pub fn ring(&mut self, at: (f64, f64), scale: f64, now: Instant) {
+        let t = self.time(now);
+        self.scale = scale;
+        let (x, y) = (at.0 / scale, at.1 / scale);
+        self.cursor.ring(Button::Main, (x, y), t);
+        self.clicks.push((x, y, t));
+    }
+
+    /// Moves the engine to `now` and paints what changed. The flag says that
+    /// the window rows of the old and new `drawn` area need a redraw.
+    pub fn advance(&mut self, image: Rect, now: Instant) -> (Step, bool) {
+        let t = self.time(now);
+        let step = self.cursor.advance(t);
+        self.clicks.retain(|c| t - c.2 < pickforge_cursor::RING);
+        // Keep one position older than the trail, where the trail ends.
+        let old = self
+            .path
+            .partition_point(|p| p.0 < t - pickforge_cursor::SHUTTER);
+        self.path.drain(..old.saturating_sub(1));
+        let changed = step == Step::Paint || self.stale || image != self.image;
+        if changed {
+            self.stale = false;
+            self.image = image;
+            self.paint();
+        }
+        (step, changed)
+    }
+
+    fn paint(&mut self) {
+        let mut bounds: Option<(f64, f64, f64, f64)> = None;
+        let mut add = |x: f64, y: f64, (from, to): (f64, f64)| {
+            let b = bounds.get_or_insert((x + from, y + from, x + to, y + to));
+            *b = (
+                b.0.min(x + from),
+                b.1.min(y + from),
+                b.2.max(x + to),
+                b.3.max(y + to),
+            );
+        };
+        let (x, y) = self.cursor.position();
+        if !self.cursor.is_hidden() {
+            add(x, y, HEAD);
+            for p in &self.path {
+                let near = |at: f64, tip: f64| at.clamp(tip - TRAIL_REACH, tip + TRAIL_REACH);
+                add(near(p.1, x), near(p.2, y), TRAIL);
+            }
+        }
+        for c in &self.clicks {
+            add(c.0, c.1, CLICK);
+        }
+        let Some((x0, y0, x1, y1)) = bounds else {
+            self.area = Rect::default();
+            self.drawn = Rect::default();
+            return;
+        };
+        let s = self.scale;
+        let (x0, y0) = ((x0 * s).floor(), (y0 * s).floor());
+        let (w, h) = (
+            ((x1 * s).ceil() - x0) as usize,
+            ((y1 * s).ceil() - y0) as usize,
+        );
+        self.area = Rect::new(x0 as i32, y0 as i32, w as u32, h as u32);
+        self.drawn = self.area.intersect(&self.image);
+        self.pixels.resize(w * h, 0);
+        self.painter.paint(
+            &self.cursor,
+            &mut self.pixels,
+            (w, h),
+            ((x * s - x0) as f32, (y * s - y0) as f32),
+            s as f32,
+        );
+    }
+
+    /// Puts the last image over the canvas. Its pixels are premultiplied.
+    pub fn draw(&self, canvas: &mut Canvas) {
+        let visible = self.drawn.intersect(&canvas.clip);
+        for y in visible.y..visible.bottom() {
+            let row = ((y - self.area.y) as u32 * self.area.w) as usize;
+            for x in visible.x..visible.right() {
+                let source = self.pixels[row + (x - self.area.x) as usize];
+                let keep = 255 - (source >> 24);
+                if keep < 255 {
+                    let i = (y as u32 * canvas.width + x as u32) as usize;
+                    let under = canvas.buf[i];
+                    let mix = |shift: u32| {
+                        let d = (((under >> shift) & 0xff) * keep + 127) / 255;
+                        (((source >> shift) & 0xff) + d).min(255) << shift
+                    };
+                    canvas.buf[i] = mix(16) | mix(8) | mix(0);
+                }
+            }
+        }
+    }
 }
 
 /// The cursor outline as an icon `size` pixels tall around `center`.
 pub fn icon(canvas: &mut Canvas, center: (f32, f32), (size, stroke): (f32, f32), color: u32) {
-    // With the nib, the kite spans 0..21 by 0..22 units.
+    // With the nib, the engine's kite spans -1..20 by -1..21 units.
     let s = size / 22.0;
-    let (x, y) = (center.0 - 10.5 * s, center.1 - 11.0 * s);
+    let (x, y) = (center.0 - 9.5 * s, center.1 - 10.0 * s);
     let area = Rect::new(
-        x.floor() as i32 - 1,
-        y.floor() as i32 - 1,
+        (x - s).floor() as i32 - 1,
+        (y - s).floor() as i32 - 1,
         (21.0 * s).ceil() as u32 + 3,
         (22.0 * s).ceil() as u32 + 3,
     );
     canvas.shade(area, color, 255, |u, v| {
-        let d = distance((u - x) / s, (v - y) / s) * s;
+        let d = shape::body(shape::Body::Kite, (u - x) / s, (v - y) / s) * s;
         stroke / 2.0 + 0.5 - (d + stroke / 2.0).abs()
     });
 }
 
-/// The cursor state the session shows. The Brontes cursor theme marks each
-/// image with its shape; any other image is an arrow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Shape {
-    #[default]
-    Arrow,
-    Text,
-    Link,
-    Pressed,
-    Busy,
-    Grab,
-    Grabbing,
-    Blocked,
-    Crosshair,
-}
-
-impl Shape {
-    /// Read the mark that packages/desktop-linux/src/cursor-theme.ts writes.
-    pub fn of(pixels: &[u32], width: u32) -> Shape {
-        let at = |x: u32| pixels.get((width + x) as usize).copied();
-        if width < 3 || at(1) != Some(0x0300_0000) {
-            return Shape::Arrow;
-        }
-        match at(2).map(|p| (p & 0x00ff_ffff, p >> 24)) {
-            Some((0, 2)) => Shape::Text,
-            Some((0, 3)) => Shape::Link,
-            Some((0, 4)) => Shape::Busy,
-            Some((0, 5)) => Shape::Grab,
-            Some((0, 6)) => Shape::Grabbing,
-            Some((0, 7)) => Shape::Blocked,
-            Some((0, 8)) => Shape::Crosshair,
-            _ => Shape::Arrow,
-        }
-    }
-
-    /// A shape with its own form has a centered hotspot.
-    fn centered(self) -> bool {
-        matches!(self, Shape::Text | Shape::Crosshair)
-    }
-
-    /// The arrow with a seal at its tail.
-    fn sealed(self) -> bool {
-        !self.centered() && self != Shape::Arrow
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Prim {
-    Line(f32, f32, f32, f32),
-    /// Center, radius, start angle and clockwise sweep.
-    Arc(f32, f32, f32, f32, f32),
-}
-
-const TURN: f32 = std::f32::consts::TAU;
-
-fn ring(cx: f32, cy: f32, r: f32) -> Prim {
-    Prim::Arc(cx, cy, r, 0.0, TURN)
-}
-
-fn dot(x: f32, y: f32) -> Prim {
-    Prim::Line(x, y, x, y)
-}
-
-/// The kite, then one stroked mark. Match the theme in desktop-linux.
-fn mark(shape: Shape, spin: f32) -> Option<(f32, Vec<Prim>)> {
-    let (cx, cy) = (20.5, 21.5);
-    Some(match shape {
-        Shape::Arrow => return None,
-        Shape::Text => (
-            1.6,
-            vec![
-                Prim::Line(12.0, 4.0, 12.0, 20.0),
-                Prim::Line(9.4, 4.0, 14.6, 4.0),
-                Prim::Line(9.4, 20.0, 14.6, 20.0),
-            ],
-        ),
-        Shape::Crosshair => (
-            1.4,
-            vec![
-                Prim::Line(12.0, 2.5, 12.0, 9.0),
-                Prim::Line(12.0, 15.0, 12.0, 21.5),
-                Prim::Line(2.5, 12.0, 9.0, 12.0),
-                Prim::Line(15.0, 12.0, 21.5, 12.0),
-            ],
-        ),
-        Shape::Link => (1.4, vec![ring(cx, cy, 2.4)]),
-        Shape::Pressed => (4.4, vec![dot(cx, cy)]),
-        Shape::Busy => (
-            1.4,
-            vec![Prim::Arc(cx, cy, 3.0, spin - TURN / 4.0, TURN * 0.75)],
-        ),
-        Shape::Grab => (
-            1.8,
-            vec![
-                dot(19.0, 20.0),
-                dot(22.0, 20.0),
-                dot(19.0, 23.0),
-                dot(22.0, 23.0),
-            ],
-        ),
-        Shape::Grabbing => (
-            1.5,
-            vec![
-                dot(19.6, 20.6),
-                dot(21.4, 20.6),
-                dot(19.6, 22.4),
-                dot(21.4, 22.4),
-            ],
-        ),
-        Shape::Blocked => (
-            1.4,
-            vec![ring(cx, cy, 3.0), Prim::Line(18.4, 19.4, 22.6, 23.6)],
-        ),
-    })
-}
-
-fn prim_distance(prim: Prim, x: f32, y: f32) -> f32 {
-    match prim {
-        Prim::Line(x1, y1, x2, y2) => {
-            let (dx, dy) = (x2 - x1, y2 - y1);
-            let len = dx * dx + dy * dy;
-            let t = if len == 0.0 {
-                0.0
-            } else {
-                (((x - x1) * dx + (y - y1) * dy) / len).clamp(0.0, 1.0)
-            };
-            (x - x1 - t * dx).hypot(y - y1 - t * dy)
-        }
-        Prim::Arc(cx, cy, r, start, sweep) => {
-            let offset = ((y - cy).atan2(x - cx) - start).rem_euclid(TURN);
-            if offset <= sweep {
-                return ((x - cx).hypot(y - cy) - r).abs();
-            }
-            let end = start + sweep;
-            (x - cx - r * start.cos())
-                .hypot(y - cy - r * start.sin())
-                .min((x - cx - r * end.cos()).hypot(y - cy - r * end.sin()))
-        }
-    }
-}
-
-/// Distance to the mark's outer edge, with the same rim as the kite.
-fn mark_distance((width, prims): &(f32, Vec<Prim>), x: f32, y: f32) -> f32 {
-    prims
-        .iter()
-        .map(|p| prim_distance(*p, x, y))
-        .fold(f32::INFINITY, f32::min)
-        - width / 2.0
-        - 2.1
-}
-
-pub fn bounds(x: i32, y: i32, m: Metrics) -> Rect {
-    let pad = m.round(PAD) as i32;
-    Rect::new(x - pad, y - pad, m.round(137.0), m.round(68.0))
-}
-
-/// Room above and left of the hotspot for a centered shape and its shadow.
-const PAD: f64 = 21.0;
-
-/// What the overlay shows: the agent badge age, the shape, and the busy turn
-/// in radians.
-pub struct Look {
-    pub agent_age: Option<Duration>,
-    pub shape: Shape,
-    pub spin: f32,
-}
-
-pub fn draw(canvas: &mut Canvas, text: &mut Text, m: Metrics, rect: Rect, image: Rect, look: Look) {
-    if rect.intersect(&canvas.clip).is_empty() {
+/// The "Brontes" badge beside the agent's cursor at `hot`, `age` after its
+/// last move.
+pub fn label(
+    canvas: &mut Canvas,
+    text: &mut Text,
+    m: Metrics,
+    (hot, image): ((f64, f64), Rect),
+    (age, shape): (Duration, Shape),
+) {
+    if age >= HOLD + FADE {
         return;
     }
+    let opacity = 1.0 - age.saturating_sub(HOLD).as_secs_f32() / FADE.as_secs_f32();
+    // The badge keeps its place from the kite's origin for every shape,
+    // moved right to keep a seal at the kite's tail clear.
     let scale = m.scale as f32;
-    let hot = (rect.x as f32 + m.px(PAD), rect.y as f32 + m.px(PAD));
-    let colors = if look.agent_age.is_none() {
-        (palette::MARBLE, palette::SURFACE)
-    } else {
-        (palette::SURFACE, palette::MARBLE)
-    };
-    let area = Rect::new(rect.x, rect.y, m.round(72.0), m.round(76.0));
-    paint(canvas, area, hot, scale, &look, colors);
-    if let Some(age) = look.agent_age.filter(|age| *age < HOLD + FADE) {
-        let opacity = 1.0 - age.saturating_sub(HOLD).as_secs_f32() / FADE.as_secs_f32();
-        // The badge keeps its place from the kite's origin for every shape,
-        // moved right to keep a seal at the kite's tail clear.
-        let (x, y) = (hot.0 - scale, hot.1 - scale);
-        let seal = if look.shape.sealed() { 13.0 } else { 0.0 };
-        // Damage spans full rows. Flip the label near the right edge of
-        // the PiP and omit it where even a full row cannot fit the badge.
-        let mut bx = (x + m.px(15.0 + seal)) as i32;
-        let by = (y + m.px(18.0)) as i32;
-        let width = m.round(BADGE_WIDTH) as i32;
-        if bx + width > image.right() {
-            bx = (x - m.px(8.0)) as i32 - width;
-        }
-        if bx >= image.x && by + m.round(BADGE_HEIGHT) as i32 <= image.bottom() {
-            badge(canvas, text, m, bx, by, opacity);
-        }
+    let (x, y) = (hot.0 as f32 - scale, hot.1 as f32 - scale);
+    let seal = if shape.seal().is_some() { 13.0 } else { 0.0 };
+    // Damage spans full rows. Flip the label near the right edge of
+    // the PiP and omit it where even a full row cannot fit the badge.
+    let mut bx = (x + m.px(15.0 + seal)) as i32;
+    let by = (y + m.px(18.0)) as i32;
+    let width = m.round(BADGE_WIDTH) as i32;
+    if bx + width > image.right() {
+        bx = (x - m.px(8.0)) as i32 - width;
     }
-}
-
-/// The shadow, then the kite and the mark, each with a rim and a core.
-fn paint(
-    canvas: &mut Canvas,
-    area: Rect,
-    hot: (f32, f32),
-    scale: f32,
-    look: &Look,
-    (fill, outline): (u32, u32),
-) {
-    let kite = !look.shape.centered();
-    let (ox, oy) = if kite {
-        (hot.0 - scale, hot.1 - scale)
-    } else {
-        (hot.0 - 12.0 * scale, hot.1 - 12.0 * scale)
-    };
-    let mark = mark(look.shape, look.spin);
-    let kite_d = |u: f32, v: f32| {
-        if kite {
-            distance((u - ox) / scale, (v - oy) / scale)
-        } else {
-            f32::INFINITY
-        }
-    };
-    let mark_d = |u: f32, v: f32| {
-        mark.as_ref().map_or(f32::INFINITY, |mk| {
-            mark_distance(mk, (u - ox) / scale, (v - oy) / scale)
-        })
-    };
-    canvas.shade(area, palette::SURFACE, 92, |u, v| {
-        let d = kite_d(u, v - 4.0 * scale).min(mark_d(u, v - 4.0 * scale));
-        (1.0 - d.max(0.0) / 9.0).max(0.0).powi(2)
-    });
-    for d in [&kite_d as &dyn Fn(f32, f32) -> f32, &mark_d] {
-        canvas.shade(area, outline, 255, |u, v| 0.5 - d(u, v) * scale);
-        canvas.shade(area, fill, 255, |u, v| 0.5 - (d(u, v) + 2.1) * scale);
+    if bx >= image.x && by + m.round(BADGE_HEIGHT) as i32 <= image.bottom() {
+        badge(canvas, text, m, bx, by, opacity);
     }
 }
 
@@ -360,36 +381,4 @@ fn badge(canvas: &mut Canvas, text: &mut Text, m: Metrics, x: i32, y: i32, opaci
             );
         }
     }
-}
-
-/// An ember ring with a glow and a soft edge that widens as it fades.
-pub fn ripple(canvas: &mut Canvas, ring: crate::pulse::Ring) {
-    let (cx, cy) = (ring.center.0 as f32, ring.center.1 as f32);
-    let radius = ring.radius as f32;
-    let half = ring.width as f32 / 2.0;
-    let blur = ring.blur as f32;
-    let glow = ring.glow as f32;
-    let reach = radius + half + blur + glow + 1.0;
-    let area = Rect::new(
-        (cx - reach).floor() as i32,
-        (cy - reach).floor() as i32,
-        (2.0 * reach).ceil() as u32 + 1,
-        (2.0 * reach).ceil() as u32 + 1,
-    );
-    let edge = |px: f32, py: f32| ((px - cx).hypot(py - cy) - radius).abs() - half;
-    canvas.shade(area, palette::EMBER, ring.alpha / 8, |px, py| {
-        (1.0 - (px - cx).hypot(py - cy) / radius.max(1.0)).max(0.0)
-    });
-    // The glow spreads outward only, so the clicked point stays visible.
-    canvas.shade(area, palette::EMBER, ring.alpha / 2, |px, py| {
-        if (px - cx).hypot(py - cy) < radius - half {
-            return 0.0;
-        }
-        (1.0 - edge(px, py).max(0.0) / (glow + blur))
-            .max(0.0)
-            .powi(2)
-    });
-    canvas.shade(area, palette::EMBER, ring.alpha, |px, py| {
-        0.5 - edge(px, py) / (1.0 + blur)
-    });
 }
