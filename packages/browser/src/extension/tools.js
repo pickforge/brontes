@@ -206,13 +206,28 @@ function snapshot(action, args) {
     if (text) return text.trim();
     return element.matches("button,a,summary") ? element.innerText.trim() : "";
   }
+  // The address a link leads to, as the browser resolved it. One with a secret or too long is left out whole:
+  // a cut address leads elsewhere.
+  const secret = /token|secret|passw|passcode|pwd|api[_-]?key|bearer|credential|cookie|sess|csrf|xsrf|jwt|signature|hmac|(?<![a-z])(?:[th]?otp|sig)(?![a-z])|^(?:o?auth|authorization|code|sid|key)$/i;
+  function address(element) {
+    if (element.localName !== "a" || !element.hasAttribute("href")) return;
+    try {
+      const url = new URL(element.href);
+      if (!["https:", "http:"].includes(url.protocol)) return;
+      const names = [url.search, url.hash.replace(/^#[^=&]*\?|^#/, "")].flatMap((part) => [...new URLSearchParams(part).keys()]);
+      if (names.some((name) => secret.test(name))) return;
+      url.username = url.password = "";
+      return url.href.length <= 2048 ? url.href : undefined;
+    } catch { return; }
+  }
   function describe(element) {
     const id = generation + "_" + (refs.size + 1);
     refs.set(id, element);
     const tag = element.localName;
     const role = element.getAttribute("role") || ({ a: "link", textarea: "textbox", select: "combobox" })[tag] ||
       (tag === "input" ? element.type : tag);
-    const flags = [element.disabled && "disabled", element.checked && "checked",
+    const url = address(element);
+    const flags = [url && "url=" + JSON.stringify(url), element.disabled && "disabled", element.checked && "checked",
       document.activeElement === element && "focused"].filter(Boolean);
     return "uid=" + id + " " + role + " " + JSON.stringify(label(element)) + " " + flags.join(" ");
   }

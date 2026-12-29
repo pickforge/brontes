@@ -898,7 +898,9 @@ Restart the server after recreating a session. The registration stays the same.
 
 Use `new_page` to open an HTTP(S) URL. Use `list_pages`, `get_tab_id`, `select_page`
 and `close_page` to manage tabs. `navigate_page` supports URLs, history and reload.
-`take_snapshot` returns visible text and element UIDs for the current document.
+`take_snapshot` returns visible text and element UIDs for the current document. A link
+also shows its HTTP(S) address, without a user name or password. An address over 2,048
+characters, or with a secret such as a token or signature in its parameters, is left out.
 Use the latest snapshot for `click`, `hover`, `fill` and `fill_form`. The server also
 offers `click_at`, `drag`, `resize_page`, `scroll`, `type_text`, `press_key` and `wait_for`. Synthetic input
 may have no effect on controls that require real input. `take_screenshot` captures

@@ -27,7 +27,7 @@ const assets = {
   "extension/manifest.json": "8bad5af5b73a178efbee6479ca04ea882ffd17b163d380d970b5ec6c65850d33",
   "extension/fill-page.js": "13960d42fb254b9a5b7d6d8df8b96a0378a493ac1eb3833d7622ce7531dd2897",
   "extension/fill.js": "5e647206f54654d3e8f09f7ad942f5933fe90ad9be9a7eeeb39a8c4714233e00",
-  "extension/tools.js": "8f9fae6aaf3a3e8e8fbbe9af04a526ec63339377bc57bb119b87f7e765012170",
+  "extension/tools.js": "c541afe5af89a6938c066c3febe8c0bda916cef39fcc902643d585e89443eba8",
 };
 
 type Isolation = "host" | "sandbox" | "container";

@@ -131,10 +131,14 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       if (request.url?.startsWith("/fail")) return response.writeHead(503).end();
       if (request.url === "/favicon.ico") return response.writeHead(204).end();
       loads++;
-      response.setHeader("Content-Type", "text/html");
+      response.setHeader("Content-Type", "text/html; charset=windows-1252");
       response.end(`<input aria-label="Task"><input type="password" value="${TYPED_PASSWORD}">
         <button onclick="if(document.querySelector('input').value==='note')this.textContent='Saved'">Save</button>
         <button draggable="true" id="start">Drag</button>
+        <a href="next?q=caf&eacute;">Next</a><a href="javascript:void 0">Script</a>
+        <a href="/file?X-Amz-Signature=${QUERY_TOKEN}">File</a><a href="/#login_otp=${QUERY_TOKEN}&lang=en">Hash</a>
+        <a href="/j/1?pwd=${QUERY_TOKEN}">Meeting</a><a href="/go/?next=/in;session=${QUERY_TOKEN}&page=2">Inner</a>
+        <a href="https://user:${TYPED_PASSWORD}@example.com/a">Signed</a><a href="/${"a".repeat(2048)}">Long</a>
         <button ondragover="event.preventDefault()" ondrop="this.textContent='Dropped'">Target</button>
         <script>
           fetch('/hold').then(() => {
@@ -171,6 +175,9 @@ describe.skipIf(!ready && process.env.PICKFORGE_REQUIRE_BROWSER !== "1")("browse
       expect((await call("resize_page", { width: 790, height: 480 })).result.structuredContent)
         .toMatchObject({ width: 790, height: 480 });
       const snapshot = (await call("take_snapshot")).result.structuredContent.snapshot;
+      expect(snapshot).toContain(`link "Next" url="${url}/next?q=caf%E9"`);
+      expect(snapshot).toContain('link "Signed" url="https://example.com/a"');
+      for (const name of ["Script", "File", "Hash", "Meeting", "Inner", "Long"]) expect(snapshot).toMatch(new RegExp(`link "${name}" *\\n`));
       const from_uid = /uid=(\d+_\d+) button "Drag"/.exec(snapshot)?.[1];
       const to_uid = /uid=(\d+_\d+) button "Target"/.exec(snapshot)?.[1];
       expect((await call("drag", { from_uid, to_uid })).result.structuredContent.dispatched).toBe(true);
