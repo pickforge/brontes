@@ -76,6 +76,8 @@ export interface SessionCreateOptions extends BaseCliOptions {
   proxyAuthFile?: string;
   isolation?: "host" | "sandbox" | "container";
   offline?: boolean;
+  /** Commander sets `true` unless `--no-passkeys` is given. */
+  passkeys?: boolean;
   width?: string;
   height?: string;
   vnc?: boolean;
@@ -132,6 +134,7 @@ function createRuntime(opts: SessionCreateOptions): LocalSessionCreateRuntime {
           ...(opts.url === undefined ? {} : { startUrl: opts.url }),
           ...(opts.isolation === undefined ? {} : { isolation: opts.isolation }),
           ...(opts.offline === true ? { sandboxNetwork: "none" as const } : {}),
+          ...(opts.passkeys === false ? { passkeys: false } : {}),
           width:
             opts.width === undefined
               ? undefined
@@ -227,6 +230,9 @@ function assertBrowserOnlyFlagsAbsent(opts: SessionCreateOptions): void {
   }
   if (opts.offline === true) {
     throw new Error("--offline requires --isolation sandbox");
+  }
+  if (opts.passkeys === false) {
+    throw new Error("--no-passkeys requires --type browser");
   }
 }
 
