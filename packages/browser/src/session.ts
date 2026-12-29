@@ -168,6 +168,8 @@ export interface CreateBrowserSessionOptions {
   engine?: BrowserEngine;
   /** Per-session egress policy (`direct`, `offline`, `proxy`, `wireguard`, or `tailscale`). */
   egress?: EgressConfig;
+  /** `false` answers every passkey request of a page as cancelled, so no native dialog opens. Chromium only. */
+  passkeys?: boolean;
   extraArgs?: string[];
   startUrl?: string;
   readyTimeoutMs?: number;
@@ -545,9 +547,17 @@ function assertAndMarkProfileEngine(profileDir: string, engine: BrowserEngine, l
   writeProfileFile(profileDir, PROFILE_ENGINE_MARKER, `${engine}\n`);
 }
 
-async function extensionVersion(tmp: string): Promise<string | undefined> {
+const PASSKEYS_STAY = "This browser cannot refuse passkeys (--no-passkeys). It needs Chromium 115 or later with the Brontes extension";
+
+async function extensionVersion(tmp: string, passkeys: boolean): Promise<string | undefined> {
   const reply = await pageRequest(tmp, "ping").catch(() => undefined);
+  if (!passkeys && reply !== undefined && reply.refusesPasskeys !== true) throw new Error(PASSKEYS_STAY);
   return typeof reply?.version === "string" && /^Chrome\/[\d.]+$/.test(reply.version) ? reply.version : undefined;
+}
+
+/** Branded browsers may reject unpacked extensions but still allow desktop input. */
+function withoutExtension(passkeys: boolean): undefined {
+  if (!passkeys) throw new Error(PASSKEYS_STAY);
 }
 
 function startupSettings({ camoufox, opts }: BrowserCreationContext) {
@@ -566,6 +576,8 @@ async function waitForBrowserWindow(
 ): Promise<string | undefined> {
   const { signal } = ctx.opts;
   const { name, timeout } = startupSettings(ctx);
+  const passkeys = ctx.opts.passkeys !== false;
+  const patience = passkeys ? 1200 : 10_000;
   const deadline = Date.now() + timeout;
   let windowAt: number | undefined;
   while (true) {
@@ -579,9 +591,9 @@ async function waitForBrowserWindow(
     }
     if (ctx.camoufox) return;
     windowAt ??= Date.now();
-    // Branded browsers may reject unpacked extensions but still allow desktop input.
-    const version = await extensionVersion(ctx.layout.chromeTmpDir);
-    if (version || Date.now() >= Math.min(windowAt + 1200, deadline)) return version;
+    const version = await extensionVersion(ctx.layout.chromeTmpDir, passkeys);
+    if (version) return version;
+    if (Date.now() >= Math.min(windowAt + patience, deadline)) return withoutExtension(passkeys);
     await sleep(80, signal);
   }
 }
@@ -646,7 +658,7 @@ async function launchBrowserDaemon(
     return launchCamoufoxDaemon(ctx, xvfb);
   }
   const isolated = ctx.container !== undefined || ctx.sandbox !== undefined;
-  const extension = await prepareExtension(ctx.layout, ctx.profileDir, ctx.container ? "container" : ctx.sandbox ? "sandbox" : "host");
+  const extension = await prepareExtension(ctx.layout, ctx.profileDir, ctx.container ? "container" : ctx.sandbox ? "sandbox" : "host", ctx.opts.passkeys);
   const args = buildChromeArgs({
     extensionDir: extension.extensionDir,
     profileDir: chromeProfileDirForLaunch(ctx),
@@ -1159,6 +1171,9 @@ async function prepareBrowserLaunch(
   camoufox?: BrowserCreationContext["camoufox"];
 }> {
   if (engine === "camoufox") {
+    if (opts.passkeys === false) {
+      throw new Error("--no-passkeys requires the chromium engine");
+    }
     if (opts.extraArgs !== undefined && opts.extraArgs.length > 0) {
       throw new Error(
         "Camoufox sessions do not accept --extra-args; configure viewport, locale, and timezone via identity",

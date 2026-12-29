@@ -218,6 +218,27 @@ describe.skipIf(!ready)("real headed Chrome under Xvfb", () => {
     }
   });
 
+  it("ends a passkey request as cancelled, with no native dialog, when asked to", {timeout: TEST_TIMEOUT_MS}, async () => {
+    // The page asks again until the extension is there: the first requests of a new browser may come before it.
+    const server = http.createServer((_req, res) => res.end(`<!doctype html><title>asking</title><script>
+      const asks = (what) => navigator.credentials[what]({ signal: AbortSignal.timeout(500), publicKey: { challenge: new Uint8Array(16), rp: { name: "Test" },
+        user: { id: new Uint8Array(1), name: "ana", displayName: "Ana" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }] } }).then(() => "given", (error) => error.name);
+      (async () => { do document.title = [await asks("get"), await asks("create")].join(" "); while (document.title.includes("TimeoutError")); })();
+    </script>`));
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const url = `http://localhost:${(server.address() as { port: number }).port}/`;
+    let session: BrowserSessionHandle | undefined;
+    try {
+      session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnv, passkeys: false, startUrl: url });
+      const { id } = session;
+      await vi.waitFor(async () => expect(await extensionRequest(id, registryEnv, "tabs.list")).toMatchObject([{ title: "NotAllowedError NotAllowedError" }]), { timeout: 10_000, interval: 200 });
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      if (session) await destroyBrowserSession(session.id, registryEnv);
+    }
+  });
+
   it("keeps the process, draft and connection while both extension gates block human control", {timeout: TEST_TIMEOUT_MS}, async () => {
     const site = await fixture();
     const session = await createBrowserSession({ projectDir, registryEnv, env: spawnEnv, profile: "ops", startUrl: site.url });
