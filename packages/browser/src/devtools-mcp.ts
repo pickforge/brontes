@@ -191,7 +191,7 @@ const tools = [
     width: integer, height: integer,
   }, ["width", "height"]),
   tool("drag", "Send HTML drag and drop events between snapshot elements.", { from_uid: uid, to_uid: uid }, ["from_uid", "to_uid"]),
-  tool("take_snapshot", "Read visible text and control roles with UIDs for the current document.", { verbose: boolean }),
+  tool("take_snapshot", "Read visible text, control roles with UIDs and link addresses for the current document.", { verbose: boolean }),
   tool("take_screenshot", "Capture the isolated browser display as an inline PNG."),
   tool("click", "Click a snapshot element.", { uid, dblClick: boolean }, ["uid"]),
   tool("click_at", "Click at viewport coordinates.", { x: integer, y: integer }, ["x", "y"]),
@@ -243,6 +243,12 @@ function toolError(text: string) {
   return { isError: true, content: [{ type: "text", text }] };
 }
 
+/** An address with a part redacted leads elsewhere, so a snapshot does not show it. */
+function withoutCutAddresses(result: unknown) {
+  if (!isObject(result) || typeof result.snapshot !== "string") return result;
+  return { ...result, snapshot: result.snapshot.replace(/ url="[^"\n]*\[REDACTED\][^"\n]*"/g, " ") };
+}
+
 /** These give an agent text of the page. A page may repeat there what was typed. */
 const READS_PAGE = new Set(["take_snapshot", "wait_for"]);
 
@@ -256,7 +262,7 @@ async function invokeTool(record: SessionRecord, env: EnvLike, name: string, arg
     if (!isObject(response)) return toolError("Invalid extension response");
     if (typeof response.error === "string") return toolError(sanitizeErrorText(response.error));
     if (name !== "wait_for" || response.found === true) {
-      const structuredContent = redactStructuredValue(response);
+      const structuredContent = withoutCutAddresses(redactStructuredValue(response));
       return { content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent };
     }
     if (Date.now() >= deadline) return toolError("Timed out waiting for visible text");
