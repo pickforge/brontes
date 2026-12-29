@@ -109,8 +109,9 @@
   }
   // "Back" must not bring the page with the secret in it.
   addEventListener("pagehide", () => {
-    // A longer text that only contains it, such as a draft with the same digits, stays.
-    for (const { node, value } of secrets) for (const one of [node, ...holding(value)]) if (one === node || one.value === value) one.value = "";
+    // Also when the page wrote a code as 123-456. Any other text, such as a draft with the same digits, stays.
+    const bare = (text) => text.replace(/[\s.-]/g, "");
+    for (const { value } of secrets) for (const node of holding("")) if (bare(node.value) === bare(value)) node.value = "";
   });
   const look = (origin, kind) => ({ here: here(origin), field: Boolean(field(kind)), loading: document.readyState === "loading" });
   globalThis.brontesSecret = { look, write, submit, shown };

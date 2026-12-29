@@ -28,7 +28,7 @@ const PAGES: Record<string, string> = {
   "/get": `<form action="/in"><input type="password" name="p"><button>Go</button></form>`,
   "/names": `<form><input name="a" autocomplete="username"><input name="b" autocomplete="username"><input type="password" name="p"></form>`,
   "/news": `<input type="email" name="email" placeholder="Newsletter">`,
-  "/code": `<input autocomplete="one-time-code" name="otp"><p></p><script>onpageshow=()=>document.querySelector("p").textContent="holds:"+document.querySelector("input").value</script>`,
+  "/code": `<input autocomplete="one-time-code" name="otp" oninput="this.value=this.value.replace('-',' - ')"><p></p><script>onpageshow=()=>document.querySelector("p").textContent="holds:"+document.querySelector("input").value</script>`,
   "/returns": "<p>Turning</p><script>onload=()=>setTimeout(()=>history.back(),50)</script>",
   "/both": `<input type="password" name="p"><input autocomplete="one-time-code" oninput="this.value=''">`,
   "/late": `<form method="post" action="/in"><input type="password" name="p" oninput="setTimeout(()=>document.querySelector('button').disabled=false,150)"><button disabled>Go</button></form>`,
