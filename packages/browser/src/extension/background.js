@@ -1,5 +1,5 @@
 /* global chrome, importScripts */
-importScripts("learn.js", "tools.js");
+importScripts("learn.js", "tools.js", "secret.js");
 
 async function dispatch(method, params) {
   if (method === "ping") return { version: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] };
@@ -12,6 +12,7 @@ async function dispatch(method, params) {
   }
   if (method.startsWith("learn.")) return globalThis.handleLearn(method, params);
   if (method.startsWith("tool.")) return globalThis.handleTool(method, params);
+  if (method.startsWith("secret.")) return globalThis.handleSecret(method, params);
   throw new Error("Unknown page operation");
 }
 

@@ -17,6 +17,10 @@
 - Agents on your own machines can exchange messages and files over Tailscale with `peer` and
   the `peer_*` MCP tools. Only machines you allow get an answer, and only folders you open can
   be read. See [Messages and files between your machines](../peers.md). (#711)
+- `browser secret-fill` lets a password manager write a user name, password or code from stdin
+  into the one matching field of a page, only on the exact HTTPS origin. Snapshots and
+  screenshots are refused while the secret is on the page. See
+  [Let a password manager fill a field](../logged-in-browser.md#let-a-password-manager-fill-a-field).
 - A new session closes by itself after its owner ends and it is idle for 60 minutes. The owner
   is the T3 Code thread, agent process or terminal shell that used it. A session stays open
   while anything uses it or when its owner is unknown. Use `session create --keep`, MCP `keep`

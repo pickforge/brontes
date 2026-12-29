@@ -1,5 +1,5 @@
 import {
-  MAX_BASELINE_BYTES, ObservationTimeoutError, withAgentPermit,
+  MAX_BASELINE_BYTES, ObservationTimeoutError, withCapturePermit,
   observationBudget, readBaselineFile, redactSecrets, type EnvLike,
 } from "@pickforge/lab-core";
 import { listWindows, type WindowInfo } from "./apps.js";
@@ -158,7 +158,7 @@ function withSamplePermit<T>(opts: DesktopWaitOptions, sample: (signal?: AbortSi
   const { sessionId } = opts;
   if (sessionId === undefined) return sample();
   const env = opts.env ?? process.env;
-  return withAgentPermit(sessionId, env, () => stopOnTakeover(sessionId, env, sample, "wait"));
+  return withCapturePermit(sessionId, env, () => stopOnTakeover(sessionId, env, sample, "wait"));
 }
 
 async function waitGap(deadline: number): Promise<void> {

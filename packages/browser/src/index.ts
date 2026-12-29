@@ -125,6 +125,8 @@ export {
 
 export { extensionRequest } from "./extension-client.js";
 
+export { SECRET_KINDS, fillSecret, type FillSecretOptions, type SecretAnswer, type SecretKind } from "./secret-fill.js";
+
 export {
   BrowserLearnObserver,
   applyPortableSkillInBrowser,

@@ -19,12 +19,14 @@ const EXTENSION_ORIGIN = "chrome-extension://pacaciphgbleednnalfohhpndoemdndn/";
 // Regenerate with sha256sum native.cjs extension/* in packages/browser/src.
 const assets = {
   "native.cjs": "110b721e4d5504c0b29d10d8a81bcc43fac47618d3d176d5432c967573e9c149",
-  "extension/background.js": "c4dea67fbab3c88ff508f1f925983219a1bd731b315fbb5e770a247d6bdb30c5",
+  "extension/background.js": "fe36b39bf878dc114a5cf4ab82131bdf83f7c54c29c13fe3bd0774abdf3f2609",
   "extension/console-main.js": "271d3427ef72e14b728c271d304b736a7109e633bca0ae75f55da8c241b751d5",
   "extension/console.js": "eea899658249bb2b5cc4fb1edf1269e3f0e73826999007662ee984b3668fa725",
   "extension/learn-page.js": "7c909a51a2eab02f44a165218d7bec078aedf3bcd29bb3cb998a9fcfe2df95cc",
   "extension/learn.js": "c57b166f3a9e364cd43979ee8e963f999031a9f36e76e94a5ed7face218379f3",
   "extension/manifest.json": "8bad5af5b73a178efbee6479ca04ea882ffd17b163d380d970b5ec6c65850d33",
+  "extension/secret-page.js": "90307e1ac1eb2890a5d057872470f0a7fd4f2bad81e8389545d3d16028dc0527",
+  "extension/secret.js": "844c588381838b82592f48d44631fb5c8757da49ea46771209012b137011ac34",
   "extension/tools.js": "8f9fae6aaf3a3e8e8fbbe9af04a526ec63339377bc57bb119b87f7e765012170",
 };
 

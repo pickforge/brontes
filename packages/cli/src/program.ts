@@ -381,6 +381,15 @@ function registerWatchAndBrowserCommands(program: Command): void {
     .description("Serve Brontes extension page tools over MCP stdio")
     .option("--project-dir <dir>", "project directory (defaults to cwd)")
     .action(lazy(() => import("./commands/browser.js").then((m) => m.runBrowserDevtoolsMcp)));
+
+  withJson(browser
+    .command("secret-fill")
+    .description("Write one value from stdin into the one matching field of the active page, only on this exact https origin")
+    .requiredOption("--session <id>", "browser session id")
+    .requiredOption("--origin <origin>", "exact https origin, such as https://conta.example.com")
+    .requiredOption("--kind <kind>", "user, password or code")
+    .option("--submit", "then send the form, only to the same origin"))
+    .action(lazy(() => import("./commands/browser.js").then((m) => m.runBrowserSecretFill)));
 }
 
 function registerDesktopWindowCommands(desktop: Command): void {
