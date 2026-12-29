@@ -33,7 +33,7 @@ const assets = {
   "extension/form-person.js": "6fa3eabccf8e7fe7233626bc337f77c90b857653724d502ee1a87a595ad00dcc",
   "extension/form-quiet.js": "0911aae5591bb82a04b3bad066554a70fd2147e03c255d2423163a870c765554",
   "extension/form-read.js": "8668c7f2335a0f6bf107a00df01216ce7de542ab7dd2d0d77d7530c6b53026bc",
-  "extension/form.js": "54aee9e6f4ea2c93b6471b6dc8f876412dfe9cafac00104201284e4ef57dbea9",
+  "extension/form.js": "28924b2af6136c23633a0111562909405523649d469278ee188c34e0a0d4bcb0",
   "extension/tools.js": "8f9fae6aaf3a3e8e8fbbe9af04a526ec63339377bc57bb119b87f7e765012170",
 };
 

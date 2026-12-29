@@ -38,13 +38,19 @@ function keepTab(tabId, origin, to) {
   });
 }
 
+/** A promise that somebody else resolves. */
+function later() {
+  const it = {};
+  it.promise = new Promise((resolve) => { it.resolve = resolve; });
+  return it;
+}
 /** Follows the one POST of this tab. `answer` comes when it is known, and `over` when nothing more of it can leave. */
 function watchSend(tabId, origin) {
   const { webRequest, webNavigation } = chrome;
   const filter = { urls: ["https://*/*", "http://*/*"], tabId, types: ["main_frame"] };
   let request;
   let away;
-  const [answer, over] = [Promise.withResolvers(), Promise.withResolvers()];
+  const [answer, over] = [later(), later()];
   const mine = (event) => event.requestId === request;
   function end(said) {
     answer.resolve(away ?? said);
