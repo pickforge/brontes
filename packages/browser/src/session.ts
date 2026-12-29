@@ -555,6 +555,11 @@ async function extensionVersion(tmp: string, passkeys: boolean): Promise<string 
   return typeof reply?.version === "string" && /^Chrome\/[\d.]+$/.test(reply.version) ? reply.version : undefined;
 }
 
+/** Branded browsers may reject unpacked extensions but still allow desktop input. */
+function withoutExtension(passkeys: boolean): undefined {
+  if (!passkeys) throw new Error(PASSKEYS_STAY);
+}
+
 function startupSettings({ camoufox, opts }: BrowserCreationContext) {
   const name = camoufox ? "Camoufox" : "Chrome";
   const defaultMs = camoufox ? DEFAULT_CAMOUFOX_READY_TIMEOUT_MS : DEFAULT_CHROME_READY_TIMEOUT_MS;
@@ -571,6 +576,8 @@ async function waitForBrowserWindow(
 ): Promise<string | undefined> {
   const { signal } = ctx.opts;
   const { name, timeout } = startupSettings(ctx);
+  const passkeys = ctx.opts.passkeys !== false;
+  const patience = passkeys ? 1200 : 10_000;
   const deadline = Date.now() + timeout;
   let windowAt: number | undefined;
   while (true) {
@@ -584,14 +591,9 @@ async function waitForBrowserWindow(
     }
     if (ctx.camoufox) return;
     windowAt ??= Date.now();
-    // Branded browsers may reject unpacked extensions but still allow desktop input.
-    const passkeys = ctx.opts.passkeys !== false;
     const version = await extensionVersion(ctx.layout.chromeTmpDir, passkeys);
     if (version) return version;
-    if (Date.now() >= Math.min(windowAt + (passkeys ? 1200 : 10_000), deadline)) {
-      if (!passkeys) throw new Error(PASSKEYS_STAY);
-      return;
-    }
+    if (Date.now() >= Math.min(windowAt + patience, deadline)) return withoutExtension(passkeys);
     await sleep(80, signal);
   }
 }
