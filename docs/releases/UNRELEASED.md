@@ -23,6 +23,9 @@
   into the one matching field of a page, only on the exact HTTPS origin. Snapshots and
   screenshots are refused while the secret is on the page. See
   [Let a password manager fill a field](../logged-in-browser.md#let-a-password-manager-fill-a-field).
+- `browser form-look` reads the forms of a page, and `browser form-send` sends one of them once,
+  only if nothing in it changed since that look. The page does not hear of it before it leaves. See
+  [Let a program send one form](../logged-in-browser.md#let-a-program-send-one-form).
 - A new session closes by itself after its owner ends and it is idle for 60 minutes. The owner
   is the T3 Code thread, agent process or terminal shell that used it. A session stays open
   while anything uses it or when its owner is unknown. Use `session create --keep`, MCP `keep`

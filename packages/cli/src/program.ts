@@ -390,6 +390,24 @@ function registerWatchAndBrowserCommands(program: Command): void {
     .requiredOption("--kind <kind>", "user, password or code")
     .option("--submit", "then send the form, only to the same origin"))
     .action(lazy(() => import("./commands/browser.js").then((m) => m.runBrowserSecretFill)));
+  registerFormCommands(browser);
+}
+
+function registerFormCommands(browser: Command): void {
+  withJson(browser
+    .command("form-look")
+    .description("Read the forms of the active page, each with a seal for form-send. It changes nothing there")
+    .requiredOption("--session <id>", "browser session id")
+    .requiredOption("--origin <origin>", "exact https origin, such as https://shop.example.com"))
+    .action(lazy(() => import("./commands/browser.js").then((m) => m.runBrowserFormLook)));
+
+  withJson(browser
+    .command("form-send")
+    .description("Send one form of the active page once, with the fields from stdin, only if nothing changed since form-look")
+    .requiredOption("--session <id>", "browser session id")
+    .requiredOption("--origin <origin>", "exact https origin, such as https://shop.example.com")
+    .requiredOption("--form <seal>", "the id of the form, from form-look"))
+    .action(lazy(() => import("./commands/browser.js").then((m) => m.runBrowserFormSend)));
 }
 
 function registerDesktopWindowCommands(desktop: Command): void {

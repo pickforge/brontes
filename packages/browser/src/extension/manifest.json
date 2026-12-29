@@ -9,7 +9,8 @@
     "scripting",
     "webNavigation",
     "storage",
-    "webRequest"
+    "webRequest",
+    "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
     "https://*/*",
@@ -25,6 +26,7 @@
         "http://*/*"
       ],
       "js": [
+        "form-quiet.js",
         "console.js"
       ],
       "run_at": "document_start",

@@ -940,7 +940,7 @@ pickforge-lab agents add --name my-agent --mcp-command "pickforge-lab mcp serve"
 | Peers | `peer list`, `peer send <machine> [files] --text <text>`, `peer inbox`, `peer files`, `peer get`, `peer allow`, `peer open`, `peer start` ([messages and files between your machines](docs/peers.md)) |
 | Artifacts | `artifacts list`, `artifacts open <runId>`, `artifacts report [runId]` (shareable HTML path and size; JSON includes `shareReportPath`, `shareReportBytes`, `reportPath`, `outcome`, `device`), `artifacts export [runId]` (glyph frames, pointer track, optional `--video` slideshow) |
 | Agents | `agents list`, `agents install <agent> [--browser]`, `agents link <agent> [--browser]`, `agents unlink <agent>`, `agents doctor`, `agents add` |
-| Browser | `browser devtools-mcp`, `browser secret-fill --session <id> --origin <https origin> --kind <user\|password\|code> [--submit]` (value on stdin), `profile list`, `profile delete <name> [--yes]` |
+| Browser | `browser devtools-mcp`, `browser secret-fill --session <id> --origin <https origin> --kind <user\|password\|code> [--submit]` (value on stdin), `browser form-look --session <id> --origin <https origin>`, `browser form-send --session <id> --origin <https origin> --form <seal>` (fields on stdin), `profile list`, `profile delete <name> [--yes]` |
 | MCP | `mcp serve` |
 | Update | `update [--check]` |
 

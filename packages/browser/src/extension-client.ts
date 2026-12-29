@@ -19,14 +19,21 @@ const EXTENSION_ORIGIN = "chrome-extension://pacaciphgbleednnalfohhpndoemdndn/";
 // Regenerate with sha256sum native.cjs extension/* in packages/browser/src.
 const assets = {
   "native.cjs": "110b721e4d5504c0b29d10d8a81bcc43fac47618d3d176d5432c967573e9c149",
-  "extension/background.js": "8106c4c6793155893e193c1a767a7444fd26147f379bbef1cdc6dde55cc68777",
+  "extension/background.js": "bc5e1b2379889ed400e4b1e1ae82710f384f64d8cdc25f71b4cab1434e365469",
   "extension/console-main.js": "271d3427ef72e14b728c271d304b736a7109e633bca0ae75f55da8c241b751d5",
   "extension/console.js": "eea899658249bb2b5cc4fb1edf1269e3f0e73826999007662ee984b3668fa725",
   "extension/learn-page.js": "7c909a51a2eab02f44a165218d7bec078aedf3bcd29bb3cb998a9fcfe2df95cc",
   "extension/learn.js": "c57b166f3a9e364cd43979ee8e963f999031a9f36e76e94a5ed7face218379f3",
-  "extension/manifest.json": "8bad5af5b73a178efbee6479ca04ea882ffd17b163d380d970b5ec6c65850d33",
+  "extension/manifest.json": "5cdb14bab7f56e4621cba51bc58fecf5a226701c026215703896769cf011498d",
   "extension/fill-page.js": "13960d42fb254b9a5b7d6d8df8b96a0378a493ac1eb3833d7622ce7531dd2897",
   "extension/fill.js": "5e647206f54654d3e8f09f7ad942f5933fe90ad9be9a7eeeb39a8c4714233e00",
+  "extension/form-button.js": "5b270172853cfda1320790db7fe250c4c7e04404a5ff2875e360a5f50963e592",
+  "extension/form-dom.js": "8714003118c6bf1a3b8cd40fb2b721ee6b2154efab29f7ee46a9775487832119",
+  "extension/form-page.js": "5f5cdbec689324e83f5ffc820cf13d3897eda83c4d632e394a4951e405ea7d9e",
+  "extension/form-person.js": "6fa3eabccf8e7fe7233626bc337f77c90b857653724d502ee1a87a595ad00dcc",
+  "extension/form-quiet.js": "0911aae5591bb82a04b3bad066554a70fd2147e03c255d2423163a870c765554",
+  "extension/form-read.js": "8668c7f2335a0f6bf107a00df01216ce7de542ab7dd2d0d77d7530c6b53026bc",
+  "extension/form.js": "28924b2af6136c23633a0111562909405523649d469278ee188c34e0a0d4bcb0",
   "extension/tools.js": "c541afe5af89a6938c066c3febe8c0bda916cef39fcc902643d585e89443eba8",
 };
 
