@@ -547,8 +547,11 @@ function assertAndMarkProfileEngine(profileDir: string, engine: BrowserEngine, l
   writeProfileFile(profileDir, PROFILE_ENGINE_MARKER, `${engine}\n`);
 }
 
-async function extensionVersion(tmp: string): Promise<string | undefined> {
+const PASSKEYS_STAY = "This browser cannot refuse passkeys (--no-passkeys). It needs Chromium 115 or later with the Brontes extension";
+
+async function extensionVersion(tmp: string, passkeys: boolean): Promise<string | undefined> {
   const reply = await pageRequest(tmp, "ping").catch(() => undefined);
+  if (!passkeys && reply !== undefined && reply.refusesPasskeys !== true) throw new Error(PASSKEYS_STAY);
   return typeof reply?.version === "string" && /^Chrome\/[\d.]+$/.test(reply.version) ? reply.version : undefined;
 }
 
@@ -582,8 +585,13 @@ async function waitForBrowserWindow(
     if (ctx.camoufox) return;
     windowAt ??= Date.now();
     // Branded browsers may reject unpacked extensions but still allow desktop input.
-    const version = await extensionVersion(ctx.layout.chromeTmpDir);
-    if (version || Date.now() >= Math.min(windowAt + 1200, deadline)) return version;
+    const passkeys = ctx.opts.passkeys !== false;
+    const version = await extensionVersion(ctx.layout.chromeTmpDir, passkeys);
+    if (version) return version;
+    if (Date.now() >= Math.min(windowAt + (passkeys ? 1200 : 10_000), deadline)) {
+      if (!passkeys) throw new Error(PASSKEYS_STAY);
+      return;
+    }
     await sleep(80, signal);
   }
 }

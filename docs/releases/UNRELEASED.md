@@ -27,7 +27,8 @@
   only if nothing in it changed since that look. The page does not hear of it before it leaves. See
   [Let a program send one form](../logged-in-browser.md#let-a-program-send-one-form).
 - `session create --type browser --no-passkeys` answers every passkey request of a page as
-  cancelled, so a site goes on with another way to sign in and no native dialog covers the page. See
+  cancelled instead of opening a native dialog over the page, so a site can offer another way to
+  sign in. See
   [Keep passkey dialogs out of the way](../logged-in-browser.md#keep-passkey-dialogs-out-of-the-way).
 - A new session closes by itself after its owner ends and it is idle for 60 minutes. The owner
   is the T3 Code thread, agent process or terminal shell that used it. A session stays open

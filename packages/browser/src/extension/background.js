@@ -2,7 +2,7 @@
 importScripts("learn.js", "tools.js", "fill.js", "form.js", "passkeys.js");
 
 async function dispatch(method, params) {
-  if (method === "ping") return { version: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] };
+  if (method === "ping") return { version: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0], refusesPasskeys: await globalThis.refusesPasskeys };
   if (method === "tabs.list") {
     return (await chrome.tabs.query({})).map(({ id, url, title, active }) => ({ id, url, title, active }));
   }

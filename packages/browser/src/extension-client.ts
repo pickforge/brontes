@@ -19,7 +19,7 @@ const EXTENSION_ORIGIN = "chrome-extension://pacaciphgbleednnalfohhpndoemdndn/";
 // Regenerate with sha256sum native.cjs extension/* in packages/browser/src.
 const assets = {
   "native.cjs": "110b721e4d5504c0b29d10d8a81bcc43fac47618d3d176d5432c967573e9c149",
-  "extension/background.js": "3cb7849ae6adf5c076ef10edc3356633cbb496597df8d1692a9bccea75e33d9d",
+  "extension/background.js": "b137447bf0979367d7837bc11b7f1f71bc4765ede1639d2a16e3fe84d4ad93d6",
   "extension/console-main.js": "271d3427ef72e14b728c271d304b736a7109e633bca0ae75f55da8c241b751d5",
   "extension/console.js": "eea899658249bb2b5cc4fb1edf1269e3f0e73826999007662ee984b3668fa725",
   "extension/learn-page.js": "7c909a51a2eab02f44a165218d7bec078aedf3bcd29bb3cb998a9fcfe2df95cc",
@@ -34,7 +34,7 @@ const assets = {
   "extension/form-quiet.js": "0911aae5591bb82a04b3bad066554a70fd2147e03c255d2423163a870c765554",
   "extension/form-read.js": "8668c7f2335a0f6bf107a00df01216ce7de542ab7dd2d0d77d7530c6b53026bc",
   "extension/form.js": "28924b2af6136c23633a0111562909405523649d469278ee188c34e0a0d4bcb0",
-  "extension/passkeys.js": "57dbd48f986e758f67ec9330d1a44edf84d7641720dc187d4f159de32c5d7314",
+  "extension/passkeys.js": "1cf26be016c1a11cf7ebed2f4e7c48ceb37c91ec55cc661871444593385f4d6b",
   "extension/tools.js": "c541afe5af89a6938c066c3febe8c0bda916cef39fcc902643d585e89443eba8",
 };
 

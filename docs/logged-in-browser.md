@@ -58,7 +58,8 @@ brontes-lab session create --type browser --profile ops --no-passkeys
 Every passkey request then ends at once as if a person had pressed Cancel, and the site can offer
 another way to sign in, such as a password. Passkeys and security keys do not work in that session,
 also for a person who takes control. A page that asks in the first moment of a new browser, before the
-extension is ready, can still open the dialog. The option needs Chromium with the Brontes extension.
+extension is ready, can still open the dialog. If the browser cannot refuse passkeys,
+the session is not created. The option needs Chromium 115 or later with the Brontes extension.
 
 ### Let a password manager fill a field
 
