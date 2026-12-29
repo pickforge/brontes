@@ -1,5 +1,5 @@
 /* global chrome, importScripts */
-importScripts("learn.js", "tools.js", "fill.js");
+importScripts("learn.js", "tools.js", "fill.js", "form.js");
 
 async function dispatch(method, params) {
   if (method === "ping") return { version: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] };
@@ -13,6 +13,7 @@ async function dispatch(method, params) {
   if (method.startsWith("learn.")) return globalThis.handleLearn(method, params);
   if (method.startsWith("tool.")) return globalThis.handleTool(method, params);
   if (method.startsWith("secret.")) return globalThis.handleSecret(method, params);
+  if (method.startsWith("form.")) return globalThis.handleForm(method, params);
   throw new Error("Unknown page operation");
 }
 
@@ -33,7 +34,10 @@ function connect() {
         globalThis.setHumanControl?.(human);
         // Abort clears the queue and revokes the observer synchronously.
         // DOM badge removal may wait behind a dialog that the human must close.
-        if (human) void globalThis.handleLearn("learn.abort", {});
+        if (human) {
+          void globalThis.handleLearn("learn.abort", {});
+          globalThis.formsChangeTurn();
+        }
         port.postMessage({id, paused: human});
         return;
       }

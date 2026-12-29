@@ -125,6 +125,11 @@ export {
 
 export { extensionRequest } from "./extension-client.js";
 
+export {
+  lookAtForms, parseFormValues, sendForm,
+  type FormButton, type FormField, type FormLook, type FormSend, type FormValues, type LookAtFormsOptions, type PageForm, type SendFormOptions,
+} from "./form-send.js";
+
 export { SECRET_KINDS, fillSecret, type FillSecretOptions, type SecretAnswer, type SecretKind } from "./secret-fill.js";
 
 export {

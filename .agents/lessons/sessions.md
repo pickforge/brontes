@@ -50,3 +50,5 @@ paths:
   [PR #691](https://github.com/pickforge/brontes/pull/691) _Enforced:_ test
 - Read the human lease before slower work in takeover tools. Watching a session or asking for control must not claim it.
   [PR #691](https://github.com/pickforge/brontes/pull/691) _Enforced:_ review
+- Do not call a post "once" because the extension sent it once. Chromium repeats it by itself when a connection that was already open dies with no answer, and a 307 or 308 repeats it too. Block the redirect before it is followed, count the posts on the server, and say in the docs what cannot be stopped.
+  _Session review · 2026-12-29_ _Enforced:_ form-send.test.ts

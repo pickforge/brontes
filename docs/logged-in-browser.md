@@ -81,6 +81,55 @@ For the rest of that session, no picture is kept when a person gives control bac
 This is a command for programs, not an MCP tool. It does not protect the value from other
 programs that run as the same user, or from the page that receives it.
 
+### Let a program send one form
+
+A program that shows a person what would leave, and asks, can send it in two steps:
+
+```sh
+brontes-lab browser form-look --session brow-1a2b3c4d --origin https://shop.example.com --json
+echo '{"button":"1","values":[{"field":"1","value":"Hello"},{"field":"2","value":"abc"}]}' |
+  brontes-lab browser form-send --session brow-1a2b3c4d --origin https://shop.example.com --form <id> --json
+```
+
+`form-look` changes nothing in the page. It prints `{answer: "seen", account?, forms}`.
+
+- A form is `{id, to?, method, encoding, fields, buttons, refused?}`. `to` is the whole address,
+  with its query. It is missing when the page wrote none, and then only a script sends that form.
+- A field is `{id, name, label, type, autocomplete, value, choices?, must, fixed, most?}`. One that
+  the page keeps out of sight has the type `hidden`. One that is turned off is not there.
+- A button is `{id, name, value, label, to?, method?, encoding?}`, the last three only when it has
+  its own. `label` is empty for a picture with no name.
+- `account` is who the page says is signed in, only when exactly one name is clear.
+- `id` is a seal of all of this, of the document, and of what the page says about who is signed in.
+
+`form-send` takes the button and the exact fields on stdin. A field that is left out is not sent,
+also a hidden one, so pass on what the look gave. A hidden or fixed field takes only the value that
+it has. A box or a group of `radio` with an empty value is not sent. In one step it checks the seal
+and sends a form of its own, so the page gets no event, key or click before it leaves. It is a real
+navigation of that tab. A redirect with 301, 302 or 303 is followed inside the same origin only.
+
+| Answer | Exit | Meaning |
+|---|---|---|
+| `sent` | 0 | The site answered. `status` is of the last answer. With `stopped: "other_site"`, it wanted to go on to another origin, and the browser did not |
+| `changed` | 3 | Nothing left: the page or the form is not the one of the look, a person had control since, or this seal was used |
+| `wrong_site` | 3 | Nothing left: another origin |
+| `busy` | 3 | Nothing left: a person has control, an agent action or a demonstration is running, or the page is loading |
+| `refused` | 3 | Nothing left. `why` is `password`, `file`, `secret` (a card or a code), `unreadable`, `too_big`, `values`, `script`, `other_site` or `not_post` |
+| `unknown` | 1 | It may have left. With `why: "asked_again"`, it left, and the site asked for the same post again (307 or 308), which is not done |
+
+Any other end is an error of the call, with exit 1. Never send again by yourself after `unknown`.
+
+What it cannot promise:
+
+- Chromium repeats a request by itself when a connection that was already open dies with no answer.
+  A site that takes a post and then cuts the line may get it up to a few times. No extension can
+  stop that. The answer is `unknown` when none of them was answered.
+- On a site whose service worker carries its pages, the answer is `unknown`, also when it arrived.
+- A form that a script of the page also changes when it is sent leaves without that change. A form
+  in a frame is not listed.
+- The account is what the page says. Another tab may have changed it since the page was loaded.
+- The words that tell a card or a code are a reserve, not proof. Show the person every field.
+
 ## 2. Ensure the human has a viewer
 
 Human takeover from MCP uses the native viewer:
