@@ -27,3 +27,7 @@ paths:
   _Session review · 2026-10-28_ _Enforced:_ review
 - Before screen data goes to a cloud model, check every route it takes: labels, background tabs, history, session memory, steering text, clipboard and the exact captured pixels. A gate on the active window alone lets older or neighbouring data through.
   [PR #686](https://github.com/pickforge/brontes/pull/686) _Session review · 2026-12-21_ _Enforced:_ review
+- Count "back" as a way to the screen. Chromium fills text fields again when a page is reopened from history, and the new document has none of the state an extension kept in the old one. Empty the field on `pagehide`, and keep the guard for the whole session.
+  _Session review · 2026-12-29_ _Enforced:_ secret-fill.test.ts
+- In a pair of lock and flag, look at the lock first, on both sides. A capture that read the flag first could pass between the moment another capture removed it and the moment the fill wrote it again.
+  _Session review · 2026-12-29_ _Enforced:_ review

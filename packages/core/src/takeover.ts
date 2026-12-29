@@ -21,25 +21,31 @@ export function chromeTmpAlias(sessionDir: string): string {
   return path.join("/tmp", `pickforge-browser-${String(uid)}`, key);
 }
 
-async function pausePageBridge(dir: string): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
+/** Asks the browser extension of a session one short question. */
+export async function askPageBridge(dir: string, method: string): Promise<{ paused?: unknown; result?: { shown?: unknown } }> {
+  return new Promise((resolve, reject) => {
     const socket = net.connect(path.join(chromeTmpAlias(dir), "page.sock"));
     const fail = () => {
       socket.destroy();
-      reject(new Error("Could not pause the browser extension. Control was not granted."));
+      reject(new Error("The browser extension did not answer."));
     };
     socket.setTimeout(4000, fail).once("error", fail);
-    socket.once("connect", () => socket.write('{"method":"human.pause"}\n'));
+    socket.once("connect", () => socket.write(`${JSON.stringify({ method })}\n`));
     let response = "";
     socket.on("data", chunk => {
       response += chunk;
       if (response.length > 200) fail();
     });
     socket.once("end", () => {
-      if (response === '{"paused":true}') resolve();
-      else fail();
+      try { resolve(JSON.parse(response)); }
+      catch { fail(); }
     });
   });
+}
+
+async function pausePageBridge(dir: string): Promise<void> {
+  const answer = await askPageBridge(dir, "human.pause").catch(() => undefined);
+  if (answer?.paused !== true) throw new Error("Could not pause the browser extension. Control was not granted.");
 }
 
 /**

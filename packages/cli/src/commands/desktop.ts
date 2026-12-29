@@ -1,7 +1,7 @@
 import path from "node:path";
 import {
   AgentPermitUnavailableError, HumanControlActiveError, checkHumanLeaseBusy, appendAction, beginEvidenceRun, isEvidenceEnabled, loadConfig, ObservationTimeoutError,
-  sanitizeActionTarget, sanitizeErrorText, sanitizeTypedValue, setRunCaptureGeometry, withAgentPermit,
+  sanitizeActionTarget, sanitizeErrorText, sanitizeTypedValue, setRunCaptureGeometry, withAgentPermit, withCapturePermit,
   type EvidenceAction, type RunHandle, type SessionType,
 } from "@pickforge/lab-core";
 import {
@@ -428,7 +428,7 @@ export async function runDesktopScreenshot(
     let imageSize: ScreenshotMetadata["imageSize"] | undefined;
     let liveDisplay: ScreenshotMetadata["displaySize"] | undefined;
     const data = await captureToTarget(target, async (outPath) => {
-      const result = await withAgentPermit(id, process.env, () =>
+      const result = await withCapturePermit(id, process.env, () =>
         screenshot({ display, outPath, sessionId: id }),
       );
       tool = result.tool;

@@ -7,7 +7,7 @@ import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   checkHumanLeaseBusy, getSession, HumanControlActiveError, isSessionInputClosed,
-  listSessions, processIdentityMatches, sanitizeErrorText, withAgentPermit,
+  listSessions, processIdentityMatches, sanitizeErrorText, SecretShownError, withCapturePermit,
   type EnvLike, type SessionRecord,
 } from "@pickforge/lab-core";
 import { screenshot } from "@pickforge/lab-desktop-linux";
@@ -216,7 +216,7 @@ async function displayCapture(record: SessionRecord, env: EnvLike) {
   const desktop = record.desktop;
   if (!desktop?.xvfbPid || desktop.xvfbStartTimeTicks === undefined) throw new Error("No display");
   const identity = { pid: desktop.xvfbPid, startTicks: desktop.xvfbStartTimeTicks };
-  return withAgentPermit(record.id, env, async () => {
+  return withCapturePermit(record.id, env, async () => {
     const guard = async () => {
       if (!processIdentityMatches(identity)) {
         throw new Error("Display stopped");
@@ -243,12 +243,16 @@ function toolError(text: string) {
   return { isError: true, content: [{ type: "text", text }] };
 }
 
+/** These give an agent text of the page. A page may repeat there what was typed. */
+const READS_PAGE = new Set(["take_snapshot", "wait_for"]);
+
 async function invokeTool(record: SessionRecord, env: EnvLike, name: string, args: Record<string, unknown>) {
   if (name === "take_screenshot") return displayCapture(record, env);
   const timeout = typeof args.timeout === "number" ? Math.max(0, Math.min(args.timeout, 60_000)) : 10_000;
   const deadline = Date.now() + timeout;
   for (;;) {
-    const response = await extensionRequest(record.id, env, `tool.${name}`, args);
+    const ask = () => extensionRequest(record.id, env, `tool.${name}`, args);
+    const response = await (READS_PAGE.has(name) ? withCapturePermit(record.id, env, ask) : ask());
     if (!isObject(response)) return toolError("Invalid extension response");
     if (typeof response.error === "string") return toolError(sanitizeErrorText(response.error));
     if (name !== "wait_for" || response.found === true) {
@@ -302,6 +306,13 @@ function matchesSchema(value: unknown, schema: unknown): boolean {
   }
 }
 
+function failureText(error: unknown): string {
+  if (error instanceof SecretShownError) return error.message;
+  return error instanceof Error && error.message === "Extension unavailable"
+    ? "Brontes extension unavailable. Use desktop input or create a Chromium session."
+    : "Browser action failed. Check the active tab and extension connection.";
+}
+
 function createHandler(session: LiveBrowserSession, env: EnvLike, evidence?: DevtoolsEvidenceRecorder) {
   const ended = createSessionEndedIntercept(session, env);
   const busy = createTakeoverBusyIntercept(session.record.id, env);
@@ -334,10 +345,7 @@ function createHandler(session: LiveBrowserSession, env: EnvLike, evidence?: Dev
       if (error instanceof HumanControlActiveError || (error instanceof Error && error.message === "Human control is active")) {
         response = relayErrorResponse(id, TAKEOVER_BUSY_ERROR_CODE);
       } else {
-        const reason = error instanceof Error && error.message === "Extension unavailable"
-          ? "Brontes extension unavailable. Use desktop input or create a Chromium session."
-          : "Browser action failed. Check the active tab and extension connection.";
-        response = await ended(message) ?? success(toolError(reason));
+        response = await ended(message) ?? success(toolError(failureText(error)));
       }
     } finally {
       await permits.release(success({}));

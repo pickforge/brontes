@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { AgentPermitUnavailableError, HumanControlActiveError, checkHumanLeaseBusy, isEvidenceTruncated, withAgentPermit } from "@pickforge/lab-core";
+import { AgentPermitUnavailableError, HumanControlActiveError, checkHumanLeaseBusy, isEvidenceTruncated, withAgentPermit, withCapturePermit } from "@pickforge/lab-core";
 import type { EvidenceInputState, RunHandle, SessionType } from "@pickforge/lab-core";
 import { setRunCaptureGeometry } from "@pickforge/lab-core";
 import {
@@ -309,7 +309,7 @@ export async function captureDesktopScreenshot(opts: {
   let imageSize: ScreenshotMetadata["imageSize"] | undefined;
   let liveDisplay: ScreenshotMetadata["displaySize"] | undefined;
   const capture = async (outPath: string): Promise<void> => {
-    const result = await withAgentPermit(opts.id, opts.ctx.env, () => screenshot({
+    const result = await withCapturePermit(opts.id, opts.ctx.env, () => screenshot({
       display: opts.display,
       outPath,
       sessionId: opts.id,
