@@ -1,4 +1,4 @@
-/* global chrome, recording */
+/* global chrome, recording, formTurn */
 // Writes a password, a user name or a code for `browser secret-fill`. No page tool reaches this.
 /** An error page of the browser, or a closed tab. */
 const NO_PAGE = /showing error page|No tab with id/i;
@@ -47,7 +47,7 @@ async function fillSecret({ origin, kind, value }) {
   if (!tab.url?.startsWith("https:")) return { answer: "wrong_site" };
   const { answer, documentId } = await findDocument(tab.id, origin, kind);
   if (!documentId) return { answer };
-  const at = { tabId: tab.id, documentId };
+  const at = { tabId: tab.id, documentId, turn: formTurn };
   return { answer: await inOne(at, "write", "no_field", origin, kind, value), at };
 }
 
@@ -66,7 +66,8 @@ async function secretShown(tab) {
 
 globalThis.handleSecret = async (method, params) => {
   if (method === "secret.fill") return fillSecret(params);
-  if (method === "secret.send") return { answer: recording ? "filled" : await inOne(params.at, "send", "filled", params.origin, params.last) };
+  // Also a person who took the control since, and gave it back, ends it.
+  if (method === "secret.send") return { answer: recording || params.at.turn !== formTurn ? "filled" : await inOne(params.at, "send", "filled", params.origin, params.last) };
   if (method === "secret.shown") {
     const tabs = await Promise.all((await chrome.tabs.query({})).map(secretShown));
     return { shown: tabs.includes(true) };

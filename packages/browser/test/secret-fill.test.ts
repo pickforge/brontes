@@ -216,10 +216,11 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
     const waiting = fill("password", at("shop.test"), true);
     await new Promise((resolve) => setTimeout(resolve, 300));
     const taken = await acquireHumanLease(session.id, env);
+    // Giving it back at once changes nothing.
+    await releaseHumanLease(session.id, taken.leaseId, env);
     expect(await waiting).toBe("filled");
     await new Promise((resolve) => setTimeout(resolve, 900));
     expect(posted).toHaveLength(before);
-    await releaseHumanLease(session.id, taken.leaseId, env);
     const left = [path.join(tmp, "home"), projectDir].flatMap((dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true }))
       .filter((entry) => entry.isFile() && !path.join(entry.parentPath, entry.name).startsWith(path.join(sessionDataDir(session.id, env), "profile")));
     expect(left.length).toBeGreaterThan(0);
