@@ -4,7 +4,7 @@
 const NO_PAGE = /showing error page|No tab with id/i;
 
 async function inDocuments(target, func, args) {
-  await chrome.scripting.executeScript({ target, world: "ISOLATED", files: ["fill-page.js"] });
+  await chrome.scripting.executeScript({ target, world: "ISOLATED", files: ["fill-send.js", "fill-page.js"] });
   return chrome.scripting.executeScript({ target, world: "ISOLATED", func, args });
 }
 

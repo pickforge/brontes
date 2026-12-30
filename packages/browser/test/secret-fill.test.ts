@@ -32,7 +32,18 @@ const PAGES: Record<string, string> = {
   "/returns": "<p>Turning</p><script>onload=()=>setTimeout(()=>history.back(),50)</script>",
   "/both": `<input type="password" name="p"><input autocomplete="one-time-code" oninput="this.value=''">`,
   "/late": `<form method="post" action="/in"><input type="password" name="p" oninput="setTimeout(()=>document.querySelector('button').disabled=false,150)"><button disabled>Go</button></form>`,
+  "/draws": `<form method="post" action="/in" onsubmit="if(!event.submitter)event.preventDefault()"><input type="password" name="p" oninput="setTimeout(()=>this.after(document.createElement('button')),150)"></form>`,
   "/shows": `<main><input type="password" name="p" oninput="const t=document.createElement('input');t.value=this.value;this.replaceWith(t);document.querySelector('p').textContent=t.value"><p></p></main>`,
+  // One page for both steps, with no form: only its own script sends.
+  "/steps": `<header><button>Entrar</button></header><main><input name="text" autocomplete="username"><button onclick="next()">Avan&ccedil;ar</button><button>Entrar com Google</button></main><script>
+    const post = (body) => fetch("/in", { method: "POST", body });
+    async function next() {
+      await post("user=" + document.querySelector("input").value);
+      document.querySelector("main").innerHTML = '<input disabled value="ana"><input type="password" name="p" oninput="setTimeout(()=>this.nextSibling.disabled=false,150)"><button disabled onclick="enter(this)">Entrar</button>';
+    }
+    const enter = (key) => post("pass=" + key.previousSibling.value);</script>`,
+  "/twokeys": `<main><input type="password" name="p"><button>Entrar</button><button>Continuar</button></main>`,
+  "/otherkey": `<main><input type="password" name="p"><button>Entrar com Google</button></main><form><button>Entrar</button></form>`,
   "/in": "<p>Welcome</p>",
 };
 
@@ -105,9 +116,15 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
     expect(await fill("password", at("shop.test"), true)).toBe("sent");
     await vi.waitFor(() => expect(posted).toEqual([`shop.test:${port} email=${MARKER}&p=${MARKER}`]), { timeout: 5_000 });
     await vi.waitFor(async () => expect(await snapshot()).toContain("Welcome"), { timeout: 5_000 });
-    await open(`${at("shop.test")}/late`);
-    expect(await fill("password", at("shop.test"), true)).toBe("sent");
-    await vi.waitFor(() => expect(posted).toHaveLength(2), { timeout: 5_000 });
+    for (const [nth, page] of ["/late", "/draws"].entries()) {
+      await open(at("shop.test") + page);
+      expect(await fill("password", at("shop.test"), true), page).toBe("sent");
+      await vi.waitFor(() => expect(posted).toHaveLength(nth + 2), { timeout: 5_000 });
+    }
+    await open(`${at("shop.test")}/steps`);
+    expect(await fill("user", at("shop.test"), true)).toBe("sent");
+    await vi.waitFor(async () => expect(await fill("password", at("shop.test"), true)).toBe("sent"), { timeout: 5_000 });
+    await vi.waitFor(() => expect(posted.slice(3)).toEqual([`shop.test:${port} user=${MARKER}`, `shop.test:${port} pass=${MARKER}`]), { timeout: 5_000 });
   });
 
   it("writes nothing for another site, a look-alike, http, another port or a foreign frame", { timeout: 60_000 }, async () => {
@@ -135,7 +152,7 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
       await open(shop + page);
       expect(await fill(kind), page).toBe("no_field");
     }
-    for (const page of ["/away", "/needs", "/get"]) {
+    for (const page of ["/away", "/needs", "/get", "/twokeys", "/otherkey"]) {
       await open(shop + page);
       expect(await fill("password", shop, true), page).toBe("filled");
     }

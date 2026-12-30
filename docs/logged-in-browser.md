@@ -78,7 +78,8 @@ some-vault read password | brontes-lab browser secret-fill \
   as good as none, so a page to change a password is refused.
 - The value goes to one document. If the page moves on first, nothing is written.
 - `--submit` then sends the form as the Enter key would, only when it goes to the same origin
-  and does not put its fields in the address.
+  and does not put its fields in the address. With no form around the field, it presses the one
+  button next to it that only says to go on, such as "Next" or "Log in". Two are as good as none.
 
 | Answer | Exit | Meaning |
 |---|---|---|
