@@ -31,7 +31,8 @@ import {
 } from "@pickforge/lab-core";
 import { parseDisplayNumber } from "./display.js";
 import { findOnPath, mayExist, sleep } from "./util.js";
-import { verifyOwnedDisplayTarget } from "./x11-target.js";
+import { detectRecorderBinary } from "./x11-daemon.js";
+import { verifyOwnedDisplayTarget, type OwnedDisplayIdentity } from "./x11-target.js";
 
 const MIB = 1024 * 1024;
 export const DEFAULT_RECORDING_SECONDS = 60;
@@ -40,6 +41,8 @@ export const DEFAULT_RECORDING_MIB = 50;
 /** Below the 100 MiB evidence run cap, so one video cannot fill a run alone. */
 export const MAX_RECORDING_MIB = 90;
 const RECORDING_FPS = 15;
+/** The cursor glides, so its video needs more frames. */
+const CURSOR_RECORDING_FPS = 30;
 const STARTUP_CHECK_MS = 500;
 const STATE_FILE = "recording.json";
 const VIDEO_FILE = "video.mp4";
@@ -103,21 +106,40 @@ function boundedInteger(value: number | undefined, fallback: number, max: number
   return resolved;
 }
 
+function outputArgs(fps: number, outPath: string, maxSeconds: number, maxBytes: number): string[] {
+  return [
+    "-t", String(maxSeconds), "-fs", String(maxBytes),
+    // H.264 needs even dimensions. Fragmented MP4 stays playable when ffmpeg is killed.
+    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+    // No lookahead and a one-second GOP keep muxer buffering small, so -fs holds
+    // within about one fragment (measured 4-13% over on an animated display).
+    "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-g", String(fps),
+    "-pix_fmt", "yuv420p",
+    "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+    outPath,
+  ];
+}
+
 /** ffmpeg argv for one capped x11grab recording of `display`. */
 export function buildRecordingArgs(display: string, outPath: string, maxSeconds: number, maxBytes: number): string[] {
   parseDisplayNumber(display);
   return [
     "-hide_banner", "-nostdin", "-loglevel", "error",
     "-f", "x11grab", "-framerate", String(RECORDING_FPS), "-i", display,
-    "-t", String(maxSeconds), "-fs", String(maxBytes),
-    // H.264 needs even dimensions. Fragmented MP4 stays playable when ffmpeg is killed.
-    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-    // No lookahead and a one-second GOP keep muxer buffering small, so -fs holds
-    // within about one fragment (measured 4-13% over on an animated display).
-    "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-g", String(RECORDING_FPS),
-    "-pix_fmt", "yuv420p",
-    "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
-    outPath,
+    ...outputArgs(RECORDING_FPS, outPath, maxSeconds, maxBytes),
+  ];
+}
+
+/** Viewer argv for the same recording with the living cursor. It runs ffmpeg itself. */
+export function buildCursorRecordingArgs(
+  target: OwnedDisplayIdentity, outPath: string, maxSeconds: number, maxBytes: number,
+): string[] {
+  parseDisplayNumber(target.display);
+  return [
+    "--record", "--display", target.display,
+    "--xvfb-pid", String(target.pid), "--xvfb-start-ticks", String(target.startTicks),
+    "--fps", String(CURSOR_RECORDING_FPS), "--",
+    ...outputArgs(CURSOR_RECORDING_FPS, outPath, maxSeconds, maxBytes),
   ];
 }
 
@@ -185,7 +207,8 @@ export async function startDesktopRecording(opts: StartDesktopRecordingOptions):
     throw new Error("ffmpeg is missing from PATH; install ffmpeg to record the desktop");
   }
   return withAgentPermit(sessionId, env, async () => {
-    if (await verifyOwnedDisplayTarget(sessionId, display, env) === undefined) {
+    const target = await verifyOwnedDisplayTarget(sessionId, display, env);
+    if (target === undefined) {
       throw new Error(`Refusing to record ${display}: it is not the verified Xvfb display of session ${sessionId}`);
     }
     const dir = recordingDir(sessionId, env);
@@ -200,9 +223,16 @@ export async function startDesktopRecording(opts: StartDesktopRecordingOptions):
     try {
       // Taken before the spawn, so the duration cap is measured from ffmpeg's start.
       const startedAt = new Date().toISOString();
-      daemon = await startDaemon("ffmpeg", buildRecordingArgs(display, path.join(dir, VIDEO_FILE), maxSeconds, maxBytes), {
-        logDir: dir, name: LOG_NAME, env: { ...env, DISPLAY: display }, owned: true,
-      });
+      const video = path.join(dir, VIDEO_FILE);
+      const recorder = detectRecorderBinary(env);
+      // The recorder refuses its own DISPLAY, so it gets none.
+      daemon = recorder === null
+        ? await startDaemon("ffmpeg", buildRecordingArgs(display, video, maxSeconds, maxBytes), {
+          logDir: dir, name: LOG_NAME, env: { ...env, DISPLAY: display }, owned: true,
+        })
+        : await startDaemon(recorder, buildCursorRecordingArgs(target, video, maxSeconds, maxBytes), {
+          logDir: dir, name: LOG_NAME, env: { ...env, DISPLAY: undefined }, owned: true,
+        });
       const identity = readProcessIdentity(daemon.pid);
       if (identity === undefined) throw new Error(`ffmpeg exited before recording started${await logTail(dir)}`);
       // Saved before the startup wait, so a cancelled start still leaves a recorder that stop and takeover find.

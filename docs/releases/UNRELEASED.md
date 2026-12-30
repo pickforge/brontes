@@ -4,6 +4,9 @@
 
 ## Changes
 
+- Desktop recordings show the Brontes cursor glide from target to target with a trail and an
+  ember ring on each click, at 30 frames per second. Before, the pointer jumped. The input is
+  not delayed or changed. Drags also move through the points between start and end again.
 - `take_snapshot` shows where each link leads, so an agent can check an address before it
   opens the page.
 - An agent can take your own Android phone over your private network, use it with the

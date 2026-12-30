@@ -805,23 +805,9 @@ impl DaemonState {
                 if client_disconnected(client_fd) {
                     return Err((Some("CANCELLED"), "client disconnected".into()));
                 }
-                let half = Duration::from_millis(duration / 2);
+                let (from, to) = ((from_x, from_y), (to_x, to_y));
                 self.with_brief_grant(Duration::from_millis(duration + 1000), |inj| {
-                    inj.motion(from_x, from_y)?;
-                    inj.button_number(btn, true)?;
-                    if !half.is_zero() && sleep_watching_client(client_fd, half) {
-                        // Release at the origin before moving so a cancelled drag never drops on target.
-                        let _ = inj.motion(from_x, from_y);
-                        let _ = inj.release_all();
-                        return Err(crate::input::InjectError::Request("drag cancelled".into()));
-                    }
-                    inj.motion(to_x, to_y)?;
-                    if !half.is_zero() && sleep_watching_client(client_fd, half) {
-                        let _ = inj.motion(from_x, from_y);
-                        let _ = inj.release_all();
-                        return Err(crate::input::InjectError::Request("drag cancelled".into()));
-                    }
-                    inj.button_number(btn, false)
+                    drag(inj, from, to, btn, duration, client_fd)
                 })
                 .map_err(|e| (Some("CANCELLED"), e))?;
                 Ok(OkResponse::empty())
@@ -1147,6 +1133,37 @@ fn client_disconnected(client_fd: libc::c_int) -> bool {
     };
     let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
     rc > 0 && (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLRDHUP)) != 0
+}
+
+/// Drags along the same path as `buildDragArgs`: sampled by time, with the
+/// last half step kept for the drop target.
+fn drag(
+    inj: &mut Injector,
+    from: (i32, i32),
+    to: (i32, i32),
+    button: u8,
+    duration: u64,
+    client_fd: libc::c_int,
+) -> Result<(), crate::input::InjectError> {
+    let steps = (duration * 60).div_ceil(1000).max(1);
+    let total = Duration::from_millis(duration);
+    inj.motion(from.0, from.1)?;
+    inj.button_number(button, true)?;
+    let start = Instant::now();
+    for i in 1..=steps + 1 {
+        let due = total.mul_f64(((i as f64 - 0.5) / steps as f64).min(1.0));
+        let rest = due.saturating_sub(start.elapsed());
+        if !rest.is_zero() && sleep_watching_client(client_fd, rest) {
+            // Release at the origin so a cancelled drag never drops on target.
+            let _ = inj.motion(from.0, from.1);
+            let _ = inj.release_all();
+            return Err(crate::input::InjectError::Request("drag cancelled".into()));
+        }
+        let part = (i as f64 / steps as f64).min(1.0);
+        let at = |from: i32, to: i32| from + (f64::from(to - from) * part).round() as i32;
+        inj.motion(at(from.0, to.0), at(from.1, to.1))?;
+    }
+    inj.button_number(button, false)
 }
 
 /// Sleeps up to `duration`, returning `true` immediately if the client socket
