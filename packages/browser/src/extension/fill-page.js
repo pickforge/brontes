@@ -58,16 +58,20 @@
       return "no_field";
     }
     if (kind !== "user") secrets.push({ node, value });
-    last = { node, value };
     node.dispatchEvent(new Event("input", { bubbles: true }));
     node.dispatchEvent(new Event("change", { bubbles: true }));
+    last = { node, value, kind, form: node.form };
     return "filled";
   }
-  /** Sends what was just filled, as the person would, and only to that same origin. */
-  const submit = async (origin) => {
-    const one = last;
-    return Boolean(one) && globalThis.brontesSend(one.node, origin, () => one.node.isConnected && one.node.value === one.value && here(origin));
-  };
+  const isSame = (one) => Boolean(one) && one.node.isConnected && one.node.value === one.value && one.node.form === one.form;
+  /** Sends what was just filled, as the person would, and only to that same origin. "later": its button is not there yet. */
+  function send(origin, isLast) {
+    if (!isSame(last) || !here(origin)) return "filled";
+    // With no form nobody can tell whether the page sent it by itself: many do with a code, and hide or close the field then.
+    if (!last.form && (last.kind === "code" || !visible(last.node))) return "filled";
+    const sent = globalThis.brontesSend(last.node, origin, isLast);
+    return { undefined: "later", true: "sent", false: "filled" }[sent];
+  }
   /** Also a field that the page put in the place of the first one, as "show password" often does. */
   const holding = (value) => [...document.querySelectorAll("input:not([type=hidden]),textarea")].filter((node) => node.value.includes(value));
   function shown() {
@@ -81,5 +85,5 @@
     for (const { value } of secrets) for (const node of holding("")) if (bare(node.value) === bare(value)) node.value = "";
   });
   const look = (origin, kind) => ({ here: here(origin), field: Boolean(field(kind)), loading: document.readyState === "loading" });
-  globalThis.brontesSecret = { look, write, submit, shown };
+  globalThis.brontesSecret = { look, write, send, shown };
 })();

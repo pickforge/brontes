@@ -7,8 +7,10 @@
   function goesTo(form, button) {
     return new URL(button?.getAttribute("formaction") || form.getAttribute("action") || location.href, document.baseURI).origin;
   }
+  /** One that is there and empty is a "get", also in a form that says "post". */
+  const isPost = (form, button) => (button?.getAttribute("formmethod") ?? form.getAttribute("method") ?? "").toLowerCase() === "post";
   function sendForm(form, button, origin) {
-    if (button?.disabled || goesTo(form, button) !== origin) return false;
+    if (goesTo(form, button) !== origin) return false;
     // True when the page was told to send. A page that sends by script cancels the event, sent or not.
     // The browser says nothing when another field of the form is empty or wrong and it does not send.
     let sent = false;
@@ -16,9 +18,8 @@
     // After the page heard it. What the page sends by itself is its own; what the browser would send is looked at again.
     const leaves = (event) => {
       if (event.target !== form || event.defaultPrevented) return;
-      const method = button?.getAttribute("formmethod") || form.getAttribute("method") || "get";
       // A form without "post" would write the secret in the address.
-      if (method.toLowerCase() === "post" && goesTo(form, button) === origin) return;
+      if (isPost(form, button) && goesTo(form, button) === origin) return;
       event.preventDefault();
       sent = false;
     };
@@ -29,34 +30,46 @@
     removeEventListener("submit", leaves);
     return sent;
   }
-  /** All that is written on it, so "Entrar com Google" is another one. */
-  const GOES_ON = /^(avançar|pr[oó]xim[oa]|continuar|entrar|acessar|fazer login|iniciar sess[aã]o|confirmar|verificar|next|continue|log ?in|sign ?in|confirm|verify)$/i;
-  const asleep = (node) => node.disabled || node.getAttribute("aria-disabled") === "true";
-  const written = (node) => (node.innerText || node.value || node.getAttribute("aria-label") || "").trim();
-  const goesOn = (node) => !node.form && node.getClientRects().length > 0 && GOES_ON.test(written(node));
-  const isAfter = (node, one) => Boolean(node.compareDocumentPosition(one) & Node.DOCUMENT_POSITION_FOLLOWING);
-  /** With no form around the field: the one button that goes on, in the nearest part of the page that has any. */
+  /** All that is written on it, so "Entrar com Google" is another one. In English and Portuguese. */
+  const GOES_ON = /^(avan[cç]ar|pr[oó]xim[oa]|continuar|entrar|acessar|fazer login|iniciar sess[aã]o|next|continue|log[- ]?in|sign[- ]?in)$/i;
+  const written = (node) => ((node.localName === "input" ? node.value : node.innerText) || node.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+  const PLACES = "dialog,[role=dialog],[role=alertdialog],[aria-modal=true],header,nav,footer,aside,form";
+  /** The part of the page that a thing is in. What floats over the page, such as a notice, is one too. */
+  function placeOf(node) {
+    let place = node.parentElement;
+    while (place && !place.matches(PLACES) && getComputedStyle(place).position !== "fixed") place = place.parentElement;
+    return place;
+  }
+  /** Pixels between the field and its button. "Continue" further away is about something else. */
+  const [DOWN, ASIDE] = [400, 200];
+  /** Under the field or beside it, never above. */
+  function isNear(node, one) {
+    const [field, key] = [node.getBoundingClientRect(), one.getBoundingClientRect()];
+    const aside = Math.max(key.left - field.right, field.left - key.right);
+    return key.bottom > field.top && key.top - field.bottom < DOWN && aside < ASIDE;
+  }
+  const isShown = (node) => node.getClientRects().length > 0 && node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  const goesOn = (node, one) => GOES_ON.test(written(one)) && isShown(one) && isNear(node, one) && placeOf(one) === placeOf(node);
+  /** With no form around the field: the one button that goes on, in the nearest part that has any. The whole page is no such part. */
   function keyOf(node) {
-    for (let part = node.parentElement; part; part = part.parentElement) {
-      const keys = [...part.querySelectorAll("button,[role=button],input[type=button],input[type=submit]")].filter((one) => isAfter(node, one) && goesOn(one));
+    for (let part = node.parentElement; part && part !== document.body; part = part.parentElement) {
+      const keys = [...part.querySelectorAll("button,[role=button],input[type=button],input[type=submit]")].filter((one) => goesOn(node, one));
       if (keys.length > 0) return keys.length === 1 ? keys[0] : undefined;
     }
   }
-  const nap = () => new Promise((resolve) => setTimeout(resolve, 50));
-  /** Many pages wake or draw their button only after they heard the field. */
-  async function awake(find) {
-    for (let n = 0; n < 20 && (!find() || asleep(find())); n++) await nap();
-    return find();
-  }
-  /** `still`: whether that very field, in that form, may be sent. The page had time to change. */
-  globalThis.brontesSend = async (node, origin, still) => {
-    const { form } = node;
-    const button = await awake(() => (form ? buttonOf(form) : keyOf(node)));
-    if (!still() || node.form !== form) return false;
-    if (form) return sendForm(form, button, origin);
-    if (!button || asleep(button)) return false;
+  function press(node, last) {
+    const key = keyOf(node);
+    if (!key || key.disabled || key.getAttribute("aria-disabled") === "true") return last ? false : undefined;
     // The page sends by its own script then, and that is its own.
-    button.click();
+    key.click();
     return true;
+  }
+  /** Whether it was sent, or nothing while its button is not there or still asleep. `last`: it is not asked again. */
+  globalThis.brontesSend = (node, origin, last) => {
+    const { form } = node;
+    if (!form) return press(node, last);
+    const button = buttonOf(form);
+    if (!last && (!button || button.disabled)) return undefined;
+    return !button?.disabled && sendForm(form, button, origin);
   };
 })();

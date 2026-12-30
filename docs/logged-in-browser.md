@@ -79,7 +79,10 @@ some-vault read password | brontes-lab browser secret-fill \
 - The value goes to one document. If the page moves on first, nothing is written.
 - `--submit` then sends the form as the Enter key would, only when it goes to the same origin
   and does not put its fields in the address. With no form around the field, it presses the one
-  button next to it that only says to go on, such as "Next" or "Log in". Two are as good as none.
+  button near it, in the same part of the page, that only says to go on in English or Portuguese,
+  such as "Next" or "Entrar". Two are as good as none, and a code with no form is never sent.
+- The button may take a second to come or to wake. Nothing is sent after the command was ended or
+  a person took the control.
 
 | Answer | Exit | Meaning |
 |---|---|---|

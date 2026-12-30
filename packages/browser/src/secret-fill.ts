@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { HumanControlActiveError, getSession, withSecretFill, type EnvLike } from "@pickforge/lab-core";
 import { extensionRequest } from "./extension-client.js";
 
@@ -36,6 +37,25 @@ function assertSecretValue(value: string): void {
   }
 }
 
+const isHuman = (error: unknown) => error instanceof HumanControlActiveError || (error instanceof Error && error.message === "Human control is active");
+
+/**
+ * Many pages wake or draw their button only after they heard the field, so it is asked for a second.
+ * The page itself never waits: when this process ends, or a person takes the control, nothing is sent any more.
+ */
+async function sendFilled(ask: (last: boolean) => Promise<any>): Promise<unknown> {
+  try {
+    for (let left = 10; ; left--) {
+      const reply = await ask(left === 0);
+      if (reply?.answer !== "later") return reply;
+      await delay(100);
+    }
+  } catch (error) {
+    if (isHuman(error)) return { answer: "filled" };
+    throw error;
+  }
+}
+
 /** Writes one secret in the one field that fits, in the document of that very origin. The value is in no message, log or record. */
 export async function fillSecret({ sessionId, origin, kind, value, submit = false, env = process.env }: FillSecretOptions): Promise<SecretAnswer> {
   assertSecretOrigin(origin);
@@ -45,13 +65,17 @@ export async function fillSecret({ sessionId, origin, kind, value, submit = fals
     throw new Error("Expected a running Chromium session with the Brontes extension");
   }
   try {
-    const reply = await withSecretFill(sessionId, env, kind !== "user", () => extensionRequest(sessionId, env, "secret.fill", { origin, kind, value, submit }));
+    const reply = await withSecretFill(sessionId, env, kind !== "user", async () => {
+      const filled = await extensionRequest(sessionId, env, "secret.fill", { origin, kind, value });
+      if (!submit || filled?.answer !== "filled") return filled;
+      return sendFilled((last) => extensionRequest(sessionId, env, "secret.send", { origin, at: filled.at, last }));
+    });
     if (reply === undefined) return "busy";
     const answer = ANSWERS.find((one) => one === reply?.answer);
     if (!answer) throw new Error("no answer");
     return answer;
   } catch (error) {
-    if (error instanceof HumanControlActiveError || (error instanceof Error && error.message === "Human control is active")) return "busy";
+    if (isHuman(error)) return "busy";
     throw new Error("Brontes lost the answer of the page. The value may have been written. Look at the page before you try again.");
   }
 }

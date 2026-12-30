@@ -35,7 +35,7 @@ const PAGES: Record<string, string> = {
   "/draws": `<form method="post" action="/in" onsubmit="if(!event.submitter)event.preventDefault()"><input type="password" name="p" oninput="setTimeout(()=>this.after(document.createElement('button')),150)"></form>`,
   "/shows": `<main><input type="password" name="p" oninput="const t=document.createElement('input');t.value=this.value;this.replaceWith(t);document.querySelector('p').textContent=t.value"><p></p></main>`,
   // One page for both steps, with no form: only its own script sends.
-  "/steps": `<header><button>Entrar</button></header><main><input name="text" autocomplete="username"><button onclick="next()">Avan&ccedil;ar</button><button>Entrar com Google</button></main><script>
+  "/steps": `<header><button>Entrar</button></header><main><input name="text" autocomplete="username"><button onclick="next()">Avan&ccedil;ar</button><button style="opacity:0">Entrar</button><button>Entrar com Google</button></main><script>
     const post = (body) => fetch("/in", { method: "POST", body });
     async function next() {
       await post("user=" + document.querySelector("input").value);
@@ -44,6 +44,15 @@ const PAGES: Record<string, string> = {
     const enter = (key) => post("pass=" + key.previousSibling.value);</script>`,
   "/twokeys": `<main><input type="password" name="p"><button>Entrar</button><button>Continuar</button></main>`,
   "/otherkey": `<main><input type="password" name="p"><button>Entrar com Google</button></main><form><button>Entrar</button></form>`,
+  "/dialog": `<main><input type="password" name="p"></main><div role="dialog"><button onclick="fetch('/in',{method:'POST'})">Continuar</button></div>`,
+  "/far": `<main><input type="password" name="p"></main><p style="height:600px"></p><button onclick="fetch('/in',{method:'POST'})">Continue</button>`,
+  "/notice": `<main><input type="password" name="p"><button>Submit</button></main><div><button onclick="fetch('/in',{method:'POST'})">Continue</button></div>`,
+  "/icon": `<main><input type="password" name="p"><button value="next" onclick="fetch('/in',{method:'POST'})"><svg width="9" height="9"></svg></button><form><b role="button" onclick="fetch('/in',{method:'POST'})">Entrar</b></form></main>`,
+  "/hides": `<main><input type="password" name="p" oninput="this.hidden=true"><button onclick="fetch('/in',{method:'POST'})">Entrar</button></main>`,
+  "/address": `<form method="post" action="/in"><input type="password" name="p"><button formmethod="">Go</button></form>`,
+  // It sends the code by itself, and the button is for who does not see that.
+  "/verifies": `<main><input autocomplete="one-time-code" oninput="fetch('/in',{method:'POST',body:'code'})"><button onclick="fetch('/in',{method:'POST',body:'again'})">Continuar</button></main>`,
+  "/sleeps": `<main><input type="password" name="p" oninput="setTimeout(()=>document.querySelector('button').disabled=false,700)"><button disabled onclick="fetch('/in',{method:'POST'})">Entrar</button></main>`,
   "/in": "<p>Welcome</p>",
 };
 
@@ -123,7 +132,8 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
     }
     await open(`${at("shop.test")}/steps`);
     expect(await fill("user", at("shop.test"), true)).toBe("sent");
-    await vi.waitFor(async () => expect(await fill("password", at("shop.test"), true)).toBe("sent"), { timeout: 5_000 });
+    await vi.waitFor(async () => expect(await fill("password")).toBe("filled"), { timeout: 5_000 });
+    expect(await fill("password", at("shop.test"), true)).toBe("sent");
     await vi.waitFor(() => expect(posted.slice(3)).toEqual([`shop.test:${port} user=${MARKER}`, `shop.test:${port} pass=${MARKER}`]), { timeout: 5_000 });
   });
 
@@ -152,7 +162,7 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
       await open(shop + page);
       expect(await fill(kind), page).toBe("no_field");
     }
-    for (const page of ["/away", "/needs", "/get", "/twokeys", "/otherkey"]) {
+    for (const page of ["/away", "/needs", "/get", "/address", "/twokeys", "/otherkey", "/dialog", "/far", "/notice", "/icon", "/hides"]) {
       await open(shop + page);
       expect(await fill("password", shop, true), page).toBe("filled");
     }
@@ -174,6 +184,9 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
     await open(`${shop}/shows`);
     expect(await fill("password")).toBe("filled");
     expect(await snapshot()).not.toContain(MARKER);
+    await open(`${shop}/verifies`);
+    expect(await fill("code", shop, true)).toBe("filled");
+    await vi.waitFor(() => expect(posted.slice(before)).toEqual([`shop.test:${port} code`]), { timeout: 5_000 });
   });
 
   it("never meets a capture or a person, and leaves the value nowhere", { timeout: 60_000 }, async () => {
@@ -194,6 +207,16 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
     const lease = await acquireHumanLease(session.id, env);
     expect(await fill("password")).toBe("busy");
     await releaseHumanLease(session.id, lease.leaseId, env);
+    // They take it while the button still sleeps. It wakes, and nobody presses it.
+    await open(`${at("shop.test")}/sleeps`);
+    const before = posted.length;
+    const waiting = fill("password", at("shop.test"), true);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const taken = await acquireHumanLease(session.id, env);
+    expect(await waiting).toBe("filled");
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(posted).toHaveLength(before);
+    await releaseHumanLease(session.id, taken.leaseId, env);
     const left = [path.join(tmp, "home"), projectDir].flatMap((dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true }))
       .filter((entry) => entry.isFile() && !path.join(entry.parentPath, entry.name).startsWith(path.join(sessionDataDir(session.id, env), "profile")));
     expect(left.length).toBeGreaterThan(0);
