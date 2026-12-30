@@ -23,11 +23,15 @@
       event.preventDefault();
       sent = false;
     };
+    // A page may keep the event from going up to where it is looked at.
+    const stops = (event) => { if (event.cancelBubble) leaves(event); };
     addEventListener("submit", begins, true);
     addEventListener("submit", leaves);
+    form.addEventListener("submit", stops);
     HTMLFormElement.prototype.requestSubmit.call(form, button);
     removeEventListener("submit", begins, true);
     removeEventListener("submit", leaves);
+    form.removeEventListener("submit", stops);
     return sent;
   }
   /** All that is written on it, so "Entrar com Google" is another one. In English and Portuguese. */
@@ -49,7 +53,9 @@
     return key.bottom > field.top && key.top - field.bottom < DOWN && aside < ASIDE;
   }
   const isShown = (node) => node.getClientRects().length > 0 && node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
-  const goesOn = (node, one) => GOES_ON.test(written(one)) && isShown(one) && isNear(node, one) && placeOf(one) === placeOf(node);
+  /** A button may send a form that it is not in. */
+  const isBeside = (node, one) => !one.form && isNear(node, one) && placeOf(one) === placeOf(node);
+  const goesOn = (node, one) => GOES_ON.test(written(one)) && isShown(one) && isBeside(node, one);
   /** With no form around the field: the one button that goes on, in the nearest part that has any. The whole page is no such part. */
   function keyOf(node) {
     for (let part = node.parentElement; part && part !== document.body; part = part.parentElement) {

@@ -48,6 +48,8 @@ const PAGES: Record<string, string> = {
   "/far": `<main><input type="password" name="p"></main><p style="height:600px"></p><button onclick="fetch('/in',{method:'POST'})">Continue</button>`,
   "/notice": `<main><input type="password" name="p"><button>Submit</button></main><div><button onclick="fetch('/in',{method:'POST'})">Continue</button></div>`,
   "/icon": `<main><input type="password" name="p"><button value="next" onclick="fetch('/in',{method:'POST'})"><svg width="9" height="9"></svg></button><form><b role="button" onclick="fetch('/in',{method:'POST'})">Entrar</b></form></main>`,
+  "/lends": `<main><input type="password" name="p"><button form="other">Continuar</button></main><form id="other" method="post" action="/in"></form>`,
+  "/stops": `<form method="post" action="/in" onsubmit="event.stopPropagation()"><input type="password" name="p"><button formmethod="">Go</button></form>`,
   "/hides": `<main><input type="password" name="p" oninput="this.hidden=true"><button onclick="fetch('/in',{method:'POST'})">Entrar</button></main>`,
   "/address": `<form method="post" action="/in"><input type="password" name="p"><button formmethod="">Go</button></form>`,
   // It sends the code by itself, and the button is for who does not see that.
@@ -162,9 +164,10 @@ describe.skipIf(!ready)("browser secret-fill in a real Chromium", () => {
       await open(shop + page);
       expect(await fill(kind), page).toBe("no_field");
     }
-    for (const page of ["/away", "/needs", "/get", "/address", "/twokeys", "/otherkey", "/dialog", "/far", "/notice", "/icon", "/hides"]) {
+    for (const page of ["/away", "/needs", "/get", "/address", "/twokeys", "/otherkey", "/dialog", "/far", "/notice", "/icon", "/lends", "/stops", "/hides"]) {
       await open(shop + page);
       expect(await fill("password", shop, true), page).toBe("filled");
+      expect((await extensionRequest(session.id, env, "tabs.list"))[0].url, page).toBe(shop + page);
     }
     await open(`${shop}/code`);
     expect(await fill("code")).toBe("filled");

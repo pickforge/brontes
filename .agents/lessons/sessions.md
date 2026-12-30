@@ -52,3 +52,7 @@ paths:
   [PR #691](https://github.com/pickforge/brontes/pull/691) _Enforced:_ review
 - Do not call a post "once" because the extension sent it once. Chromium repeats it by itself when a connection that was already open dies with no answer, and a 307 or 308 repeats it too. Block the redirect beforehand where a rule can tell it from the first post, count the posts on the server, and say in the docs what cannot be stopped.
   _Session review · 2026-12-29_ _Enforced:_ form-send.test.ts
+- Never wait inside a page before an action. A script that was injected goes on after its command was killed or a person took the control, and then acts. Let the command ask again, so that each try passes the control check.
+  _Session review · 2026-12-30_ _Enforced:_ secret-fill.test.ts
+- Count nearness, sight and the part of the page before pressing a button that was found by its words. "Continue" is also in notices, dialogs and carousels.
+  _Session review · 2026-12-30_ _Enforced:_ secret-fill.test.ts

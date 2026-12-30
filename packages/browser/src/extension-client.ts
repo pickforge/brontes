@@ -28,7 +28,7 @@ const assets = {
   "extension/manifest.json": "5cdb14bab7f56e4621cba51bc58fecf5a226701c026215703896769cf011498d",
   "extension/fill-page.js": "2c01731f137d33db3293a8892af4a5b7aca7ca1d20a2604378c056c38a726a45",
   "extension/fill.js": "14146736b27c4fd4f324b55b3ecc511686cb70c76caf2067102d752ee7e1f86d",
-  "extension/fill-send.js": "695d66aa7e08716c15db2bcb67644a8d77afc59574c4de7cca831f8c0569d145",
+  "extension/fill-send.js": "da503a071738675bf08894db218af346827181a7e54e9d31e4f59484464337c1",
   "extension/form-button.js": "5b270172853cfda1320790db7fe250c4c7e04404a5ff2875e360a5f50963e592",
   "extension/form-dom.js": "8714003118c6bf1a3b8cd40fb2b721ee6b2154efab29f7ee46a9775487832119",
   "extension/form-page.js": "5f5cdbec689324e83f5ffc820cf13d3897eda83c4d632e394a4951e405ea7d9e",
