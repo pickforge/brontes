@@ -182,7 +182,7 @@ async function stopRecorder(state: RecordingState): Promise<boolean> {
   }
   // A killed recorder leaves its ffmpeg to finish the file, so wait for that too.
   const deadline = Date.now() + ENCODER_EXIT_MS;
-  while ((await stopProcessGroupVerified(identity)).outcome === "reused") {
+  while (!["already-dead", "terminated"].includes((await stopProcessGroupVerified(identity)).outcome)) {
     if (Date.now() >= deadline) throw new Error(`ffmpeg of recorder ${state.pid} still writes; the recording is kept`);
     await sleep(100);
   }
