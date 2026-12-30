@@ -17,7 +17,9 @@ use std::collections::VecDeque;
 use std::env;
 use std::io::{self, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
@@ -38,6 +40,9 @@ const BOW: (f64, f64) = (0.07, 36.0);
 const SCALE: f64 = 1.5;
 /// Positions fed to the engine per frame, so the trail stays round.
 const SUBSTEPS: u32 = 8;
+
+/// Frames the writer can be behind before the capture skips images.
+const BACKLOG: usize = 10;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -78,6 +83,8 @@ impl Leg {
 #[derive(Debug, Default)]
 struct Path {
     legs: VecDeque<Leg>,
+    /// The latest press or release, which the next glide waits for.
+    clicked: f64,
 }
 
 impl Path {
@@ -100,7 +107,7 @@ impl Path {
         let (mut leave, mut arrive) = (t, t);
         if distance >= STEP && !held {
             // A quick follow-up gets what time there is.
-            let free = (last.seen() + LINGER).min(t);
+            let free = (last.seen().max(self.clicked) + LINGER).min(t);
             arrive = t - SETTLE.min((t - free) * 0.2);
             leave = free.max(arrive - (distance * 0.0009).clamp(GLIDE.0, GLIDE.1));
         }
@@ -140,6 +147,7 @@ enum Mark {
 /// Draws the cursor of each written frame.
 struct Overlay {
     epoch: Instant,
+    screen: Rect,
     path: Path,
     marks: VecDeque<(f64, Mark)>,
     sprite: Sprite,
@@ -149,9 +157,10 @@ struct Overlay {
 }
 
 impl Overlay {
-    fn new() -> Self {
+    fn new(epoch: Instant, screen: Rect) -> Self {
         Self {
-            epoch: Instant::now(),
+            epoch,
+            screen,
             path: Path::default(),
             marks: VecDeque::new(),
             sprite: Sprite::new(),
@@ -166,7 +175,7 @@ impl Overlay {
     }
 
     /// Moves the cursor from the last frame at `from` to `t`.
-    fn advance(&mut self, from: f64, t: f64, image: Rect) {
+    fn advance(&mut self, from: f64, t: f64) {
         for i in 1..=SUBSTEPS {
             let at = from + (t - from) * f64::from(i) / f64::from(SUBSTEPS);
             while self.marks.front().is_some_and(|m| m.0 <= at) {
@@ -180,13 +189,18 @@ impl Overlay {
             }
             self.place(at);
         }
-        self.sprite.advance(image, self.instant(t));
+        self.sprite.advance(self.screen, self.instant(t));
     }
 
     fn place(&mut self, at: f64) {
         match (self.path.at(at), self.shape) {
-            (Some(hot), Some(shape)) => {
+            (Some((x, y)), Some(shape)) => {
                 let now = self.instant(at);
+                // The bow must not leave the screen.
+                let hot = (
+                    x.clamp(0.0, f64::from(self.screen.w)),
+                    y.clamp(0.0, f64::from(self.screen.h)),
+                );
                 self.sprite.place(hot, SCALE, shape, false, now);
             }
             _ => self.sprite.hide(),
@@ -204,6 +218,15 @@ impl Overlay {
             Mark::Release => self.release = true,
         }
     }
+}
+
+/// What the capture tells the writer, in the order it happened.
+enum Message {
+    /// The pointer was seen at a point, and if a button was down on the way.
+    Moved(Point, f64, bool),
+    Mark(f64, Mark),
+    /// One frame. `None` repeats the last image.
+    Frame(Option<Patch>),
 }
 
 /// Follows the display and keeps what changed since the last frame.
@@ -236,8 +259,8 @@ impl Source {
         })
     }
 
-    /// Takes the waiting X events and puts the pointer's part in `overlay`.
-    fn drain(&mut self, overlay: &mut Overlay) -> Result<(), CaptureError> {
+    /// Takes the waiting X events and returns the pointer's part.
+    fn drain(&mut self, epoch: Instant) -> Result<Vec<Message>, CaptureError> {
         let mut clicks = Vec::new();
         let held = self.held;
         while let Some(event) = self.capture.connection().poll_for_event()? {
@@ -265,25 +288,28 @@ impl Source {
                 _ => {}
             }
         }
-        let t = overlay.epoch.elapsed().as_secs_f64();
+        let t = epoch.elapsed().as_secs_f64();
+        let mut seen = Vec::new();
         if std::mem::take(&mut self.moved) || !clicks.is_empty() {
             let (x, y) = self.capture.pointer()?.0;
-            overlay.path.moved((x.into(), y.into()), t, held);
+            seen.push(Message::Moved((x.into(), y.into()), t, held));
         }
         if std::mem::take(&mut self.shape) {
             if let Some((image, _)) = self.capture.cursor()? {
                 let clear = image.pixels.iter().all(|p| p >> 24 == 0);
                 let shape = mark::read(&image.pixels, image.width as usize).unwrap_or_default();
-                let mark = Mark::Shape((!clear).then_some(shape));
-                overlay.marks.push_back((t, mark));
+                seen.push(Message::Mark(t, Mark::Shape((!clear).then_some(shape))));
             }
         }
-        overlay.marks.extend(clicks.into_iter().map(|m| (t, m)));
-        Ok(())
+        seen.extend(clicks.into_iter().map(|m| Message::Mark(t, m)));
+        Ok(seen)
     }
 
-    /// The area that changed since the last call.
-    fn patch(&mut self) -> Result<Option<Patch>, CaptureError> {
+    /// The area that changed since the last call. `late` leaves it for later.
+    fn patch(&mut self, late: bool) -> Result<Option<Patch>, CaptureError> {
+        if late {
+            return Ok(None);
+        }
         let full = Rect::new(0, 0, self.frame.width, self.frame.height);
         let Some(area) = self.damage.take().map(|d| d.intersect(&full)) else {
             return Ok(None);
@@ -320,6 +346,7 @@ fn paste(frame: &mut Frame, (area, pixels): &Patch) {
 struct Film<W: Write> {
     out: W,
     fps: f64,
+    overlay: Overlay,
     /// The screen as of the last written frame, without the cursor.
     shown: Frame,
     waiting: VecDeque<Option<Patch>>,
@@ -328,22 +355,57 @@ struct Film<W: Write> {
 }
 
 impl<W: Write> Film<W> {
-    fn write_next(&mut self, overlay: &mut Overlay) -> io::Result<()> {
-        let Some(patch) = self.waiting.pop_front() else {
-            return Ok(());
-        };
-        if let Some(patch) = &patch {
-            paste(&mut self.shown, patch);
+    fn new(out: W, fps: u32, epoch: Instant, (w, h): (u32, u32)) -> Self {
+        Self {
+            out,
+            fps: fps.into(),
+            overlay: Overlay::new(epoch, Rect::new(0, 0, w, h)),
+            shown: Frame::new(w, h),
+            waiting: VecDeque::new(),
+            written: 0,
+            bytes: vec![0; (w * h * 4) as usize],
+        }
+    }
+
+    /// Writes until the capture ends, then what still waits.
+    fn run(mut self, messages: Receiver<Message>, queued: &AtomicUsize) -> io::Result<()> {
+        let lead = (LEAD.as_secs_f64() * self.fps).ceil() as usize;
+        for message in messages {
+            match message {
+                Message::Moved(to, t, held) => self.overlay.path.moved(to, t, held),
+                Message::Mark(t, mark) => {
+                    if !matches!(mark, Mark::Shape(_)) {
+                        self.overlay.path.clicked = t;
+                    }
+                    self.overlay.marks.push_back((t, mark));
+                }
+                Message::Frame(patch) => {
+                    queued.fetch_sub(1, Ordering::SeqCst);
+                    self.waiting.push_back(patch);
+                }
+            }
+            // The first frame goes out at once, so a broken encoder fails early.
+            while self.waiting.len() > lead || (self.written == 0 && !self.waiting.is_empty()) {
+                self.write_next()?;
+            }
+        }
+        while !self.waiting.is_empty() {
+            self.write_next()?;
+        }
+        Ok(())
+    }
+
+    fn write_next(&mut self) -> io::Result<()> {
+        if let Some(Some(patch)) = self.waiting.pop_front() {
+            paste(&mut self.shown, &patch);
         }
         let t = self.written as f64 / self.fps;
+        self.overlay.advance((t - 1.0 / self.fps).max(0.0), t);
         let (w, h) = (self.shown.width, self.shown.height);
-        let image = Rect::new(0, 0, w, h);
-        overlay.advance((t - 1.0 / self.fps).max(0.0), t, image);
-        let area = overlay.sprite.drawn();
+        let area = self.overlay.sprite.drawn();
         let under = (area, copy(&self.shown, area));
-        overlay
-            .sprite
-            .draw(&mut Canvas::new(&mut self.shown.pixels, w, h, image));
+        let mut canvas = Canvas::new(&mut self.shown.pixels, w, h, self.overlay.screen);
+        self.overlay.sprite.draw(&mut canvas);
         for (bytes, pixel) in self.bytes.chunks_exact_mut(4).zip(&self.shown.pixels) {
             bytes.copy_from_slice(&pixel.to_le_bytes());
         }
@@ -367,53 +429,69 @@ fn spawn_encoder(config: &RecordConfig, (w, h): (u32, u32)) -> io::Result<Child>
         .spawn()
 }
 
-/// Films until a signal, the end of the display or the end of the encoder.
-/// The queued frames are written in each case the encoder still takes them.
-fn film(source: &mut Source, encoder: &mut Child, fps: u32) -> io::Result<()> {
-    let (w, h) = source.capture.size();
-    let mut overlay = Overlay::new();
-    let mut film = Film {
-        out: encoder.stdin.take().expect("the encoder input is a pipe"),
-        fps: fps.into(),
-        shown: Frame::new(w, h),
-        waiting: VecDeque::new(),
-        written: 0,
-        bytes: vec![0; (w * h * 4) as usize],
-    };
-    let lead = (LEAD.as_secs_f64() * film.fps).ceil() as usize;
+/// Captures until a signal, the end of the display or the end of the encoder.
+/// Dropping `out` then lets the writer finish.
+fn capture(
+    source: &mut Source,
+    encoder: &mut Child,
+    out: &Sender<Message>,
+    queued: &AtomicUsize,
+    (fps, epoch): (f64, Instant),
+) {
     let mut filmed: u64 = 0;
-    while !STOP.load(Ordering::SeqCst) && encoder.try_wait()?.is_none() {
-        let seen = source.drain(&mut overlay);
-        let due = filmed as f64 / film.fps;
-        let now = overlay.epoch.elapsed().as_secs_f64();
-        if matches!(seen, Err(CaptureError::Closed(_))) {
-            break;
+    let frame = |patch| {
+        queued.fetch_add(1, Ordering::SeqCst);
+        out.send(Message::Frame(patch)).is_ok()
+    };
+    while !STOP.load(Ordering::SeqCst) && matches!(encoder.try_wait(), Ok(None)) {
+        match source.drain(epoch) {
+            Ok(seen) => {
+                if seen.into_iter().any(|m| out.send(m).is_err()) {
+                    return;
+                }
+            }
+            Err(CaptureError::Closed(_)) => return,
+            Err(_) => {}
         }
+        let due = filmed as f64 / fps;
+        let now = epoch.elapsed().as_secs_f64();
         if now < due {
             source.capture.wait(Duration::from_secs_f64(due - now));
             continue;
         }
         source.moved |= !source.events;
         // Video time is wall time, so a late frame repeats the last image.
-        for _ in 0..((now - due) * film.fps) as u64 {
-            film.waiting.push_back(None);
+        for _ in 0..((now - due) * fps) as u64 {
+            frame(None);
             filmed += 1;
         }
-        match source.patch() {
-            Ok(patch) => film.waiting.push_back(patch),
-            Err(CaptureError::Closed(_)) => break,
+        // While the encoder lags, the damage adds up instead of the images.
+        let patch = match source.patch(queued.load(Ordering::SeqCst) > BACKLOG) {
+            Ok(patch) => patch,
+            Err(CaptureError::Closed(_)) => return,
             // A resized screen refuses the old area. Keep the last image.
-            Err(_) => film.waiting.push_back(None),
+            Err(_) => None,
+        };
+        if !frame(patch) {
+            return;
         }
         filmed += 1;
-        while film.waiting.len() > lead && !STOP.load(Ordering::SeqCst) {
-            film.write_next(&mut overlay)?;
-        }
     }
-    while !film.waiting.is_empty() {
-        film.write_next(&mut overlay)?;
-    }
-    Ok(())
+}
+
+fn film(source: &mut Source, encoder: &mut Child, fps: u32) -> io::Result<()> {
+    let size = source.capture.size();
+    let epoch = Instant::now();
+    let input = encoder.stdin.take().expect("the encoder input is a pipe");
+    let film = Film::new(input, fps, epoch, size);
+    let queued = AtomicUsize::new(0);
+    let (out, messages) = channel();
+    thread::scope(|scope| {
+        let writer = scope.spawn(|| film.run(messages, &queued));
+        capture(source, encoder, &out, &queued, (fps.into(), epoch));
+        drop(out);
+        writer.join().expect("the writer does not panic")
+    })
 }
 
 pub fn run(config: RecordConfig) -> i32 {
@@ -480,6 +558,15 @@ mod tests {
         }
         assert_eq!(path.at(1.95), Some((900.0, 500.0)));
         const { assert!(GLIDE.1 + SETTLE < 0.5) };
+    }
+
+    #[test]
+    fn a_glide_waits_for_a_click_without_a_move() {
+        let mut path = path(&[((0.0, 0.0), 0.0)]);
+        path.clicked = 2.0;
+        path.moved((800.0, 0.0), 2.2, false);
+        assert_eq!(path.at(2.0 + LINGER), Some((0.0, 0.0)));
+        assert_eq!(path.at(2.2), Some((800.0, 0.0)));
     }
 
     #[test]

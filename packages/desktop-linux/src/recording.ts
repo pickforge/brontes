@@ -21,6 +21,7 @@ import {
   startDaemon,
   stopOwnedDaemonGroup,
   stopPid,
+  stopProcessGroupVerified,
   withAgentPermit,
   writeEvidenceReport,
   writeFileAtomic,
@@ -44,6 +45,7 @@ const RECORDING_FPS = 15;
 /** The cursor glides, so its video needs more frames. */
 const CURSOR_RECORDING_FPS = 30;
 const STARTUP_CHECK_MS = 500;
+const ENCODER_EXIT_MS = 3_000;
 const STATE_FILE = "recording.json";
 const VIDEO_FILE = "video.mp4";
 const LOG_NAME = "ffmpeg";
@@ -172,10 +174,19 @@ export async function isDesktopRecordingActive(sessionId: string, env: EnvLike =
 
 /** Stops the recorder when it still runs. True when this call stopped it. */
 async function stopRecorder(state: RecordingState): Promise<boolean> {
-  if (!processIdentityMatches({ pid: state.pid, startTicks: state.startTicks })) return false;
-  // ffmpeg finishes the file on SIGTERM; stopPid escalates to SIGKILL after 5 s.
-  if (!(await stopPid(state.pid))) throw new Error(`ffmpeg (pid ${state.pid}) did not exit; the recording is kept`);
-  return true;
+  const identity = { pid: state.pid, startTicks: state.startTicks };
+  const running = processIdentityMatches(identity);
+  // The recorder finishes the file on SIGTERM; stopPid escalates to SIGKILL after 5 s.
+  if (running && !(await stopPid(state.pid))) {
+    throw new Error(`The recorder (pid ${state.pid}) did not exit; the recording is kept`);
+  }
+  // A killed recorder leaves its ffmpeg to finish the file, so wait for that too.
+  const deadline = Date.now() + ENCODER_EXIT_MS;
+  while ((await stopProcessGroupVerified(identity)).outcome === "reused") {
+    if (Date.now() >= deadline) throw new Error(`ffmpeg of recorder ${state.pid} still writes; the recording is kept`);
+    await sleep(100);
+  }
+  return running;
 }
 
 function writeState(dir: string, state: RecordingState): Promise<void> {

@@ -1153,7 +1153,7 @@ fn drag(
     for i in 1..=steps + 1 {
         let due = total.mul_f64(((i as f64 - 0.5) / steps as f64).min(1.0));
         let rest = due.saturating_sub(start.elapsed());
-        if !rest.is_zero() && sleep_watching_client(client_fd, rest) {
+        if sleep_watching_client(client_fd, rest) {
             // Release at the origin so a cancelled drag never drops on target.
             let _ = inj.motion(from.0, from.1);
             let _ = inj.release_all();
