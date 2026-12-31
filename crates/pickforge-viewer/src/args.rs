@@ -41,6 +41,16 @@ pub struct DaemonConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordConfig {
+    pub display: u32,
+    pub xvfb_pid: u32,
+    pub xvfb_start_ticks: u64,
+    pub fps: u32,
+    /// ffmpeg arguments after the input, up to the output path.
+    pub encoder: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
     Version,
     ProtocolVersion,
@@ -48,6 +58,7 @@ pub enum Invocation {
     Help,
     Run(Config),
     Daemon(DaemonConfig),
+    Record(RecordConfig),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +74,7 @@ pub const USAGE: &str = "usage: pickforge-viewer --display :N --xvfb-pid P --xvf
 --width W --height H --class NAME [--thumbnail-width 384] [--placement host|self] \
 [--label TEXT] [--title TEXT]
        pickforge-viewer --daemon --display :N --xvfb-pid P --xvfb-start-ticks T --socket PATH
+       pickforge-viewer --record --display :N --xvfb-pid P --xvfb-start-ticks T --fps N -- FFMPEG_OUTPUT_ARGS
        pickforge-viewer --version
        pickforge-viewer --protocol-version
        pickforge-viewer --self-test";
@@ -101,10 +113,14 @@ where
         }
     }
 
-    if items.first().map(String::as_str) == Some("--daemon") {
-        return parse_daemon(&items[1..]).map(Invocation::Daemon);
+    match items.first().map(String::as_str) {
+        Some("--daemon") => parse_daemon(&items[1..]).map(Invocation::Daemon),
+        Some("--record") => parse_record(&items[1..]).map(Invocation::Record),
+        _ => parse_viewer(items).map(Invocation::Run),
     }
+}
 
+fn parse_viewer(items: Vec<String>) -> Result<Config, ArgError> {
     let mut display = None;
     let mut pid = None;
     let mut ticks = None;
@@ -152,7 +168,7 @@ where
 
     let required =
         |value: Option<String>, name: &str| value.ok_or_else(|| err(format!("missing {name}")));
-    let config = Config {
+    Ok(Config {
         display: parse_display(&required(display, "--display")?)?,
         xvfb_pid: parse_number(
             &required(pid, "--xvfb-pid")?,
@@ -181,29 +197,27 @@ where
         placement: parse_placement(placement.as_deref())?,
         label: label.as_deref().map(parse_label).transpose()?,
         title: title.as_deref().and_then(parse_title),
-    };
-    Ok(Invocation::Run(config))
+    })
 }
 
-fn parse_daemon(items: &[String]) -> Result<DaemonConfig, ArgError> {
-    let mut display = None;
-    let mut pid = None;
-    let mut ticks = None;
-    let mut socket = None;
+/// Reads `--name value` or `--name=value` for each of `names`, all required.
+fn parse_flags<const N: usize>(
+    items: &[String],
+    names: [&str; N],
+    mode: &str,
+) -> Result<[String; N], ArgError> {
+    let mut slots = [const { None::<String> }; N];
     let mut iter = items.iter().cloned();
     while let Some(arg) = iter.next() {
         let (name, inline) = match arg.split_once('=') {
             Some((name, value)) if name.starts_with("--") => (name.to_string(), Some(value.into())),
             _ => (arg, None),
         };
-        let slot: &mut Option<String> = match name.as_str() {
-            "--display" => &mut display,
-            "--xvfb-pid" => &mut pid,
-            "--xvfb-start-ticks" => &mut ticks,
-            "--socket" => &mut socket,
-            _ => return Err(err(format!("unknown daemon argument: {name}"))),
-        };
-        if slot.is_some() {
+        let slot = names
+            .iter()
+            .position(|known| *known == name)
+            .ok_or_else(|| err(format!("unknown {mode} argument: {name}")))?;
+        if slots[slot].is_some() {
             return Err(err(format!("{name} given twice")));
         }
         let value = match inline {
@@ -212,29 +226,51 @@ fn parse_daemon(items: &[String]) -> Result<DaemonConfig, ArgError> {
                 .next()
                 .ok_or_else(|| err(format!("{name} needs a value")))?,
         };
-        *slot = Some(value);
+        slots[slot] = Some(value);
     }
-    let required =
-        |value: Option<String>, name: &str| value.ok_or_else(|| err(format!("missing {name}")));
-    let socket = required(socket, "--socket")?;
+    if let Some(missing) = slots.iter().position(Option::is_none) {
+        return Err(err(format!("missing {}", names[missing])));
+    }
+    Ok(slots.map(Option::unwrap_or_default))
+}
+
+fn parse_xvfb(pid: &str, ticks: &str) -> Result<(u32, u64), ArgError> {
+    Ok((
+        parse_number(pid, "--xvfb-pid", 1, i32::MAX as u64)? as u32,
+        parse_number(ticks, "--xvfb-start-ticks", 0, u64::MAX)?,
+    ))
+}
+
+fn parse_daemon(items: &[String]) -> Result<DaemonConfig, ArgError> {
+    let names = ["--display", "--xvfb-pid", "--xvfb-start-ticks", "--socket"];
+    let [display, pid, ticks, socket] = parse_flags(items, names, "daemon")?;
     if !socket.starts_with('/') || socket.contains('\0') || socket.ends_with('/') {
         return Err(err("--socket must be an absolute file path"));
     }
+    let (xvfb_pid, xvfb_start_ticks) = parse_xvfb(&pid, &ticks)?;
     Ok(DaemonConfig {
-        display: parse_display(&required(display, "--display")?)?,
-        xvfb_pid: parse_number(
-            &required(pid, "--xvfb-pid")?,
-            "--xvfb-pid",
-            1,
-            i32::MAX as u64,
-        )? as u32,
-        xvfb_start_ticks: parse_number(
-            &required(ticks, "--xvfb-start-ticks")?,
-            "--xvfb-start-ticks",
-            0,
-            u64::MAX,
-        )?,
+        display: parse_display(&display)?,
+        xvfb_pid,
+        xvfb_start_ticks,
         socket,
+    })
+}
+
+fn parse_record(items: &[String]) -> Result<RecordConfig, ArgError> {
+    let split = items
+        .iter()
+        .position(|item| item == "--")
+        .filter(|at| at + 1 < items.len())
+        .ok_or_else(|| err("--record needs the ffmpeg output arguments after --"))?;
+    let names = ["--display", "--xvfb-pid", "--xvfb-start-ticks", "--fps"];
+    let [display, pid, ticks, fps] = parse_flags(&items[..split], names, "record")?;
+    let (xvfb_pid, xvfb_start_ticks) = parse_xvfb(&pid, &ticks)?;
+    Ok(RecordConfig {
+        display: parse_display(&display)?,
+        xvfb_pid,
+        xvfb_start_ticks,
+        fps: parse_number(&fps, "--fps", 1, 60)? as u32,
+        encoder: items[split + 1..].to_vec(),
     })
 }
 
@@ -576,5 +612,35 @@ mod tests {
             "relative.sock",
         ])
         .is_err());
+    }
+
+    #[test]
+    fn parses_record_arguments() {
+        let flags = [
+            "--record",
+            "--display",
+            ":205",
+            "--xvfb-pid",
+            "12",
+            "--xvfb-start-ticks",
+            "34",
+            "--fps",
+            "30",
+        ];
+        let with = |rest: &[&str]| run(&[&flags[..], rest].concat());
+        assert_eq!(
+            with(&["--", "-t", "5", "/tmp/a.mp4"]).unwrap(),
+            Invocation::Record(RecordConfig {
+                display: 205,
+                xvfb_pid: 12,
+                xvfb_start_ticks: 34,
+                fps: 30,
+                encoder: vec!["-t".into(), "5".into(), "/tmp/a.mp4".into()],
+            })
+        );
+        assert!(with(&[]).is_err(), "no output");
+        assert!(with(&["--"]).is_err(), "empty output");
+        assert!(with(&["--fps", "30", "--", "a"]).is_err(), "duplicate");
+        assert!(run(&["--record", "--display", ":205", "--", "a"]).is_err());
     }
 }

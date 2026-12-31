@@ -34,7 +34,7 @@ const DEFAULT_RPC_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const PROBE_TIMEOUT_MS = 1_500;
 
-const daemonCapabilityCache = new Map<string, boolean>();
+const helpCache = new Map<string, string>();
 
 export interface X11DaemonHandle {
   pid: number;
@@ -141,7 +141,7 @@ export function isX11DaemonDisabled(env: EnvLike = process.env): boolean {
   return readPickforgeEnv(env, "DISABLE_X11_DAEMON") === "1";
 }
 
-function supportsDaemonFlag(binary: string): boolean {
+function supportsFlag(binary: string, flag: string): boolean {
   let key = binary;
   try {
     const stat = fs.statSync(binary);
@@ -149,28 +149,38 @@ function supportsDaemonFlag(binary: string): boolean {
   } catch {
     return false;
   }
-  const cached = daemonCapabilityCache.get(key);
-  if (cached !== undefined) return cached;
-  const probe = spawnSync(binary, ["--help"], {
-    encoding: "utf8",
-    timeout: PROBE_TIMEOUT_MS,
-  });
-  const supported = probe.status === 0 && probe.stdout.includes("--daemon");
-  daemonCapabilityCache.set(key, supported);
-  return supported;
+  let help = helpCache.get(key);
+  if (help === undefined) {
+    const probe = spawnSync(binary, ["--help"], {
+      encoding: "utf8",
+      timeout: PROBE_TIMEOUT_MS,
+    });
+    help = probe.status === 0 ? probe.stdout : "";
+    helpCache.set(key, help);
+  }
+  return help.includes(flag);
 }
 
-/** Locate a `--daemon`-capable Rust viewer binary. */
-export function detectX11DaemonBinary(env: EnvLike = process.env): string | null {
+/** Locate a Rust viewer binary that has the mode `flag`. */
+function detectViewerBinary(flag: string, env: EnvLike): string | null {
   const override = readPickforgeEnv(env, "X11_DAEMON_BIN");
-  if (override !== undefined && override !== "" && supportsDaemonFlag(override)) {
+  if (override !== undefined && override !== "" && supportsFlag(override, flag)) {
     return override;
   }
   for (const name of ["brontes-viewer", "pickforge-viewer"] as const) {
     const found = findOnPath(name, env);
-    if (found !== null && supportsDaemonFlag(found)) return found;
+    if (found !== null && supportsFlag(found, flag)) return found;
   }
   return null;
+}
+
+export function detectX11DaemonBinary(env: EnvLike = process.env): string | null {
+  return detectViewerBinary("--daemon", env);
+}
+
+/** The recorder that draws the living cursor into the video. */
+export function detectRecorderBinary(env: EnvLike = process.env): string | null {
+  return detectViewerBinary("--record", env);
 }
 
 function isPrivateUserSocket(stat: fs.Stats | undefined): boolean {
