@@ -288,12 +288,20 @@ fn select_xi2_motion(
     if !version.is_ok_and(|v| v.major_version >= 2) {
         return Ok(false);
     }
+    select_xi2(conn, root, xinput::XIEventMask::RAW_MOTION)
+}
+
+fn select_xi2(
+    conn: &RustConnection,
+    root: xproto::Window,
+    mask: xinput::XIEventMask,
+) -> Result<bool, CaptureError> {
     Ok(conn
         .xinput_xi_select_events(
             root,
             &[xinput::EventMask {
                 deviceid: xinput::Device::ALL_MASTER.into(),
-                mask: vec![xinput::XIEventMask::RAW_MOTION],
+                mask: vec![mask],
             }],
         )?
         .check()
@@ -407,6 +415,23 @@ impl Capture {
 
     pub fn root(&self) -> xproto::Window {
         self.root
+    }
+
+    /// Also reports button presses and releases. False without XInput 2.
+    pub(crate) fn select_pointer_buttons(&self) -> Result<bool, CaptureError> {
+        if self.xi2 {
+            let mask = xinput::XIEventMask::RAW_MOTION
+                | xinput::XIEventMask::RAW_BUTTON_PRESS
+                | xinput::XIEventMask::RAW_BUTTON_RELEASE;
+            select_xi2(&self.conn, self.root, mask)?;
+        }
+        Ok(self.xi2)
+    }
+
+    /// Waits for an X event, at most for `timeout`.
+    pub(crate) fn wait(&self, timeout: Duration) {
+        let _ = self.conn.flush();
+        wait_readable(&[self.x11_fd()], timeout);
     }
 
     pub fn clear_damage(&self) -> Result<(), CaptureError> {
@@ -590,7 +615,7 @@ impl Capture {
         Ok(Some((image, (reply.x as i32, reply.y as i32))))
     }
 
-    fn pointer(&self) -> Result<((i32, i32), bool), CaptureError> {
+    pub(crate) fn pointer(&self) -> Result<((i32, i32), bool), CaptureError> {
         let reply = self.conn.query_pointer(self.root)?.reply()?;
         let buttons = u16::from(reply.mask) & 0x1f00;
         Ok(((reply.root_x as i32, reply.root_y as i32), buttons != 0))

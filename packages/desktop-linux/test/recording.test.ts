@@ -101,6 +101,24 @@ it.each([
   await expect(stop()).rejects.toThrow(/has no recording to stop/);
 });
 
+it("records through a viewer that can draw the cursor, and without one that cannot", async () => {
+  const viewer = path.join(root, "bin", "brontes-viewer");
+  const install = (help: string) => fs.writeFileSync(viewer, `#!${process.execPath}
+if (process.argv[2] === "--help") { console.log(${JSON.stringify(help)}); process.exit(0); }
+require("node:fs").writeFileSync(process.argv.at(-1), JSON.stringify([process.env.DISPLAY ?? null, ...process.argv.slice(2)]));
+process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000);
+`, { mode: 0o755 });
+  install("usage: --daemon");
+  await startDesktopRecording({ sessionId, env });
+  expect((await stop()).bytes).toBe(1024);
+  install("usage: --daemon --record --display");
+  await startDesktopRecording({ sessionId, env: { ...env, DISPLAY: ":2992" }, maxSeconds: 30 });
+  const argv = JSON.parse(fs.readFileSync((await stop()).path, "utf8")) as string[];
+  expect(argv.slice(0, 11)).toEqual(
+    [null, "--record", "--display", ":2992", "--xvfb-pid", "1", "--xvfb-start-ticks", "1", "--fps", "30", "--"]);
+  expect(argv).toEqual(expect.arrayContaining(["-t", "30", "-fs"]));
+});
+
 it("rejects a malformed session id before it reaches a path", async () => {
   await expect(startDesktopRecording({ sessionId: "../../x", env })).rejects.toThrow(/Invalid session id/);
   await expect(stopDesktopRecording({ sessionId: "../../x", projectDir: root, env, source: "test" })).rejects.toThrow(/Invalid session id/);
