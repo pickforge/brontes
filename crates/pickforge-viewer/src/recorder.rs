@@ -406,8 +406,14 @@ impl<W: Write> Film<W> {
         let under = (area, copy(&self.shown, area));
         let mut canvas = Canvas::new(&mut self.shown.pixels, w, h, self.overlay.screen);
         self.overlay.sprite.draw(&mut canvas);
-        for (bytes, pixel) in self.bytes.chunks_exact_mut(4).zip(&self.shown.pixels) {
-            bytes.copy_from_slice(&pixel.to_le_bytes());
+        for (bytes, pixel) in self
+            .bytes
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(&self.shown.pixels)
+        {
+            *bytes = pixel.to_le_bytes();
         }
         if !area.is_empty() {
             paste(&mut self.shown, &under);
