@@ -1,10 +1,10 @@
-/* global chrome, recording */
+/* global chrome, recording, formTurn */
 // Writes a password, a user name or a code for `browser secret-fill`. No page tool reaches this.
 /** An error page of the browser, or a closed tab. */
 const NO_PAGE = /showing error page|No tab with id/i;
 
 async function inDocuments(target, func, args) {
-  await chrome.scripting.executeScript({ target, world: "ISOLATED", files: ["fill-page.js"] });
+  await chrome.scripting.executeScript({ target, world: "ISOLATED", files: ["fill-send.js", "fill-page.js"] });
   return chrome.scripting.executeScript({ target, world: "ISOLATED", func, args });
 }
 
@@ -26,37 +26,29 @@ async function findDocument(tabId, origin, kind) {
   return { answer: fits.length === 0 && withField.length > 0 ? "wrong_site" : "no_field" };
 }
 
-/** Bound to one document. After a navigation there is none with this ID, and nothing is written. */
-async function writeIn(target, ...args) {
+/** Bound to one document. After a navigation there is none with this ID, and nothing is done: that is `gone`. */
+async function inOne({ tabId, documentId }, name, gone, ...args) {
   try {
-    const [written] = await chrome.scripting.executeScript({
-      target, world: "ISOLATED", func: (...all) => globalThis.brontesSecret.write(...all), args,
+    const [done] = await chrome.scripting.executeScript({
+      target: { tabId, documentIds: [documentId] }, world: "ISOLATED", func: (what, ...all) => globalThis.brontesSecret[what](...all), args: [name, ...args],
     });
-    if (written?.result) return written.result;
+    if (done?.result) return done.result;
   } catch (error) {
-    if (/^No document with id/i.test(error?.message)) return "no_field";
+    if (/^No document with id/i.test(error?.message)) return gone;
     throw error;
   }
   throw new Error("The page left before it answered");
 }
 
-async function sendForm(target, origin) {
-  const [sent] = await chrome.scripting.executeScript({
-    target, world: "ISOLATED", func: (one) => globalThis.brontesSecret.submit(one), args: [origin],
-  }).catch(() => []);
-  return sent?.result === true ? "sent" : "filled";
-}
-
-async function fillSecret({ origin, kind, value, submit }) {
-  if (recording) return "busy";
+async function fillSecret({ origin, kind, value }) {
+  if (recording) return { answer: "busy" };
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!tab || tab.pendingUrl) return "busy";
-  if (!tab.url?.startsWith("https:")) return "wrong_site";
+  if (!tab || tab.pendingUrl) return { answer: "busy" };
+  if (!tab.url?.startsWith("https:")) return { answer: "wrong_site" };
   const { answer, documentId } = await findDocument(tab.id, origin, kind);
-  if (!documentId) return answer;
-  const target = { tabId: tab.id, documentIds: [documentId] };
-  const written = await writeIn(target, origin, kind, value);
-  return written === "filled" && submit ? sendForm(target, origin) : written;
+  if (!documentId) return { answer };
+  const at = { tabId: tab.id, documentId, turn: formTurn };
+  return { answer: await inOne(at, "write", "no_field", origin, kind, value), at };
 }
 
 /** A tab that cannot be read is a yes, except an error page of the browser, which has no field. */
@@ -73,7 +65,9 @@ async function secretShown(tab) {
 }
 
 globalThis.handleSecret = async (method, params) => {
-  if (method === "secret.fill") return { answer: await fillSecret(params) };
+  if (method === "secret.fill") return fillSecret(params);
+  // Also a person who took the control since, and gave it back, ends it.
+  if (method === "secret.send") return { answer: recording || params.at.turn !== formTurn ? "filled" : await inOne(params.at, "send", "filled", params.origin, params.last) };
   if (method === "secret.shown") {
     const tabs = await Promise.all((await chrome.tabs.query({})).map(secretShown));
     return { shown: tabs.includes(true) };

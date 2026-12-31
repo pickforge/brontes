@@ -58,48 +58,19 @@
       return "no_field";
     }
     if (kind !== "user") secrets.push({ node, value });
-    last = { node, value };
     node.dispatchEvent(new Event("input", { bubbles: true }));
     node.dispatchEvent(new Event("change", { bubbles: true }));
+    last = { node, value, kind, form: node.form };
     return "filled";
   }
-  function buttonOf(form) {
-    return [...form.elements].find((node) => ["submit", "image"].includes(node.type) && node.getClientRects().length > 0);
-  }
-  function goesTo(form, button) {
-    return new URL(button?.getAttribute("formaction") || form.getAttribute("action") || location.href, document.baseURI).origin;
-  }
-  function send(form, button, origin) {
-    // True when the page was told to send. A page that sends by script cancels the event, sent or not.
-    // The browser says nothing when another field of the form is empty or wrong and it does not send.
-    let sent = false;
-    const begins = (event) => { sent ||= event.target === form; };
-    // After the page heard it. What the page sends by itself is its own; what the browser would send is looked at again.
-    const leaves = (event) => {
-      if (event.target !== form || event.defaultPrevented) return;
-      const method = button?.getAttribute("formmethod") || form.getAttribute("method") || "get";
-      // A form without "post" would write the secret in the address.
-      if (method.toLowerCase() === "post" && goesTo(form, button) === origin) return;
-      event.preventDefault();
-      sent = false;
-    };
-    addEventListener("submit", begins, true);
-    addEventListener("submit", leaves);
-    HTMLFormElement.prototype.requestSubmit.call(form, button);
-    removeEventListener("submit", begins, true);
-    removeEventListener("submit", leaves);
-    return sent;
-  }
-  /** Sends the form of the field that was just filled, as the Enter key would, and only to that same origin. */
-  async function submit(origin) {
-    const form = last?.node.form;
-    if (!form) return false;
-    // Many pages wake their button only after they heard the field.
-    for (let n = 0; n < 20 && buttonOf(form)?.disabled; n++) await new Promise((resolve) => setTimeout(resolve, 50));
-    const button = buttonOf(form);
-    const same = last.node.isConnected && last.node.form === form && last.node.value === last.value;
-    if (!same || button?.disabled || !here(origin) || goesTo(form, button) !== origin) return false;
-    return send(form, button, origin);
+  const isSame = (one) => Boolean(one) && one.node.isConnected && one.node.value === one.value && one.node.form === one.form;
+  /** Sends what was just filled, as the person would, and only to that same origin. "later": its button is not there yet. */
+  function send(origin, isLast) {
+    if (!isSame(last) || !here(origin)) return "filled";
+    // With no form nobody can tell whether the page sent it by itself: many do with a code, and hide or close the field then.
+    if (!last.form && (last.kind === "code" || !visible(last.node))) return "filled";
+    const sent = globalThis.brontesSend(last.node, origin, isLast);
+    return { undefined: "later", true: "sent", false: "filled" }[sent];
   }
   /** Also a field that the page put in the place of the first one, as "show password" often does. */
   const holding = (value) => [...document.querySelectorAll("input:not([type=hidden]),textarea")].filter((node) => node.value.includes(value));
@@ -114,5 +85,5 @@
     for (const { value } of secrets) for (const node of holding("")) if (bare(node.value) === bare(value)) node.value = "";
   });
   const look = (origin, kind) => ({ here: here(origin), field: Boolean(field(kind)), loading: document.readyState === "loading" });
-  globalThis.brontesSecret = { look, write, submit, shown };
+  globalThis.brontesSecret = { look, write, send, shown };
 })();

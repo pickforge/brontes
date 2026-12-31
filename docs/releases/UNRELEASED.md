@@ -24,7 +24,8 @@
   be read. See [Messages and files between your machines](../peers.md). (#711)
 - `browser secret-fill` lets a password manager write a user name, password or code from stdin
   into the one matching field of a page, only on the exact HTTPS origin. Snapshots and
-  screenshots are refused while the secret is on the page. See
+  screenshots are refused while the secret is on the page. `--submit` also works on pages that
+  have no form around the field. See
   [Let a password manager fill a field](../logged-in-browser.md#let-a-password-manager-fill-a-field).
 - `browser form-look` reads the forms of a page, and `browser form-send` sends one of them once,
   only if nothing in it changed since that look. The page does not hear of it before it leaves. See
