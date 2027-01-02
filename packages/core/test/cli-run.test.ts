@@ -19,6 +19,13 @@ import {
   type EnvLike,
   type EvidenceAction,
 } from "../src/index.js";
+import {
+  hasActiveCliRunForSessionIn,
+  isCliRunPointerAlive,
+  parseCliRunPointer,
+} from "../src/cli-run.js";
+import { DirHandle } from "../src/dir-handle.js";
+import { readProcessStartTicks } from "../src/proc.js";
 import type { ReadProcess } from "../src/session-owner.js";
 
 let root: string;
@@ -383,5 +390,239 @@ describe("CLI run reuse", () => {
     expect(serialB.finalizedExpired.map((r) => r.runId)).toContain(serialA.run.runId);
     expect((await serialA.run.readManifest()).status).toBe("completed");
     expect(a1.run.runId).not.toBe(a2.run.runId);
+  });
+
+  it("validates desktop, session and TTL inputs and reuses desktop display runs", async () => {
+    const ownerEnv: EnvLike = { ...env, T3CODE_THREAD_ID: "thr-validation" };
+    const t0 = new Date("2027-01-02T10:00:00.000Z");
+
+    await expect(
+      beginCliRun(projectDir, { target: { kind: "desktop", display: "bad" } }, ownerEnv),
+    ).rejects.toThrow(/Invalid desktop target display/);
+    await expect(
+      beginCliRun(projectDir, { target: { kind: "session", sessionId: "../bad" } }, ownerEnv),
+    ).rejects.toThrow(/Invalid session id/);
+    await expect(
+      beginCliRun(projectDir, { target: { kind: "desktop", display: ":55" }, idleTtlMs: 0 }, ownerEnv),
+    ).rejects.toThrow(/Invalid CLI run idleTtlMs/);
+    await expect(
+      finalizeCliRunsForSession(projectDir, "../bad", "completed", ownerEnv),
+    ).rejects.toThrow(/Invalid session id/);
+    expect(await finalizeCliRunsForSession(projectDir, "desk-none", "completed", ownerEnv)).toEqual([]);
+
+    const d1 = await beginCliRun(projectDir, { target: { kind: "desktop", display: ":55" }, now: t0 }, ownerEnv);
+    const d2 = await beginCliRun(projectDir, { target: { kind: "desktop", display: ":55" }, now: t0 }, ownerEnv);
+    expect(d2.reused).toBe(true);
+    expect(d2.run.runId).toBe(d1.run.runId);
+  });
+
+  it("resolves interactive shell, non-shell program and T3 ownership edge cases", () => {
+    const procEnv: EnvLike = { ...env };
+    delete procEnv.T3CODE_THREAD_ID;
+
+    // Interactive shell fallback when no agent or other program is in the chain
+    const interactiveShell = resolveCliRunOwner(procEnv, {
+      parentPid: 9000,
+      readProcess: (pid) =>
+        pid === 9000
+          ? { name: "bash", args: ["bash", "--login", "-i"], ppid: 100, startTicks: 200 }
+          : pid === 100
+            ? { name: "kitty", args: ["kitty"], ppid: 1, startTicks: 1 }
+            : undefined,
+    });
+    expect(interactiveShell?.process?.pid).toBe(9000);
+
+    // Non-interactive shell alone cannot prove ownership
+    const nonInteractive = resolveCliRunOwner(procEnv, {
+      parentPid: 9000,
+      readProcess: (pid) =>
+        pid === 9000
+          ? { name: "sh", args: ["sh", "-c", "brontes"], ppid: 100, startTicks: 200 }
+          : pid === 100
+            ? { name: "kitty", args: ["kitty"], ppid: 1, startTicks: 1 }
+            : undefined,
+    });
+    expect(nonInteractive).toBeUndefined();
+
+    // Non-shell program fallback below host
+    const programOwner = resolveCliRunOwner(procEnv, {
+      parentPid: 9000,
+      readProcess: (pid) =>
+        pid === 9000
+          ? { name: "python3", args: ["python3", "runner.py"], ppid: 100, startTicks: 300 }
+          : pid === 100
+            ? { name: "kitty", args: ["kitty"], ppid: 1, startTicks: 1 }
+            : undefined,
+    });
+    expect(programOwner?.process?.pid).toBe(9000);
+
+    // T3 thread directly under t3-code (no agent child) uses thread + T3CODE_HOME without process liveness
+    const t3Direct = resolveCliRunOwner(
+      { ...env, T3CODE_THREAD_ID: "thr-direct", T3CODE_HOME: "/tmp/t3" },
+      {
+        parentPid: 9000,
+        readProcess: (pid) =>
+          pid === 9000
+            ? { name: "t3-code", args: ["t3-code"], ppid: 100, startTicks: 400 }
+            : pid === 100
+              ? { name: "kitty", args: ["kitty"], ppid: 1, startTicks: 1 }
+              : undefined,
+      },
+    );
+    expect(t3Direct).toBeDefined();
+    expect(t3Direct?.process).toBeUndefined();
+
+    // Invalid T3 thread id or unprovable T3 parent fails closed
+    expect(resolveCliRunOwner({ ...env, T3CODE_THREAD_ID: "../invalid" })).toBeUndefined();
+    expect(
+      resolveCliRunOwner(
+        { ...env, T3CODE_THREAD_ID: "thr-orphan" },
+        { parentPid: 9000, readProcess: () => undefined },
+      ),
+    ).toBeUndefined();
+  });
+
+  it("validates CLI pointer parsing and liveness checks", () => {
+    expect(parseCliRunPointer("not-json")).toBeUndefined();
+    expect(parseCliRunPointer("null")).toBeUndefined();
+    expect(parseCliRunPointer(JSON.stringify({ version: 2 }))).toBeUndefined();
+    expect(parseCliRunPointer(JSON.stringify({ version: 1, claim: true }))).toBeUndefined();
+    expect(
+      parseCliRunPointer(JSON.stringify({ version: 1, runId: "../bad", targetHash: "a", ownerKey: "b", evidence: true })),
+    ).toBeUndefined();
+
+    const base = {
+      version: 1,
+      runId: "20270102-run",
+      targetHash: "abcd",
+      ownerKey: "ef01",
+      evidence: true,
+      createdAt: "2027-01-02T10:00:00.000Z",
+      lastUsedAt: "2027-01-02T10:00:00.000Z",
+      idleTtlMs: 60_000,
+      claimPid: process.pid,
+    };
+    expect(parseCliRunPointer(JSON.stringify({ ...base, idleTtlMs: 0 }))).toBeUndefined();
+    expect(parseCliRunPointer(JSON.stringify({ ...base, sessionId: 42 }))).toBeUndefined();
+    expect(parseCliRunPointer(JSON.stringify({ ...base, ownerProcess: { pid: -1, startTicks: 1, pidNamespace: "ns" } }))).toBeUndefined();
+    expect(parseCliRunPointer(JSON.stringify({ ...base, ownerProcess: { pid: 1, startTicks: 1, pidNamespace: "" } }))).toBeUndefined();
+
+    const ns = fs.readlinkSync("/proc/self/ns/pid");
+    const valid = parseCliRunPointer(
+      JSON.stringify({
+        ...base,
+        sessionId: "desk-1",
+        claimStartTicks: 123,
+        ownerProcess: { pid: process.pid, startTicks: (readProcessStartTicks(process.pid) ?? 1) + 999, pidNamespace: ns },
+      }),
+    );
+    expect(valid).toBeDefined();
+    const nowMs = Date.parse("2027-01-02T10:00:30.000Z");
+    // Dead/mismatched startTicks ownerProcess -> not alive
+    expect(isCliRunPointerAlive(valid!, nowMs)).toBe(false);
+    // Invalid lastUsedAt or future clock skew -> not alive
+    expect(isCliRunPointerAlive({ ...valid!, ownerProcess: undefined, lastUsedAt: "invalid" }, nowMs)).toBe(false);
+    expect(isCliRunPointerAlive({ ...valid!, ownerProcess: undefined, lastUsedAt: "2027-01-02T10:05:00.000Z" }, nowMs)).toBe(false);
+    // Matching live process -> alive
+    const liveTicks = readProcessStartTicks(process.pid)!;
+    expect(
+      isCliRunPointerAlive(
+        { ...valid!, ownerProcess: { pid: process.pid, startTicks: liveTicks, pidNamespace: ns } },
+        nowMs,
+      ),
+    ).toBe(true);
+  });
+
+  it("recovers from corrupt, empty, stale-claim, missing-run and mismatched-evidence pointers", async () => {
+    const ownerEnv: EnvLike = { ...env, T3CODE_THREAD_ID: "thr-recovery" };
+    const t0 = new Date("2027-01-02T10:00:00.000Z");
+    const target = { kind: "android" as const, serial: "emulator-5554" };
+
+    const r1 = await beginCliRun(projectDir, { target, now: t0, evidence: true }, ownerEnv);
+    const runsDir = path.join(projectDir, ".picklab", "runs");
+    const ptrName = fs.readdirSync(runsDir).find((n) => n.startsWith(".active-cli-"))!;
+    const ptrPath = path.join(runsDir, ptrName);
+
+    // 1. Corrupt JSON pointer is unlinked and replaced
+    fs.writeFileSync(ptrPath, "{broken");
+    const r2 = await beginCliRun(projectDir, { target, now: t0, evidence: true }, ownerEnv);
+    expect(r2.reused).toBe(false);
+
+    // 2. Stale claim from a dead PID is unlinked and replaced
+    fs.writeFileSync(
+      ptrPath,
+      JSON.stringify({
+        version: 1,
+        claim: true,
+        targetHash: "x",
+        ownerKey: "y",
+        ownerPid: 999_999_999,
+        claimedAt: t0.toISOString(),
+      }),
+    );
+    const r3 = await beginCliRun(projectDir, { target, now: t0, evidence: true }, ownerEnv);
+    expect(r3.reused).toBe(false);
+
+    // 3. Empty pointer file is cleaned up after grace attempts
+    fs.writeFileSync(ptrPath, "");
+    const r4 = await beginCliRun(projectDir, { target, now: t0, evidence: true }, ownerEnv);
+    expect(r4.reused).toBe(false);
+
+    // 4. Evidence mode mismatch rotates and finalizes the previous run
+    const r5 = await beginCliRun(projectDir, { target, now: t0, evidence: false }, ownerEnv);
+    expect(r5.reused).toBe(false);
+    expect((await r4.run.readManifest()).status).toBe("completed");
+
+    // 5. Missing run directory behind pointer recovers cleanly
+    await fs.promises.rm(r5.run.dir, { recursive: true, force: true });
+    const r6 = await beginCliRun(projectDir, { target, now: t0, evidence: true }, ownerEnv);
+    expect(r6.reused).toBe(false);
+    expect(r1.run.runId).not.toBe(r6.run.runId);
+  });
+
+  it("checks active session pointers and claims conservatively", async () => {
+    const ownerEnv: EnvLike = { ...env, T3CODE_THREAD_ID: "thr-active-check" };
+    const t0 = new Date("2027-01-02T10:00:00.000Z");
+    const runsDir = path.join(projectDir, ".picklab", "runs");
+    await fs.promises.mkdir(runsDir, { recursive: true });
+    const rootHandle = await DirHandle.open(runsDir);
+    try {
+      expect(await hasActiveCliRunForSessionIn(rootHandle, "desk-x", t0.getTime())).toBe(false);
+
+      // Live claim for desk-x -> active
+      const claimFile = ".active-cli-claim.json";
+      fs.writeFileSync(
+        path.join(runsDir, claimFile),
+        JSON.stringify({
+          version: 1,
+          claim: true,
+          targetHash: "t",
+          ownerKey: "o",
+          sessionId: "desk-x",
+          ownerPid: process.pid,
+          ownerStartTicks: readProcessStartTicks(process.pid),
+          claimedAt: t0.toISOString(),
+        }),
+      );
+      expect(await hasActiveCliRunForSessionIn(rootHandle, "desk-x", t0.getTime())).toBe(true);
+      expect(await hasActiveCliRunForSessionIn(rootHandle, "desk-other", t0.getTime())).toBe(false);
+
+      // Empty file -> fail closed (active)
+      fs.writeFileSync(path.join(runsDir, claimFile), "");
+      expect(await hasActiveCliRunForSessionIn(rootHandle, "desk-x", t0.getTime())).toBe(true);
+
+      // Corrupt file -> fail closed (active)
+      fs.writeFileSync(path.join(runsDir, claimFile), "{bad");
+      expect(await hasActiveCliRunForSessionIn(rootHandle, "desk-x", t0.getTime())).toBe(true);
+      fs.unlinkSync(path.join(runsDir, claimFile));
+
+      // Finalize cleans up pointer whose run dir was removed
+      const run = await beginCliRun(projectDir, { target: { kind: "session", sessionId: "desk-gone" }, now: t0 }, ownerEnv);
+      await fs.promises.rm(run.run.dir, { recursive: true, force: true });
+      expect(await finalizeCliRunsForSession(projectDir, "desk-gone", "completed", ownerEnv)).toEqual([]);
+      expect(fs.readdirSync(runsDir).filter((n) => n.startsWith(".active-cli-"))).toEqual([]);
+    } finally {
+      await rootHandle.close();
+    }
   });
 });
