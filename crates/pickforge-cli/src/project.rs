@@ -1308,9 +1308,9 @@ fn collect_json_override_next_specs(
     Some(())
 }
 
-fn read_package_json_next_specs(raw: &str) -> Option<Vec<String>> {
-    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let root = value.as_object()?;
+fn read_package_json_next_specs(
+    root: &serde_json::Map<String, serde_json::Value>,
+) -> Option<Vec<String>> {
     let mut specs = Vec::new();
     for section in ["dependencies", "devDependencies"] {
         let Some(entry) = root.get(section).and_then(|deps| deps.as_object()) else {
@@ -1334,7 +1334,7 @@ fn read_package_json_next_specs(raw: &str) -> Option<Vec<String>> {
     {
         specs.push(opt_next.as_str()?.to_owned());
     }
-    let override_specs = read_package_json_override_next_specs(root)?;
+    let override_specs = read_package_json_non_resolution_overrides(root)?;
     specs.extend(override_specs);
     Some(specs)
 }
@@ -1786,14 +1786,18 @@ fn is_pnpm_active_manager(
     }
 }
 
-fn read_package_json_override_next_specs(
+const MAX_WORKSPACE_ANCESTOR_DEPTH: usize = 64;
+
+fn specs_allow_nextjs_16_plus(specs: &[String]) -> bool {
+    specs.iter().all(|spec| is_nextjs_16_or_newer(spec))
+}
+
+fn read_package_json_non_resolution_overrides(
     root: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<Vec<String>> {
     let mut specs = Vec::new();
-    for section in ["overrides", "resolutions"] {
-        if let Some(overrides) = root.get(section) {
-            collect_json_override_next_specs(overrides, &mut specs, 0)?;
-        }
+    if let Some(overrides) = root.get("overrides") {
+        collect_json_override_next_specs(overrides, &mut specs, 0)?;
     }
     if let Some(pnpm_overrides) = root
         .get("pnpm")
@@ -1803,6 +1807,24 @@ fn read_package_json_override_next_specs(
         collect_json_override_next_specs(pnpm_overrides, &mut specs, 0)?;
     }
     Some(specs)
+}
+
+fn package_json_resolutions_allow_nextjs_16_plus(
+    root: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let Some(resolutions) = root.get("resolutions") else {
+        return true;
+    };
+    let mut specs = Vec::new();
+    collect_json_override_next_specs(resolutions, &mut specs, 0)
+        .is_some_and(|()| specs_allow_nextjs_16_plus(&specs))
+}
+
+fn package_json_non_resolution_overrides_allow_nextjs_16_plus(
+    root: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    read_package_json_non_resolution_overrides(root)
+        .is_some_and(|specs| specs_allow_nextjs_16_plus(&specs))
 }
 
 enum PnpmWorkspaceStatus {
@@ -1826,15 +1848,11 @@ fn read_ancestor_package_json_root(
     }
 }
 
-fn ancestor_package_json_owns_any(
+fn package_json_workspaces_own_any(
     dir: &Path,
     root: &serde_json::Map<String, serde_json::Value>,
     members: &[&Path],
-    has_pnpm_file: bool,
 ) -> Result<bool, ()> {
-    if is_pnpm_active_manager(dir, root, has_pnpm_file) {
-        return Ok(false);
-    }
     let Some(patterns) = package_json_workspace_patterns(root) else {
         return Ok(false);
     };
@@ -1849,61 +1867,25 @@ fn ancestor_package_json_owns_any(
     Ok(false)
 }
 
-enum WorkspaceAncestorCheck {
-    Continue,
-    OwnedWorkspaceContinue,
-    AllowStop,
-    Decline,
-}
-
-fn fallback_for_unreadable_ancestor(
-    owned_by_pnpm: bool,
-    missing_file: bool,
-) -> WorkspaceAncestorCheck {
-    if !owned_by_pnpm {
-        WorkspaceAncestorCheck::Continue
-    } else if missing_file {
-        WorkspaceAncestorCheck::AllowStop
-    } else {
-        WorkspaceAncestorCheck::Decline
-    }
-}
-
-fn check_ancestor_package_json(
-    dir: &Path,
-    members: &[&Path],
+fn evaluate_pnpm_candidate(
+    pkg_root: &Result<Option<serde_json::Map<String, serde_json::Value>>, ()>,
     pnpm_status: &PnpmWorkspaceStatus,
-) -> WorkspaceAncestorCheck {
-    let (owned_by_pnpm, has_pnpm_file) = match pnpm_status {
-        PnpmWorkspaceStatus::PresentOwned { .. } => (true, true),
-        PnpmWorkspaceStatus::PresentExcluded => (false, true),
-        PnpmWorkspaceStatus::Missing => (false, false),
-        PnpmWorkspaceStatus::InvalidOrUncertain => return WorkspaceAncestorCheck::Decline,
-    };
-    let root = match read_ancestor_package_json_root(dir) {
-        Ok(Some(root)) => root,
-        Ok(None) => return fallback_for_unreadable_ancestor(owned_by_pnpm, true),
-        Err(()) => return fallback_for_unreadable_ancestor(owned_by_pnpm, false),
-    };
-    let owned_by_ws = if owned_by_pnpm {
-        false
-    } else {
-        match ancestor_package_json_owns_any(dir, &root, members, has_pnpm_file) {
-            Ok(true) => true,
-            Ok(false) => return WorkspaceAncestorCheck::Continue,
-            Err(()) => return WorkspaceAncestorCheck::Decline,
-        }
-    };
-    let Some(specs) = read_package_json_override_next_specs(&root) else {
-        return WorkspaceAncestorCheck::Decline;
-    };
-    if !specs.iter().all(|spec| is_nextjs_16_or_newer(spec)) {
-        return WorkspaceAncestorCheck::Decline;
-    }
-    if owned_by_ws {
-        WorkspaceAncestorCheck::OwnedWorkspaceContinue
-    } else {
-        WorkspaceAncestorCheck::AllowStop
+) -> Option<bool> {
+    match pnpm_status {
+        PnpmWorkspaceStatus::Missing | PnpmWorkspaceStatus::PresentExcluded => None,
+        PnpmWorkspaceStatus::InvalidOrUncertain
+        | PnpmWorkspaceStatus::PresentOwned {
+            allows_nextjs_16_plus: false,
+        } => Some(false),
+        PnpmWorkspaceStatus::PresentOwned {
+            allows_nextjs_16_plus: true,
+        } => match pkg_root {
+            Ok(Some(root)) => Some(package_json_non_resolution_overrides_allow_nextjs_16_plus(
+                root,
+            )),
+            Ok(None) => Some(true),
+            Err(()) => Some(false),
+        },
     }
 }
 
@@ -1941,48 +1923,171 @@ fn check_pnpm_workspace_file(dir: &Path, rel: &Path, is_root: bool) -> PnpmWorks
     }
 }
 
-fn check_workspace_ancestor(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkspaceManager {
+    Yarn,
+    Npm,
+    Bun,
+    Pnpm,
+    Other,
+    Unknown,
+}
+
+fn workspace_manager_kind(
     dir: &Path,
+    root: &serde_json::Map<String, serde_json::Value>,
+) -> WorkspaceManager {
+    match declared_package_manager(root) {
+        Some("yarn") => WorkspaceManager::Yarn,
+        Some("npm") => WorkspaceManager::Npm,
+        Some("bun") => WorkspaceManager::Bun,
+        Some("pnpm") => WorkspaceManager::Pnpm,
+        Some(_) => WorkspaceManager::Other,
+        None => {
+            if dir.join("yarn.lock").exists() {
+                WorkspaceManager::Yarn
+            } else if dir.join("package-lock.json").exists() {
+                WorkspaceManager::Npm
+            } else if dir.join("bun.lock").exists() || dir.join("bun.lockb").exists() {
+                WorkspaceManager::Bun
+            } else {
+                WorkspaceManager::Unknown
+            }
+        }
+    }
+}
+
+struct PkgWorkspaceState {
+    overrides_allow: bool,
+    resolutions_allow: bool,
+    manager: WorkspaceManager,
+}
+
+struct WorkspaceScanState<'a> {
+    ws_members: Vec<&'a Path>,
+    outermost_pkg_ws: Option<PkgWorkspaceState>,
+    self_pnpm_allows: Option<bool>,
+    self_pnpm_is_confirmed: bool,
+    nearest_ancestor_pnpm_allows: Option<bool>,
+    nearest_ancestor_pnpm_is_confirmed: bool,
+}
+
+fn record_pkg_workspace(
+    state: &mut WorkspaceScanState<'_>,
+    dir: &Path,
+    root: &serde_json::Map<String, serde_json::Value>,
+) {
+    let overrides_allow = package_json_non_resolution_overrides_allow_nextjs_16_plus(root);
+    let resolutions_allow = package_json_resolutions_allow_nextjs_16_plus(root);
+    let manager = workspace_manager_kind(dir, root);
+    let next = match state.outermost_pkg_ws.as_ref() {
+        None => PkgWorkspaceState {
+            overrides_allow,
+            resolutions_allow,
+            manager,
+        },
+        Some(prev) => {
+            let outer_replaces_yarn_resolutions =
+                matches!(manager, WorkspaceManager::Yarn | WorkspaceManager::Unknown)
+                    && matches!(
+                        prev.manager,
+                        WorkspaceManager::Yarn | WorkspaceManager::Unknown
+                    );
+            PkgWorkspaceState {
+                overrides_allow: prev.overrides_allow && overrides_allow,
+                resolutions_allow: if outer_replaces_yarn_resolutions {
+                    resolutions_allow
+                } else {
+                    prev.resolutions_allow && resolutions_allow
+                },
+                manager,
+            }
+        }
+    };
+    state.outermost_pkg_ws = Some(next);
+}
+
+fn step_workspace_ancestor<'a>(
+    state: &mut WorkspaceScanState<'a>,
+    dir: &'a Path,
     project_dir: &Path,
-    members: &[&Path],
     depth: usize,
-) -> WorkspaceAncestorCheck {
+) -> Result<(), ()> {
     let rel = project_dir
         .strip_prefix(dir)
         .unwrap_or_else(|_| Path::new(""));
     let has_pnpm_file = std::fs::symlink_metadata(dir.join("pnpm-workspace.yaml")).is_ok();
     let pkg_root = read_ancestor_package_json_root(dir);
-    let pnpm_active = match &pkg_root {
+    let declared_pm = match &pkg_root {
+        Ok(Some(root)) => declared_package_manager(root),
+        _ => None,
+    };
+    let pnpm_active_locally = match &pkg_root {
         Ok(Some(root)) => is_pnpm_active_manager(dir, root, has_pnpm_file),
         _ => has_pnpm_file,
     };
-    let pnpm_status = if pnpm_active {
-        check_pnpm_workspace_file(dir, rel, depth == 0)
-    } else {
-        PnpmWorkspaceStatus::Missing
-    };
-    match pnpm_status {
-        PnpmWorkspaceStatus::InvalidOrUncertain
-        | PnpmWorkspaceStatus::PresentOwned {
-            allows_nextjs_16_plus: false,
-        } => return WorkspaceAncestorCheck::Decline,
-        _ if depth == 0 => return WorkspaceAncestorCheck::Continue,
-        _ => {}
-    }
-    check_ancestor_package_json(dir, members, &pnpm_status)
-}
-
-fn pnpm_overrides_allow_nextjs_16_plus(project_dir: &Path) -> bool {
-    let mut owned_members: Vec<&Path> = vec![project_dir];
-    for (depth, dir) in project_dir.ancestors().take(8).enumerate() {
-        match check_workspace_ancestor(dir, project_dir, &owned_members, depth) {
-            WorkspaceAncestorCheck::Continue => {}
-            WorkspaceAncestorCheck::OwnedWorkspaceContinue => owned_members.push(dir),
-            WorkspaceAncestorCheck::AllowStop => return true,
-            WorkspaceAncestorCheck::Decline => return false,
+    if pnpm_active_locally {
+        let pnpm_confirmed = declared_pm == Some("pnpm") || dir.join("pnpm-lock.yaml").exists();
+        if depth == 0 {
+            let pnpm_status = check_pnpm_workspace_file(dir, rel, true);
+            state.self_pnpm_allows = evaluate_pnpm_candidate(&pkg_root, &pnpm_status);
+            state.self_pnpm_is_confirmed = pnpm_confirmed;
+        } else if state.nearest_ancestor_pnpm_allows.is_none() {
+            let pnpm_status = check_pnpm_workspace_file(dir, rel, false);
+            if let Some(allows) = evaluate_pnpm_candidate(&pkg_root, &pnpm_status) {
+                state.nearest_ancestor_pnpm_allows = Some(allows);
+                state.nearest_ancestor_pnpm_is_confirmed = pnpm_confirmed;
+            }
         }
     }
-    true
+    if depth == 0 || declared_pm == Some("pnpm") {
+        return Ok(());
+    }
+    let root = match &pkg_root {
+        Ok(Some(root)) => root,
+        Ok(None) => return Ok(()),
+        Err(()) => return Err(()),
+    };
+    if !package_json_workspaces_own_any(dir, root, &state.ws_members)? {
+        return Ok(());
+    }
+    state.ws_members.push(dir);
+    if !pnpm_active_locally {
+        record_pkg_workspace(state, dir, root);
+    }
+    Ok(())
+}
+
+fn workspace_overrides_allow_nextjs_16_plus_with_limit(
+    project_dir: &Path,
+    project_root: &serde_json::Map<String, serde_json::Value>,
+    max_depth: usize,
+) -> bool {
+    let mut state = WorkspaceScanState {
+        ws_members: vec![project_dir],
+        outermost_pkg_ws: None,
+        self_pnpm_allows: None,
+        self_pnpm_is_confirmed: false,
+        nearest_ancestor_pnpm_allows: None,
+        nearest_ancestor_pnpm_is_confirmed: false,
+    };
+    for (depth, dir) in project_dir.ancestors().enumerate() {
+        if depth >= max_depth {
+            return false;
+        }
+        if step_workspace_ancestor(&mut state, dir, project_dir, depth).is_err() {
+            return false;
+        }
+    }
+    let confirmed_pnpm_allows = (!state.nearest_ancestor_pnpm_is_confirmed
+        || state.nearest_ancestor_pnpm_allows.unwrap_or(true))
+        && (!state.self_pnpm_is_confirmed || state.self_pnpm_allows.unwrap_or(true));
+    if let Some(ws) = state.outermost_pkg_ws {
+        return ws.overrides_allow && ws.resolutions_allow && confirmed_pnpm_allows;
+    }
+    state.nearest_ancestor_pnpm_allows.unwrap_or(true)
+        && state.self_pnpm_allows.unwrap_or(true)
+        && package_json_resolutions_allow_nextjs_16_plus(project_root)
 }
 
 /// Cautiously detect a Next.js 16+ project at `project_dir` by reading
@@ -1994,13 +2099,21 @@ pub fn detect_nextjs(project_dir: &Path) -> bool {
     let Some(text) = read_bounded_utf8_file(&pkg_path, PACKAGE_JSON_MAX_BYTES) else {
         return false;
     };
-    let Some(specs) = read_package_json_next_specs(&text) else {
+    let Ok(serde_json::Value::Object(root)) = serde_json::from_str::<serde_json::Value>(&text)
+    else {
         return false;
     };
-    if !specs.iter().all(|spec| is_nextjs_16_or_newer(spec)) {
+    let Some(specs) = read_package_json_next_specs(&root) else {
+        return false;
+    };
+    if !specs_allow_nextjs_16_plus(&specs) {
         return false;
     }
-    pnpm_overrides_allow_nextjs_16_plus(project_dir)
+    workspace_overrides_allow_nextjs_16_plus_with_limit(
+        project_dir,
+        &root,
+        MAX_WORKSPACE_ANCESTOR_DEPTH,
+    )
 }
 
 fn root_frameworks(project_dir: &Path) -> Result<Vec<Framework>, FrameworkError> {
@@ -2405,7 +2518,10 @@ mod nextjs_override_tests {
         .unwrap();
         assert!(!detect_nextjs(&app));
         assert!(!detect_nextjs(root.path()));
+    }
 
+    #[test]
+    fn nested_yarn_workspace_layouts_and_resolutions() {
         // Nested Yarn workspace (root -> groups/shop -> groups/shop/apps/web) applies root resolutions.
         let nested_root = tempfile::tempdir().unwrap();
         let nested_group = nested_root.path().join("groups/shop");
@@ -2427,5 +2543,170 @@ mod nextjs_override_tests {
         )
         .unwrap();
         assert!(!detect_nextjs(&nested_web));
+
+        // Case 1 (#594): stale pnpm-workspace.yaml in an intermediate Yarn workspace must not stop
+        // the ancestor walk before reaching the Yarn root that pins Next.js 15.
+        std::fs::write(
+            nested_group.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&nested_web));
+        std::fs::remove_file(nested_group.join("pnpm-workspace.yaml")).unwrap();
+
+        // Case 2 (#594): deep ancestor layouts past eight levels still reach the owning root glob,
+        // and hitting the ancestor depth limit declines auto-detection instead of assuming safe.
+        let deep_root = tempfile::tempdir().unwrap();
+        let deep_web = deep_root.path().join("projects/a/b/c/d/e/f/g/h/web");
+        std::fs::create_dir_all(&deep_web).unwrap();
+        std::fs::write(
+            deep_root.path().join("package.json"),
+            r#"{"name":"deep-root","packageManager":"yarn@4.9.2","workspaces":["projects/**/web"],"resolutions":{"next":"15.5.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            deep_web.join("package.json"),
+            r#"{"name":"deep-web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&deep_web));
+        std::fs::write(
+            deep_root.path().join("package.json"),
+            r#"{"name":"deep-root","packageManager":"yarn@4.9.2","workspaces":["projects/**/web"]}"#,
+        )
+        .unwrap();
+        assert!(detect_nextjs(&deep_web));
+        let deep_pkg: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(r#"{"name":"deep-web","dependencies":{"next":"16.5.1"}}"#)
+                .unwrap();
+        assert!(!super::workspace_overrides_allow_nextjs_16_plus_with_limit(
+            &deep_web, &deep_pkg, 4
+        ));
+
+        // Case 3 (#594): resolutions in an intermediate Yarn member manifest are ignored by Yarn,
+        // so only the owning Yarn root's resolutions affect Next.js 16+ detection.
+        std::fs::write(
+            nested_root.path().join("package.json"),
+            r#"{"name":"root","packageManager":"yarn@4.9.2","workspaces":["groups/*"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            nested_group.join("package.json"),
+            r#"{"name":"shop","workspaces":["apps/*"],"resolutions":{"next":"15.5.0"}}"#,
+        )
+        .unwrap();
+        assert!(detect_nextjs(&nested_web));
+    }
+
+    #[test]
+    fn workspace_manager_precedence_and_corrupt_ancestor_fail_closed() {
+        // Stale pnpm-workspace.yaml on the app itself must not hide an enclosing pnpm root pin.
+        let pnpm_root = tempfile::tempdir().unwrap();
+        let pnpm_app = pnpm_root.path().join("apps/web");
+        std::fs::create_dir_all(&pnpm_app).unwrap();
+        std::fs::write(
+            pnpm_root.path().join("package.json"),
+            r#"{"name":"ws","packageManager":"pnpm@10.34.7"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pnpm_root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pnpm_app.join("package.json"),
+            r#"{"name":"web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pnpm_app.join("pnpm-workspace.yaml"),
+            "onlyBuiltDependencies: []\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&pnpm_app));
+
+        // An outer npm workspace must not erase an inner Yarn workspace's Next.js 15 resolution.
+        let mixed_root = tempfile::tempdir().unwrap();
+        let yarn_group = mixed_root.path().join("groups/shop");
+        let mixed_web = yarn_group.join("apps/web");
+        std::fs::create_dir_all(&mixed_web).unwrap();
+        std::fs::write(
+            mixed_root.path().join("package.json"),
+            r#"{"name":"outer","packageManager":"npm@10.9.0","workspaces":["groups/*"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            yarn_group.join("package.json"),
+            r#"{"name":"shop","packageManager":"yarn@4.9.2","workspaces":["apps/*"],"resolutions":{"next":"15.5.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            mixed_web.join("package.json"),
+            r#"{"name":"web","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&mixed_web));
+
+        // A corrupt ancestor package.json fails closed instead of silently breaking the walk.
+        std::fs::write(yarn_group.join("package.json"), "{broken json").unwrap();
+        assert!(!detect_nextjs(&mixed_web));
+
+        // A declared pnpm root must not ignore an inner Yarn workspace's Next.js 15 resolution.
+        std::fs::write(
+            mixed_root.path().join("package.json"),
+            r#"{"name":"outer","packageManager":"pnpm@10.34.7"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            mixed_root.path().join("pnpm-workspace.yaml"),
+            "packages:\n  - 'groups/**/apps/*'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            yarn_group.join("package.json"),
+            r#"{"name":"shop","packageManager":"yarn@4.9.2","workspaces":["apps/*"],"resolutions":{"next":"15.5.0"}}"#,
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&mixed_web));
+
+        // An outer npm workspace must not discard a veto from an inner pnpm root backed by pnpm-lock.yaml.
+        std::fs::remove_file(mixed_root.path().join("pnpm-workspace.yaml")).unwrap();
+        std::fs::write(
+            mixed_root.path().join("package.json"),
+            r#"{"name":"outer","packageManager":"npm@10.9.0","workspaces":["groups/*"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            yarn_group.join("package.json"),
+            r#"{"name":"shop","workspaces":["apps/*"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            yarn_group.join("pnpm-lock.yaml"),
+            "lockfileVersion: '9.0'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            yarn_group.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\noverrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&mixed_web));
+
+        // An outer npm workspace must not discard a veto from a self-declared pnpm app.
+        std::fs::remove_file(yarn_group.join("pnpm-lock.yaml")).unwrap();
+        std::fs::remove_file(yarn_group.join("pnpm-workspace.yaml")).unwrap();
+        std::fs::write(
+            mixed_web.join("package.json"),
+            r#"{"name":"web","packageManager":"pnpm@10.34.7","dependencies":{"next":"16.5.1"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            mixed_web.join("pnpm-workspace.yaml"),
+            "overrides:\n  next: '15.5.0'\n",
+        )
+        .unwrap();
+        assert!(!detect_nextjs(&mixed_web));
     }
 }
