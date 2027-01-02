@@ -872,7 +872,8 @@ Item {
                 textFormat: Text.PlainText
                 text: chinChip.labelStr
                 color: (root.isActing && root.actionOk !== false) ? root.brandMint : root.brandInk
-                font.family: "Geist Mono"
+                font.family: "Geist"
+                font.features: ({ "tnum": 1 })
                 font.pixelSize: 10
                 font.weight: Font.Medium
               }
