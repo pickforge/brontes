@@ -1,5 +1,5 @@
-//! Floating controls and software drawing. Geist and Geist Mono use
-//! assets/OFL.txt. GFS Didot uses ui/OFL-Didot.txt.
+//! Floating controls and software drawing. Geist uses assets/OFL.txt.
+//! GFS Didot uses ui/OFL-Didot.txt.
 pub(crate) mod cursor;
 pub mod mobile_cursor;
 pub(crate) mod radar;
@@ -276,8 +276,8 @@ struct Run {
 /// embedded font; characters it lacks come from host fonts.
 pub struct Text {
     font: FontRef<'static>,
-    mono: FontRef<'static>,
     didot: FontRef<'static>,
+    tabular: bool,
     fallback: Fallback,
     scale: ScaleContext,
     shape: ShapeContext,
@@ -402,10 +402,9 @@ impl Text {
     pub fn new() -> Self {
         Self {
             font: load_font().expect("the embedded font is valid"),
-            mono: FontRef::from_index(include_bytes!("ui/GeistMono-Medium.ttf"), 0)
-                .expect("embedded Geist Mono"),
             didot: FontRef::from_index(include_bytes!("ui/GFSDidot-Regular.ttf"), 0)
                 .expect("embedded GFS Didot"),
+            tabular: false,
             fallback: Fallback::default(),
             scale: ScaleContext::new(),
             shape: ShapeContext::new(),
@@ -417,6 +416,13 @@ impl Text {
         let original = std::mem::replace(&mut self.font, font);
         let result = draw(self);
         self.font = original;
+        result
+    }
+
+    fn with_tabular<T>(&mut self, tabular: bool, draw: impl FnOnce(&mut Self) -> T) -> T {
+        let original = std::mem::replace(&mut self.tabular, tabular);
+        let result = draw(self);
+        self.tabular = original;
         result
     }
 
@@ -519,13 +525,16 @@ impl Text {
             Direction::LeftToRight
         };
         let font = self.font(run.font);
-        let mut shaper = self
+        let mut builder = self
             .shape
             .builder(font)
             .script(run.script)
             .direction(direction)
-            .size(px)
-            .build();
+            .size(px);
+        if self.tabular {
+            builder = builder.features(&[("tnum", 1)]);
+        }
+        let mut shaper = builder.build();
         shaper.add_str(&text[run.range.clone()]);
         let mut clusters = Vec::new();
         shaper.shape_with(|cluster| {
@@ -1037,15 +1046,12 @@ impl Nameplate {
         if room < m.px(32.0) {
             return None;
         }
-        let font = if human { text.mono } else { text.didot };
-        let (title, tw) = fit_face(
-            text,
-            font,
-            title,
-            m.px(if human { 12.0 } else { 17.0 }),
-            room,
-        );
-        let (detail, dw) = fit_face(text, text.mono, &detail, m.px(10.0), room);
+        let (title, tw) = if human {
+            fit_tabular(text, title, m.px(12.0), room)
+        } else {
+            fit_face(text, text.didot, title, m.px(17.0), room)
+        };
+        let (detail, dw) = fit_tabular(text, &detail, m.px(10.0), room);
         let rect = Rect::new(area.x, area.y, tw.max(dw).ceil() as u32 + inset, area.h);
         Some(Self {
             rect,
@@ -1063,21 +1069,32 @@ impl Nameplate {
         let crop = Rect::new(r.x + m.round(9.0) as i32, cy - size as i32 / 2, size, size);
         radar::badge(canvas, crop);
         let x = crop.right() as f32 + m.px(6.0);
-        let font = if self.human { text.mono } else { text.didot };
-        let px = m.px(if self.human { 12.0 } else { 17.0 });
-        text.with_face(font, |t| {
-            t.draw(
-                canvas,
-                &self.title,
-                x,
-                cy as f32 - m.px(7.0),
-                px,
-                palette::TEXT,
-            )
-        });
+        if self.human {
+            text.with_tabular(true, |t| {
+                t.draw(
+                    canvas,
+                    &self.title,
+                    x,
+                    cy as f32 - m.px(7.0),
+                    m.px(12.0),
+                    palette::TEXT,
+                )
+            });
+        } else {
+            text.with_face(text.didot, |t| {
+                t.draw(
+                    canvas,
+                    &self.title,
+                    x,
+                    cy as f32 - m.px(7.0),
+                    m.px(17.0),
+                    palette::TEXT,
+                )
+            });
+        }
         let time = elapsed.map(|s| format!("{:02}:{:02}", s / 60, s % 60));
         let detail = time.as_deref().unwrap_or(&self.detail);
-        text.with_face(text.mono, |t| {
+        text.with_tabular(true, |t| {
             t.draw(
                 canvas,
                 detail,
@@ -1098,6 +1115,14 @@ fn fit_face(
     room: f32,
 ) -> (String, f32) {
     text.with_face(font, |t| {
+        let line = fit_line(line, room, |s| t.width(s, px));
+        let w = t.width(&line, px);
+        (line, w)
+    })
+}
+
+fn fit_tabular(text: &mut Text, line: &str, px: f32, room: f32) -> (String, f32) {
+    text.with_tabular(true, |t| {
         let line = fit_line(line, room, |s| t.width(s, px));
         let w = t.width(&line, px);
         (line, w)
@@ -2204,7 +2229,8 @@ fn layout_stack_badge(
     let px = metrics.small_font_px();
     let badge_h = metrics.round(18.0).min(rect.h.saturating_sub(6));
     let badge_pad = metrics.px(6.0);
-    let badge_w = (text.width(&label, px) + 2.0 * badge_pad).ceil() as u32;
+    let badge_w =
+        (text.with_tabular(true, |t| t.width(&label, px)) + 2.0 * badge_pad).ceil() as u32;
     let bx = right_limit.floor() as i32 - badge_w as i32;
     // Drop the badge before squeezing out the status dot and a minimal title.
     if (bx as f32) < left + metrics.px(36.0) + gap {
@@ -2249,17 +2275,19 @@ fn draw_stack_badge(
         outline_alpha,
     );
     let px = metrics.small_font_px();
-    let w = text.width(&badge.text, px);
     let cx = badge.rect.x as f32 + badge.rect.w as f32 / 2.0;
     let cy = badge.rect.y as f32 + badge.rect.h as f32 / 2.0;
-    text.draw(
-        canvas,
-        &badge.text,
-        (cx - w / 2.0).round(),
-        cy,
-        px,
-        palette::TEXT,
-    );
+    text.with_tabular(true, |t| {
+        let w = t.width(&badge.text, px);
+        t.draw(
+            canvas,
+            &badge.text,
+            (cx - w / 2.0).round(),
+            cy,
+            px,
+            palette::TEXT,
+        );
+    });
 }
 
 fn draw_strip_button(
@@ -2392,7 +2420,7 @@ impl TitleStrip {
         let (caption, width) = if room < m.round(24.0) || label.is_empty() {
             (String::new(), 0.0)
         } else {
-            fit_face(text, text.mono, &label, m.small_font_px(), room as f32)
+            fit_tabular(text, &label, m.small_font_px(), room as f32)
         };
         let rect = if hidden {
             Rect::new(area.x, area.y, area.w, h)
@@ -2460,7 +2488,7 @@ impl TitleStrip {
         } else {
             palette::MUTED
         };
-        text.with_face(text.mono, |t| {
+        text.with_tabular(true, |t| {
             t.draw(
                 canvas,
                 &self.caption,
@@ -2993,9 +3021,7 @@ mod tests {
         let caption_end = |strip: &TitleStrip, text: &mut Text| {
             strip.rect.x as f32
                 + metrics.px(26.0)
-                + text.with_face(text.mono, |t| {
-                    t.width(&strip.caption, metrics.small_font_px())
-                })
+                + text.with_tabular(true, |t| t.width(&strip.caption, metrics.small_font_px()))
         };
         assert!(caption_end(&visible, &mut text) < btn_rect.x as f32);
 
@@ -3125,6 +3151,28 @@ mod tests {
             ((dot_px >> 16) & 0xff) > (dot_px & 0xff) + 100,
             "expected ember dot: {dot_px:06x}"
         );
+    }
+
+    #[test]
+    fn tabular_figures_give_equal_digit_widths() {
+        let mut text = Text::new();
+        let px = 12.0;
+        let tabular_widths: Vec<f32> = ('0'..='9')
+            .map(|d| {
+                let s = d.to_string();
+                text.with_tabular(true, |t| t.width(&s, px))
+            })
+            .collect();
+        for (digit, &w) in ('0'..='9').zip(&tabular_widths) {
+            assert_eq!(
+                w, tabular_widths[0],
+                "tabular digit {digit} width {w} != digit 0 width {}",
+                tabular_widths[0]
+            );
+        }
+        let narrow = text.with_tabular(true, |t| t.width("11:11", px));
+        let wide = text.with_tabular(true, |t| t.width("88:88", px));
+        assert_eq!(narrow, wide, "tabular timestamps should have equal width");
     }
 
     #[test]

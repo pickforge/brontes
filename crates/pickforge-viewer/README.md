@@ -18,7 +18,7 @@ contain no window code and test against a bare Xvfb. On Linux,
 skip if Xvfb is absent unless `PICKFORGE_REQUIRE_XVFB=1` is set. Set
 `PICKFORGE_VIEWER_SCREENSHOTS=<dir>` to save PNG captures of the viewer window.
 
-The binary embeds Geist Medium and Geist Mono Medium (`assets/OFL.txt`) and GFS Didot
+The binary embeds Geist Medium (`assets/OFL.txt`) and GFS Didot
 (`src/ui/OFL-Didot.txt`), all under SIL OFL 1.1. Characters absent from Geist (such as CJK
 or Arabic) fall back to the first matching host font, scanned lazily on first use. Colors
 follow the Pickforge design tokens.
