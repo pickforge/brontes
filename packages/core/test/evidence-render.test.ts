@@ -148,6 +148,28 @@ describe("evidence report desktop video", () => {
     const report = renderRunReport(evidenceManifest(), "/tmp/evidence", records).join("\n");
     expect(report).toContain("- Video: videos/a.mp4 (the duration cap (30 s) ended it)");
   });
+
+  it("lists the video as an omitted attachment without a relative link in the share report", async () => {
+    const run = await createRun(projectDir, "video-share", {
+      evidence: true,
+      now: new Date("2026-07-13T12:00:00.000Z"),
+    });
+    fs.mkdirSync(path.join(run.dir, "videos"), { recursive: true });
+    fs.writeFileSync(path.join(run.dir, "videos", "a.mp4"), Buffer.from("mp4-bytes"));
+    await appendAction(run, action({
+      actionId: "v1",
+      tool: "desktop_record_stop",
+      artifacts: ["videos/a.mp4"],
+      video: { path: "videos/a.mp4", endedBy: "request", maxSeconds: 30, maxBytes: 5 * 1024 * 1024, bytes: 9 },
+    }));
+    await writeEvidenceReport(run);
+    const local = fs.readFileSync(path.join(run.dir, EVIDENCE_REPORT), "utf8");
+    const share = fs.readFileSync(path.join(run.dir, EVIDENCE_SHARE_REPORT), "utf8");
+    expect(local).toContain('href="videos/a.mp4"');
+    expect(share).not.toContain('href="videos/a.mp4"');
+    expect(share).toContain("videos/a.mp4 (not included in standalone share report)");
+    expect(share).toContain("<li>videos/a.mp4: Video attachment not embedded in standalone share report</li>");
+  });
 });
 
 describe("writeEvidenceReport", () => {

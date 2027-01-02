@@ -222,3 +222,92 @@ it("stores a video that would pass the run budget in a one-shot run, with a warn
   expect(second.warnings).toEqual([expect.stringMatching(/does not fit the remaining 100 MiB evidence budget/)]);
   expect(await core.readActions(second.runDir)).toContainEqual(expect.objectContaining({ status: "ok", artifacts: [path.relative(second.runDir, second.path)] }));
 });
+
+it("fails start clearly and preserves the video when stop lands during the startup check", async () => {
+  const dir = path.join(core.sessionDataDir(sessionId, env), "recording");
+  const state = path.join(dir, "recording.json");
+  const video = path.join(dir, "video.mp4");
+  const starting = startDesktopRecording({ sessionId, env });
+  await vi.waitFor(() => {
+    expect(fs.existsSync(state)).toBe(true);
+    expect(fs.existsSync(video) && fs.statSync(video).size > 0).toBe(true);
+  }, { timeout: 2_000, interval: 10 });
+  const pid = recorderPid();
+  const [startResult, stopResult] = await Promise.allSettled([starting, stop()]);
+  expect(startResult.status).toBe("rejected");
+  expect(startResult.status === "rejected" ? String(startResult.reason) : "").toMatch(/stopped during startup/);
+  expect(stopResult.status).toBe("fulfilled");
+  if (stopResult.status === "fulfilled") {
+    expect(stopResult.value.endedBy).toBe("request");
+    expect(fs.statSync(stopResult.value.path).size).toBe(1024);
+  }
+  expect(core.isPidAlive(pid)).toBe(false);
+});
+
+it("republishes the report with the video when teardown finalizes the run mid-stop", async () => {
+  await startDesktopRecording({ sessionId, env });
+  // Ensure the session's active evidence run already exists before stop and teardown race.
+  const { run } = await core.beginEvidenceRun(root, sessionId, { slug: "computer-use" }, env);
+  const copyFile = fs.promises.copyFile.bind(fs.promises);
+  const copySpy = vi.spyOn(fs.promises, "copyFile").mockImplementationOnce(async (src, dest) => {
+    // Teardown finalizes the run and writes its initial report before stop appends the video action.
+    await core.destroySessionRecord(sessionId, env);
+    expect(fs.readFileSync(path.join(run.dir, core.EVIDENCE_REPORT), "utf8")).not.toContain("videos/");
+    return copyFile(src, dest);
+  });
+  try {
+    const stopped = await stop();
+    const relative = path.relative(stopped.runDir, stopped.path);
+    expect(stopped.runDir).toBe(run.dir);
+    const report = fs.readFileSync(path.join(stopped.runDir, core.EVIDENCE_REPORT), "utf8");
+    expect(report).toContain(`href="${relative}"`);
+    const share = fs.readFileSync(path.join(stopped.runDir, core.EVIDENCE_SHARE_REPORT), "utf8");
+    expect(share).not.toContain(`href="${relative}"`);
+    expect(share).toContain(`${relative}: Video attachment not embedded in standalone share report`);
+  } finally {
+    copySpy.mockRestore();
+  }
+});
+
+it("preserves a restored recording for retry when stop fails during the startup check", async () => {
+  const dir = path.join(core.sessionDataDir(sessionId, env), "recording");
+  const state = path.join(dir, "recording.json");
+  const video = path.join(dir, "video.mp4");
+  const starting = startDesktopRecording({ sessionId, env });
+  await vi.waitFor(() => {
+    expect(fs.existsSync(state)).toBe(true);
+    expect(fs.existsSync(video) && fs.statSync(video).size > 0).toBe(true);
+  }, { timeout: 2_000, interval: 10 });
+  const copySpy = vi.spyOn(fs.promises, "copyFile").mockRejectedValueOnce(new Error("disk full"));
+  try {
+    const [startResult, stopResult] = await Promise.allSettled([starting, stop()]);
+    expect(startResult.status).toBe("rejected");
+    expect(startResult.status === "rejected" ? String(startResult.reason) : "").toMatch(/stopped during startup/);
+    expect(stopResult.status).toBe("rejected");
+    expect(stopResult.status === "rejected" ? String(stopResult.reason) : "").toMatch(/it is kept, so stop again to retry/);
+  } finally {
+    copySpy.mockRestore();
+  }
+  const retried = await stop();
+  expect(retried.endedBy).toBe("request");
+  expect(fs.statSync(retried.path).size).toBe(1024);
+});
+
+it("finalizes and publishes a newly created run if the session ends mid-stop", async () => {
+  await startDesktopRecording({ sessionId, env });
+  const copyFile = fs.promises.copyFile.bind(fs.promises);
+  const copySpy = vi.spyOn(fs.promises, "copyFile").mockImplementationOnce(async (src, dest) => {
+    // Session ends after stop created a fresh evidence run (no prior run existed).
+    await core.destroySessionRecord(sessionId, env, "completed");
+    return copyFile(src, dest);
+  });
+  try {
+    const stopped = await stop();
+    const manifest = JSON.parse(fs.readFileSync(path.join(stopped.runDir, "manifest.json"), "utf8")) as core.RunManifest;
+    expect(manifest.status).toBe("completed");
+    const relative = path.relative(stopped.runDir, stopped.path);
+    expect(fs.readFileSync(path.join(stopped.runDir, core.EVIDENCE_REPORT), "utf8")).toContain(`href="${relative}"`);
+  } finally {
+    copySpy.mockRestore();
+  }
+});

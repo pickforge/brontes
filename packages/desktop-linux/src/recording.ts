@@ -9,6 +9,7 @@ import {
   createRun,
   EVIDENCE_MAX_BYTES,
   EVIDENCE_MAX_LINE_BYTES,
+  finalizeActiveEvidenceRun,
   getSession,
   identityIsAlive,
   isEvidenceEnabled,
@@ -29,6 +30,7 @@ import {
   type EvidenceAction,
   type EvidenceVideoEnd,
   type OwnedDaemonHandle,
+  type RunHandle,
 } from "@pickforge/lab-core";
 import { parseDisplayNumber } from "./display.js";
 import { findOnPath, mayExist, sleep } from "./util.js";
@@ -47,6 +49,7 @@ const CURSOR_RECORDING_FPS = 30;
 const STARTUP_CHECK_MS = 500;
 const ENCODER_EXIT_MS = 3_000;
 const STATE_FILE = "recording.json";
+const STOPPING_FILE = ".stopping";
 const VIDEO_FILE = "video.mp4";
 const LOG_NAME = "ffmpeg";
 const LOG_TAIL_BYTES = 2_000;
@@ -193,6 +196,80 @@ function writeState(dir: string, state: RecordingState): Promise<void> {
   return writeFileAtomic(path.join(dir, STATE_FILE), `${JSON.stringify(state)}\n`);
 }
 
+class StoppedDuringStartupError extends Error {
+  constructor(sessionId: string) {
+    super(`Recording of session ${sessionId} was stopped during startup`);
+  }
+}
+
+async function sameRecordingDir(dir: string, expected: fs.Stats): Promise<boolean> {
+  try {
+    const current = await fs.promises.lstat(dir);
+    return current.isDirectory() && current.dev === expected.dev && current.ino === expected.ino;
+  } catch {
+    return false;
+  }
+}
+
+async function isStopInProgress(dir: string, expected: fs.Stats): Promise<boolean> {
+  if (!(await sameRecordingDir(dir, expected))) return true;
+  return mayExist(path.join(dir, STOPPING_FILE));
+}
+
+async function assertStartupUninterrupted(
+  dir: string,
+  dirStat: fs.Stats,
+  sessionId: string,
+  identity?: { pid: number; startTicks: number },
+): Promise<void> {
+  if (await isStopInProgress(dir, dirStat)) throw new StoppedDuringStartupError(sessionId);
+  if (identity === undefined) return;
+  const current = await readState(dir);
+  if (current === undefined || current.pid !== identity.pid || current.startTicks !== identity.startTicks) {
+    throw new StoppedDuringStartupError(sessionId);
+  }
+  if (await isStopInProgress(dir, dirStat)) throw new StoppedDuringStartupError(sessionId);
+}
+
+async function handleStartError(
+  dir: string,
+  dirStat: fs.Stats,
+  sessionId: string,
+  daemon: OwnedDaemonHandle | undefined,
+  error: unknown,
+): Promise<never> {
+  const stopped = error instanceof StoppedDuringStartupError || (await isStopInProgress(dir, dirStat));
+  if (stopped) {
+    // Stop owns the recorder and directory now; avoid deleting dir or killing
+    // ffmpeg out from under stop's graceful flush when stop already saw its pid.
+    if (daemon !== undefined) {
+      const stopSawPid = (await sameRecordingDir(dir, dirStat)) && (await readState(dir))?.pid === daemon.pid;
+      if (stopSawPid) daemon.release();
+      else await stopOwnedDaemonGroup(daemon);
+    }
+    throw error instanceof StoppedDuringStartupError ? error : new StoppedDuringStartupError(sessionId);
+  }
+  if (daemon !== undefined) await stopOwnedDaemonGroup(daemon);
+  if (await sameRecordingDir(dir, dirStat)) {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+  throw error;
+}
+
+async function spawnRecorder(
+  target: OwnedDisplayIdentity, dir: string, video: string, maxSeconds: number, maxBytes: number, env: EnvLike,
+): Promise<OwnedDaemonHandle> {
+  const recorder = detectRecorderBinary(env);
+  // The recorder refuses its own DISPLAY, so it gets none.
+  return recorder === null
+    ? startDaemon("ffmpeg", buildRecordingArgs(target.display, video, maxSeconds, maxBytes), {
+      logDir: dir, name: LOG_NAME, env: { ...env, DISPLAY: target.display }, owned: true,
+    })
+    : startDaemon(recorder, buildCursorRecordingArgs(target, video, maxSeconds, maxBytes), {
+      logDir: dir, name: LOG_NAME, env: { ...env, DISPLAY: undefined }, owned: true,
+    });
+}
+
 /**
  * Starts recording the session's own Xvfb display, only after the display is
  * verified as that session's server. Video cannot be redacted.
@@ -224,8 +301,10 @@ export async function startDesktopRecording(opts: StartDesktopRecordingOptions):
     }
     const dir = recordingDir(sessionId, env);
     await fs.promises.mkdir(path.dirname(dir), { recursive: true });
+    let dirStat: fs.Stats;
     try {
       await fs.promises.mkdir(dir, { mode: 0o700 });
+      dirStat = await fs.promises.stat(dir);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       throw new Error(`Session ${sessionId} already has a recording; stop it before you start another`);
@@ -234,30 +313,21 @@ export async function startDesktopRecording(opts: StartDesktopRecordingOptions):
     try {
       // Taken before the spawn, so the duration cap is measured from ffmpeg's start.
       const startedAt = new Date().toISOString();
-      const video = path.join(dir, VIDEO_FILE);
-      const recorder = detectRecorderBinary(env);
-      // The recorder refuses its own DISPLAY, so it gets none.
-      daemon = recorder === null
-        ? await startDaemon("ffmpeg", buildRecordingArgs(display, video, maxSeconds, maxBytes), {
-          logDir: dir, name: LOG_NAME, env: { ...env, DISPLAY: display }, owned: true,
-        })
-        : await startDaemon(recorder, buildCursorRecordingArgs(target, video, maxSeconds, maxBytes), {
-          logDir: dir, name: LOG_NAME, env: { ...env, DISPLAY: undefined }, owned: true,
-        });
+      daemon = await spawnRecorder(target, dir, path.join(dir, VIDEO_FILE), maxSeconds, maxBytes, env);
       const identity = readProcessIdentity(daemon.pid);
       if (identity === undefined) throw new Error(`ffmpeg exited before recording started${await logTail(dir)}`);
+      await assertStartupUninterrupted(dir, dirStat, sessionId);
       // Saved before the startup wait, so a cancelled start still leaves a recorder that stop and takeover find.
       await writeState(dir, { ...identity, display, startedAt, maxSeconds, maxBytes });
       await sleep(STARTUP_CHECK_MS);
+      await assertStartupUninterrupted(dir, dirStat, sessionId, identity);
       if (daemon.child.exitCode !== null || daemon.child.signalCode !== null) {
         throw new Error(`ffmpeg exited before recording started${await logTail(dir)}`);
       }
       daemon.release();
       return { sessionId, display, startedAt, maxSeconds, maxBytes };
     } catch (error) {
-      if (daemon !== undefined) await stopOwnedDaemonGroup(daemon);
-      await fs.promises.rm(dir, { recursive: true, force: true });
-      throw error;
+      return await handleStartError(dir, dirStat, sessionId, daemon, error);
     }
   });
 }
@@ -294,24 +364,69 @@ interface VideoOutcome {
   warnings: string[];
 }
 
+async function republishIfFinalized(
+  active: RunHandle, adopted: boolean, projectDir: string, sessionId: string, env: EnvLike,
+): Promise<void> {
+  // If teardown finalized this run while we copied and appended, republish so
+  // the final report links the video. Only finalize a newly created run when
+  // the session ended mid-stop, so we never preempt teardown's status on an
+  // adopted run.
+  let manifest = await active.readManifest();
+  if (manifest.status === "running" && !adopted) {
+    const current = await getSession(sessionId, env).catch(() => undefined);
+    if (current?.status !== "running") {
+      await finalizeActiveEvidenceRun(projectDir, sessionId, "completed", env);
+      manifest = await active.readManifest();
+      if (manifest.status === "running") {
+        await active.finish("completed");
+        manifest = await active.readManifest();
+      }
+    }
+  }
+  if (manifest.status !== "running") {
+    await writeEvidenceReport(active, manifest);
+  }
+}
+
+async function markRecordingStopping(dir: string, sessionId: string): Promise<string> {
+  const marker = path.join(dir, STOPPING_FILE);
+  try {
+    await fs.promises.writeFile(marker, "", { flag: "wx" });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") throw new Error(`Session ${sessionId} has no recording to stop`);
+    if (code !== "EEXIST") throw error;
+  }
+  return marker;
+}
+
+async function selectVideoRun(
+  opts: StopDesktopRecordingOptions, env: EnvLike, outcome: VideoOutcome,
+): Promise<{ projectDir: string; run: RunHandle; active: boolean; adopted: boolean }> {
+  const { sessionId } = opts;
+  const record = await getSession(sessionId, env).catch(() => undefined);
+  // The session's own project holds its evidence run, whatever directory stop runs from.
+  const projectDir = record?.projectDir ?? opts.projectDir;
+  // An ended session's evidence run is already finalized; a new one would never be.
+  const running = record?.status === "running" && outcome.endedBy !== "session-ended";
+  const evidence = running && isEvidenceEnabled(await loadConfig(projectDir, env));
+  const begun = evidence ? await beginEvidenceRun(projectDir, sessionId, { slug: "computer-use" }, env) : undefined;
+  let active = begun?.run;
+  // The journal refuses an artifact action once a run reaches its cap, so a video that would cross it goes elsewhere.
+  if (active !== undefined && (await measureRunEvidenceUsage(active)) + outcome.bytes + EVIDENCE_MAX_LINE_BYTES >= EVIDENCE_MAX_BYTES) {
+    outcome.warnings.push(`The video does not fit the remaining ${EVIDENCE_MAX_BYTES / MIB} MiB evidence budget of run ${active.runId}, so it is stored in a one-shot run`);
+    active = undefined;
+  }
+  const run = active ?? await createRun(projectDir, "desktop-video", { sessionId, evidence: true }, env);
+  return { projectDir, run, active: active !== undefined, adopted: begun?.adopted === true };
+}
+
 async function storeVideo(
   opts: StopDesktopRecordingOptions, env: EnvLike, state: RecordingState, video: string, outcome: VideoOutcome,
 ): Promise<{ path: string; runId: string; runDir: string }> {
   const { sessionId } = opts;
   const { endedBy, warnings } = outcome;
-  const record = await getSession(sessionId, env).catch(() => undefined);
-  // The session's own project holds its evidence run, whatever directory stop runs from.
-  const projectDir = record?.projectDir ?? opts.projectDir;
-  // An ended session's evidence run is already finalized; a new one would never be.
-  const running = record?.status === "running";
-  const evidence = running && isEvidenceEnabled(await loadConfig(projectDir, env));
-  let active = evidence ? (await beginEvidenceRun(projectDir, sessionId, { slug: "computer-use" }, env)).run : undefined;
-  // The journal refuses an artifact action once a run reaches its cap, so a video that would cross it goes elsewhere.
-  if (active !== undefined && (await measureRunEvidenceUsage(active)) + outcome.bytes + EVIDENCE_MAX_LINE_BYTES >= EVIDENCE_MAX_BYTES) {
-    warnings.push(`The video does not fit the remaining ${EVIDENCE_MAX_BYTES / MIB} MiB evidence budget of run ${active.runId}, so it is stored in a one-shot run`);
-    active = undefined;
-  }
-  const run = active ?? await createRun(projectDir, "desktop-video", { sessionId, evidence: true }, env);
+  const { projectDir, run, active, adopted } = await selectVideoRun(opts, env, outcome);
   const name = `desktop-${state.startedAt.replace(/[^0-9TZ]/g, "")}.mp4`;
   const outPath = await captureRunArtifact(run, "videos", name, (out) => fs.promises.copyFile(video, out));
   const relative = path.relative(run.dir, outPath);
@@ -325,13 +440,37 @@ async function storeVideo(
   if ((await appendAction(run, action)).outcome === "capped") {
     warnings.push("The evidence run cap is reached; the video is in the run but not in its report");
   }
-  if (active === undefined) {
+  if (!active) {
     // A one-shot run is complete now, so its report can show the link and the reason.
     await run.addArtifact("other", name, outPath);
     await run.finish("completed");
     await writeEvidenceReport(run);
+  } else {
+    await republishIfFinalized(run, adopted, projectDir, sessionId, env);
   }
   return { path: outPath, runId: run.runId, runDir: run.dir };
+}
+
+async function claimRecordingDir(dir: string, sessionId: string): Promise<string> {
+  const claimed = `${dir}-${crypto.randomUUID()}`;
+  try {
+    await fs.promises.rename(dir, claimed);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    throw new Error(`Session ${sessionId} has no recording to stop`);
+  }
+  return claimed;
+}
+
+async function restoreClaimedRecording(
+  claimed: string, dir: string, state: RecordingState, endedBy: EvidenceVideoEnd, error: unknown,
+): Promise<never> {
+  // Keep the only copy (and .stopping marker so an in-flight start never
+  // deletes it) under the original name, so a later stop can retry.
+  await writeState(claimed, { ...state, endedBy });
+  await fs.promises.rename(claimed, dir);
+  const detail = error instanceof Error ? error.message : String(error);
+  throw new Error(`Could not store the recording (${detail}); it is kept, so stop again to retry`);
 }
 
 /**
@@ -343,21 +482,25 @@ export async function stopDesktopRecording(opts: StopDesktopRecordingOptions): P
   const env = opts.env ?? process.env;
   const { sessionId } = opts;
   const dir = recordingDir(sessionId, env);
+  // Signal an in-flight start before stopping ffmpeg so startup cleanup cannot discard the video.
+  const stoppingMarker = await markRecordingStopping(dir, sessionId);
   // Stop ffmpeg before the claim, so a takeover never sees no recording while it runs.
   const running = await readState(dir);
-  const stoppedHere = running !== undefined && running.endedBy === undefined && (await stopRecorder(running));
-  // Claiming the directory by rename makes a second stop report no recording.
-  const claimed = `${dir}-${crypto.randomUUID()}`;
+  let stoppedHere: boolean;
   try {
-    await fs.promises.rename(dir, claimed);
+    stoppedHere = running !== undefined && running.endedBy === undefined && (await stopRecorder(running));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    throw new Error(`Session ${sessionId} has no recording to stop`);
+    await fs.promises.rm(stoppingMarker, { force: true }).catch(() => {});
+    throw error;
   }
+  // Claiming the directory by rename makes a second stop report no recording.
+  const claimed = await claimRecordingDir(dir, sessionId);
   let keep = false;
   try {
     const state = await readState(claimed);
     if (state === undefined) throw new Error(`Recording state for session ${sessionId} is unreadable; the recording was discarded`);
+    // If start published recording.json between our pre-claim read and rename, stop it now before reading video.mp4.
+    if (!stoppedHere && state.endedBy === undefined) stoppedHere = await stopRecorder(state);
     const video = path.join(claimed, VIDEO_FILE);
     const stat = await fs.promises.stat(video).catch(() => undefined);
     if (stat === undefined || stat.size === 0) throw new Error(`ffmpeg wrote no video${await logTail(claimed)}`);
@@ -365,16 +508,8 @@ export async function stopDesktopRecording(opts: StopDesktopRecordingOptions): P
     const durationMs = Math.max(0, Math.round(stat.mtimeMs - Date.parse(state.startedAt)));
     const warnings = endedBy === "exited" ? [`ffmpeg exited early${await logTail(claimed)}`] : [];
     keep = true;
-    let stored: Awaited<ReturnType<typeof storeVideo>>;
-    try {
-      stored = await storeVideo(opts, env, state, video, { endedBy, bytes: stat.size, durationMs, warnings });
-    } catch (error) {
-      // Keep the only copy under the original name, so a later stop can retry.
-      await writeState(claimed, { ...state, endedBy });
-      await fs.promises.rename(claimed, dir);
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(`Could not store the recording (${detail}); it is kept, so stop again to retry`);
-    }
+    const stored = await storeVideo(opts, env, state, video, { endedBy, bytes: stat.size, durationMs, warnings })
+      .catch((error) => restoreClaimedRecording(claimed, dir, state, endedBy, error));
     keep = false;
     return { sessionId, ...stored, endedBy, bytes: stat.size, durationMs, warnings };
   } finally {
