@@ -170,10 +170,9 @@ async function rotateCappedScreenshot(
   opts: CliRunScreenshotOptions,
   fileName: string,
   prevRun: RunHandle,
-  prevPath: string,
+  bytes: Buffer,
   action: EvidenceAction,
 ): Promise<{ run: RunHandle; outPath: string; truncated: boolean }> {
-  const bytes = await fs.promises.readFile(prevPath);
   await prevRun.removeArtifact("screenshots", fileName).catch(() => {});
   const next = await beginCliEvidenceRun(opts.projectDir, {
     target: opts.target,
@@ -214,7 +213,14 @@ export async function captureCliRunScreenshot(
   };
   try {
     let run = cliRun.run;
-    let outPath = await captureRunArtifact(run, "screenshots", fileName, opts.capture);
+    let capturedBytes: Buffer | undefined;
+    const captureIntoStaging = async (dest: string): Promise<void> => {
+      await opts.capture(dest);
+      if (evidenceEnabled && cliRun.reused) {
+        capturedBytes = await fs.promises.readFile(dest);
+      }
+    };
+    let outPath = await captureRunArtifact(run, "screenshots", fileName, captureIntoStaging);
     const link = opts.captureLink?.(relative);
     const action: EvidenceAction = {
       ...baseAction,
@@ -226,8 +232,8 @@ export async function captureCliRunScreenshot(
     let truncated = false;
     if (evidenceEnabled) {
       const appended = await appendAction(run, action);
-      if (appended.outcome === "capped" && cliRun.reused) {
-        const rotated = await rotateCappedScreenshot(opts, fileName, run, outPath, action);
+      if (appended.outcome === "capped" && cliRun.reused && capturedBytes !== undefined) {
+        const rotated = await rotateCappedScreenshot(opts, fileName, run, capturedBytes, action);
         run = rotated.run;
         outPath = rotated.outPath;
         truncated = rotated.truncated;

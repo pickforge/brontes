@@ -447,6 +447,11 @@ function manifestMatchesCliPointer(
   return manifest.meta?.cliTargetHash === pointer.targetHash;
 }
 
+type FinalizeOutcome =
+  | { kind: "finalized"; run: RunHandle }
+  | { kind: "not-needed" }
+  | { kind: "keep-pointer" };
+
 async function finalizeRunIn(
   root: DirHandle,
   pointerName: string,
@@ -454,29 +459,32 @@ async function finalizeRunIn(
   pointer: CliRunPointer,
   manifest: RunManifest,
   status: RunStatus,
-): Promise<RunHandle | undefined> {
-  if (manifest.status !== "running") return undefined;
-  if (!manifestMatchesCliPointer(manifest, pointer)) return undefined;
+): Promise<FinalizeOutcome> {
+  if (manifest.status !== "running") return { kind: "not-needed" };
+  if (!manifestMatchesCliPointer(manifest, pointer)) return { kind: "not-needed" };
   try {
     const run = await adoptRunIn(root, pointer.runId, manifest);
     const truncated = await withBoundRunDir(
       run.binding,
       async (runDir) => (await runDir.lstatChild(TRUNCATION_SENTINEL)) !== undefined,
     );
-    let finalized = false;
+    let outcome: FinalizeOutcome = { kind: "not-needed" };
     await run.updateManifest(async (latest) => {
       if (latest.status !== "running") return;
       // Re-verify the pointer under the run's journal lock so we never finalize
       // a run whose pointer was concurrently refreshed by another CLI action.
       const current = await readRegularFileIn(root, pointerName).catch(() => undefined);
-      if (current !== expectedRaw) return;
+      if (current !== expectedRaw) {
+        outcome = { kind: "keep-pointer" };
+        return;
+      }
       if (truncated) latest.evidenceTruncated = true;
       latest.status = status;
-      finalized = true;
+      outcome = { kind: "finalized", run };
     });
-    return finalized ? run : undefined;
+    return outcome;
   } catch {
-    return undefined;
+    return { kind: "keep-pointer" };
   }
 }
 
@@ -674,6 +682,7 @@ async function stepPublishedCliPointer(
 ): Promise<
   | { kind: "adopted"; result: BeginCliRunResult }
   | { kind: "retry" }
+  | { kind: "wait" }
 > {
   const state = await readRunStateIn(ctx.root, pointer.runId);
   if (state !== undefined && pointerMatchesRequest(pointer, state.manifest, state.truncated, ctx)) {
@@ -695,7 +704,7 @@ async function stepPublishedCliPointer(
     pointer.targetHash === ctx.targetHash &&
     pointer.ownerKey === ctx.owner.key
   ) {
-    const finalized = await finalizeRunIn(
+    const outcome = await finalizeRunIn(
       ctx.root,
       ctx.pointerName,
       raw,
@@ -703,7 +712,8 @@ async function stepPublishedCliPointer(
       state.manifest,
       "completed",
     );
-    if (finalized !== undefined) ctx.finalizedExpired.push(finalized);
+    if (outcome.kind === "keep-pointer") return { kind: "wait" };
+    if (outcome.kind === "finalized") ctx.finalizedExpired.push(outcome.run);
   }
   await unlinkIfMatchesIn(ctx.root, ctx.pointerName, raw);
   return { kind: "retry" };
@@ -786,6 +796,26 @@ async function listCliPointerNames(root: DirHandle): Promise<string[]> {
     .map((entry) => entry.name);
 }
 
+async function reapOneCliPointerIn(
+  root: DirHandle,
+  name: string,
+  nowMs: number,
+): Promise<RunHandle | undefined> {
+  const raw = await readRegularFileIn(root, name).catch(() => undefined);
+  if (raw === undefined) return undefined;
+  const pointer = parseCliRunPointer(raw);
+  if (pointer === undefined || isCliRunPointerAlive(pointer, nowMs)) return undefined;
+  const state = await readRunStateIn(root, pointer.runId);
+  let finalized: RunHandle | undefined;
+  if (state !== undefined) {
+    const outcome = await finalizeRunIn(root, name, raw, pointer, state.manifest, "completed");
+    if (outcome.kind === "keep-pointer") return undefined;
+    if (outcome.kind === "finalized") finalized = outcome.run;
+  }
+  await unlinkIfMatchesIn(root, name, raw).catch(() => {});
+  return finalized;
+}
+
 /**
  * Opportunistically finalize any expired or dead-owner CLI pointers in `root`
  * so session-less runs from finished agents do not remain `running` forever.
@@ -799,16 +829,8 @@ async function reapExpiredCliRunsIn(
   const finalized: RunHandle[] = [];
   for (const name of names) {
     if (name === skipPointerName) continue;
-    const raw = await readRegularFileIn(root, name).catch(() => undefined);
-    if (raw === undefined) continue;
-    const pointer = parseCliRunPointer(raw);
-    if (pointer === undefined || isCliRunPointerAlive(pointer, nowMs)) continue;
-    const state = await readRunStateIn(root, pointer.runId);
-    if (state !== undefined) {
-      const run = await finalizeRunIn(root, name, raw, pointer, state.manifest, "completed");
-      if (run !== undefined) finalized.push(run);
-    }
-    await unlinkIfMatchesIn(root, name, raw).catch(() => {});
+    const run = await reapOneCliPointerIn(root, name, nowMs);
+    if (run !== undefined) finalized.push(run);
   }
   return finalized;
 }
@@ -940,8 +962,9 @@ export async function finalizeCliRunsForSession(
       if (pointer === undefined || pointer.sessionId !== sessionId) continue;
       const state = await readRunStateIn(root, pointer.runId);
       if (state !== undefined) {
-        const run = await finalizeRunIn(root, name, raw, pointer, state.manifest, status);
-        if (run !== undefined) finalized.push(run);
+        const outcome = await finalizeRunIn(root, name, raw, pointer, state.manifest, status);
+        if (outcome.kind === "keep-pointer") continue;
+        if (outcome.kind === "finalized") finalized.push(outcome.run);
       }
       await unlinkIfMatchesIn(root, name, raw).catch(() => {});
     }
