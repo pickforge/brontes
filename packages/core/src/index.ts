@@ -212,8 +212,20 @@ export {
 } from "./run-catalog.js";
 
 export {
+  CLI_RUN_IDLE_TTL_MS,
+  beginCliRun,
+  finalizeCliRunsForSession,
+  resolveCliRunOwner,
+  type BeginCliRunOptions,
+  type BeginCliRunResult,
+  type CliRunOwner,
+  type CliRunTarget,
+} from "./cli-run.js";
+
+export {
   activePointerPath,
   appendAction,
+  beginCliEvidenceRun,
   beginEvidenceRun,
   clearActivePointer,
   EVIDENCE_MAX_BYTES,

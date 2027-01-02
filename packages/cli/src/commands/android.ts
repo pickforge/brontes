@@ -51,9 +51,11 @@ import {
 import { HumanControlActiveError, holdSessionUse, listSessions, redactSecrets } from "@pickforge/lab-core";
 import fs from "node:fs";
 import {
+  captureCliRunScreenshot,
   captureToTarget,
   errorData,
   parseIntArg,
+  resolveProjectDir,
   resolveScreenshotTarget,
   resolveSessionRecord,
   runReported,
@@ -216,16 +218,40 @@ export async function runAndroidScreenshot(
   return runReported(opts, async () => {
     if (isPhoneSessionId(opts.session)) return phoneScreenshot(opts);
     const target = await resolveAndroidTarget(opts);
-    const destination = await resolveScreenshotTarget(
-      opts,
-      "android",
-      target.sessionId,
-    );
-    const data = await captureToTarget(destination, async (outPath) => {
-      await screenshot({ serial: target.serial, outPath });
-    });
+    let data: Record<string, unknown>;
+    let outPath: string;
+    const capture = async (destPath: string): Promise<void> => {
+      await screenshot({ serial: target.serial, outPath: destPath });
+    };
+    if (opts.out !== undefined || opts.run !== undefined) {
+      const destination = await resolveScreenshotTarget(
+        opts,
+        "android",
+        target.sessionId,
+      );
+      data = await captureToTarget(destination, capture);
+      outPath = destination.outPath;
+    } else {
+      const cliTarget = target.sessionId !== undefined
+        ? { kind: "session" as const, sessionId: target.sessionId }
+        : { kind: "android" as const, serial: target.serial };
+      const captured = await captureCliRunScreenshot({
+        projectDir: resolveProjectDir(opts),
+        target: cliTarget,
+        slug: "android",
+        tool: "android_screenshot",
+        sessionId: target.sessionId,
+        device: target.sessionId === undefined
+          ? { kind: target.serial.startsWith("emulator-") ? "emulator" : "physical" }
+          : undefined,
+        actionTarget: { serial: target.serial },
+        capture,
+      });
+      data = captured.data;
+      outPath = captured.outPath;
+    }
     Object.assign(data, targetData(target));
-    const lines = [`screenshot saved to ${destination.outPath}`];
+    const lines = [`screenshot saved to ${outPath}`];
     if (data.runId !== undefined) {
       lines.push(`run: ${data.runId}`);
     }

@@ -1,3 +1,10 @@
+import {
+  beginCliRun,
+  hasActiveCliRunForSessionIn,
+  parseCliRunPointer,
+  type BeginCliRunOptions,
+  type BeginCliRunResult,
+} from "./cli-run.js";
 import { desktopHomePolicy, getSession } from "./session.js";
 import { withJournalLock, claimBackoff, unlinkIfMatchesIn, CLAIM_TOTAL_DEADLINE_MS, EMPTY_CLAIM_GRACE_ATTEMPTS, MAX_CLAIM_ATTEMPTS } from "./journal-lock.js";
 export { withJournalLock } from "./journal-lock.js";
@@ -863,6 +870,42 @@ async function completeOwnedClaim(
     }
     return undefined;
   }
+}
+
+/**
+ * Reuse or create a CLI evidence run for `(target, owner)` while recent,
+ * enriching session targets with session device/policy metadata and pruning
+ * finalized runs whenever an expired run is rotated.
+ */
+export async function beginCliEvidenceRun(
+  projectDir: string,
+  opts: BeginCliRunOptions,
+  env: EnvLike = process.env,
+): Promise<BeginCliRunResult> {
+  let meta = opts.meta;
+  let device = opts.device;
+  if (opts.target.kind === "session") {
+    const sessionId = opts.target.sessionId;
+    if (device === undefined) {
+      device = await sessionDevice(sessionId, env);
+    }
+    const resultMeta = { ...meta };
+    delete resultMeta.desktopHomePolicy;
+    const session = await getSession(sessionId, env).catch(() => undefined);
+    if (session?.type === "desktop" || session?.type === "desktop+android") {
+      resultMeta.desktopHomePolicy = desktopHomePolicy(session.desktop);
+    }
+    meta = meta === undefined && Object.keys(resultMeta).length === 0 ? undefined : resultMeta;
+  }
+  const result = await beginCliRun(
+    projectDir,
+    { ...opts, meta, device },
+    env,
+  );
+  if (result.finalizedExpired.length > 0) {
+    await pruneFinalizedEvidenceRuns(projectDir, {}, env).catch(() => {});
+  }
+  return result;
 }
 
 /**
@@ -1798,7 +1841,9 @@ export async function recoverySessionMayBeWritingIn(
 ): Promise<boolean> {
   try {
     const raw = await readRecoveryFileIn(root, pointerName(sessionId));
-    if (raw === undefined) return false;
+    if (raw === undefined) {
+      return await hasActiveCliRunForSessionIn(root, sessionId);
+    }
     if (raw.trim() === "") return true;
     const claim = parseClaim(raw);
     if (claim !== undefined) return identityIsAlive(claim.ownerPid, claim.ownerStartTicks);
@@ -2288,7 +2333,12 @@ async function collectActiveRunIds(parent: string): Promise<Set<string>> {
       continue;
     }
     const pointer = parsePointer(raw);
-    if (pointer !== undefined) active.add(pointer.runId);
+    if (pointer !== undefined) {
+      active.add(pointer.runId);
+      continue;
+    }
+    const cliPointer = parseCliRunPointer(raw);
+    if (cliPointer !== undefined) active.add(cliPointer.runId);
   }
   return active;
 }

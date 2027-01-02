@@ -1,11 +1,22 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { PhoneError } from "@pickforge/lab-android";
 import {
+  appendAction,
+  beginCliEvidenceRun,
+  captureRunArtifact,
   holdSessionUse,
+  isEvidenceEnabled,
+  loadConfig,
   resolveRunnableSession,
   sanitizeErrorText,
   resolveScreenshotTarget as resolveTarget,
+  type CliRunTarget,
   type EnvLike,
+  type EvidenceAction,
+  type EvidenceCaptureLink,
+  type EvidenceDevice,
+  type RunHandle,
   type RunnableSessionType,
   type ScreenshotTarget,
   type SessionRecord,
@@ -122,4 +133,77 @@ export async function resolveScreenshotTarget(
     sessionId,
     conflictError: "use either --out or --run, not both",
   });
+}
+
+export interface CliRunScreenshotOptions {
+  projectDir: string;
+  target: CliRunTarget;
+  slug: string;
+  tool: string;
+  sessionId?: string;
+  device?: EvidenceDevice;
+  actionTarget?: Record<string, unknown>;
+  capture: (outPath: string) => Promise<void>;
+  captureLink?: (relativePath: string) => EvidenceCaptureLink | undefined;
+}
+
+export async function captureCliRunScreenshot(
+  opts: CliRunScreenshotOptions,
+): Promise<{ data: Record<string, unknown>; outPath: string; run: RunHandle }> {
+  const evidenceEnabled = isEvidenceEnabled(await loadConfig(opts.projectDir));
+  const cliRun = await beginCliEvidenceRun(opts.projectDir, {
+    target: opts.target,
+    slug: opts.slug,
+    evidence: evidenceEnabled,
+    ...(opts.device === undefined ? {} : { device: opts.device }),
+  });
+  const actionId = randomUUID();
+  const fileName = `${actionId}.png`;
+  const relative = path.join("screenshots", fileName);
+  const startedAt = new Date();
+  const baseAction = {
+    actionId,
+    source: "cli",
+    tool: opts.tool,
+    ...(opts.sessionId === undefined ? {} : { sessionId: opts.sessionId }),
+    ...(opts.actionTarget === undefined ? {} : { target: opts.actionTarget }),
+    startedAt: startedAt.toISOString(),
+  };
+  try {
+    const outPath = await captureRunArtifact(
+      cliRun.run,
+      "screenshots",
+      fileName,
+      opts.capture,
+    );
+    await cliRun.run.addArtifact("screenshot", fileName, outPath);
+    if (evidenceEnabled) {
+      const link = opts.captureLink?.(relative);
+      const action: EvidenceAction = {
+        ...baseAction,
+        durationMs: Date.now() - startedAt.getTime(),
+        status: "ok",
+        artifacts: [relative],
+        ...(link === undefined ? {} : { captures: [link] }),
+      };
+      await appendAction(cliRun.run, action);
+    }
+    if (cliRun.ephemeral) await cliRun.run.finish("completed");
+    return {
+      data: { path: outPath, runId: cliRun.run.runId, runDir: cliRun.run.dir },
+      outPath,
+      run: cliRun.run,
+    };
+  } catch (error) {
+    if (evidenceEnabled) {
+      await appendAction(cliRun.run, {
+        ...baseAction,
+        durationMs: Date.now() - startedAt.getTime(),
+        status: "error",
+        error: sanitizeErrorText(error instanceof Error ? error.message : String(error)),
+      }).catch(() => {});
+    }
+    if (cliRun.ephemeral) await cliRun.run.finish("failed").catch(() => {});
+    throw error;
+  }
 }

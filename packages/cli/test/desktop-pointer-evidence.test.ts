@@ -18,10 +18,10 @@ vi.mock("@pickforge/lab-core", async (original) => {
       if (state.appendFail) throw new Error("synthetic append failure");
       return actual.appendAction(...args);
     },
-    beginEvidenceRun: async (...args: Parameters<typeof actual.beginEvidenceRun>) => {
+    beginCliEvidenceRun: async (...args: Parameters<typeof actual.beginCliEvidenceRun>) => {
       state.order.push("begin");
       await state.beginGate;
-      return actual.beginEvidenceRun(...args);
+      return actual.beginCliEvidenceRun(...args);
     },
   };
 });
