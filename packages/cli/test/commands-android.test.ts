@@ -253,35 +253,67 @@ describe("pickforge-lab android (fake adb)", () => {
     cliSpawnTimeout(5),
   );
 
-  it("screenshots the device into a run directory", async () => {
+  it("reuses one run for consecutive screenshots by the same owner and isolates different owners", async () => {
     const { env, adbLog } = fakeAdbEnv();
+    const ownerA = { ...env, T3CODE_THREAD_ID: "thr-android-a" };
+    const ownerB = { ...env, T3CODE_THREAD_ID: "thr-android-b" };
     const projectDir = makeProjectDir();
-    const result = await runCli(
-      [
-        "android",
-        "screenshot",
-        "--serial",
-        FAKE_SERIAL,
-        "--project-dir",
-        projectDir,
-        "--json",
-      ],
-      env,
-    );
-    expect(result.code).toBe(0);
-    const report = parseJson(result);
+    const args = [
+      "android",
+      "screenshot",
+      "--serial",
+      FAKE_SERIAL,
+      "--project-dir",
+      projectDir,
+      "--json",
+    ];
+    const first = await runCli(args, ownerA);
+    expect(first.code).toBe(0);
+    const report = parseJson(first);
     expect(report.runId).toMatch(/-android/);
     const data = fs.readFileSync(report.path);
     expect(data.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)).toBe(true);
     const manifest = JSON.parse(
       fs.readFileSync(path.join(report.runDir, "manifest.json"), "utf8"),
     );
-    expect(manifest.status).toBe("completed");
+    expect(manifest.status).toBe("running");
     expect(manifest.artifacts[0].type).toBe("screenshot");
+
+    const second = await runCli(args, ownerA);
+    expect(second.code).toBe(0);
+    const secondReport = parseJson(second);
+    expect(secondReport.runId).toBe(report.runId);
+    expect(secondReport.path).not.toBe(report.path);
+    const updatedManifest = JSON.parse(
+      fs.readFileSync(path.join(report.runDir, "manifest.json"), "utf8"),
+    );
+    expect(updatedManifest.artifacts).toHaveLength(2);
+
+    const otherOwner = await runCli(args, ownerB);
+    expect(otherOwner.code).toBe(0);
+    const otherReport = parseJson(otherOwner);
+    expect(otherReport.runId).not.toBe(report.runId);
+
+    const list = await runCli(
+      ["artifacts", "list", "--project-dir", projectDir, "--json"],
+      ownerA,
+    );
+    expect(list.code).toBe(0);
+    expect(parseJson(list).runs).toHaveLength(2);
+
+    const rendered = await runCli(
+      ["artifacts", "report", report.runId, "--project-dir", projectDir],
+      ownerA,
+    );
+    expect(rendered.code).toBe(0);
+    expect(rendered.stdout).toContain("Step 1: cli / android_screenshot");
+    expect(rendered.stdout).toContain("Step 2: cli / android_screenshot");
     expect(adbLogLines(adbLog)).toEqual([
       `-s ${FAKE_SERIAL} exec-out screencap -p`,
+      `-s ${FAKE_SERIAL} exec-out screencap -p`,
+      `-s ${FAKE_SERIAL} exec-out screencap -p`,
     ]);
-  });
+  }, cliSpawnTimeout(6));
 
   it("dumps the compact ui tree by default with density and supports --raw, --max-chars, and --out (#384)", async () => {
     const { env, adbLog } = fakeAdbEnv();

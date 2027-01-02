@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { finalizeActiveEvidenceRunHandle } from "./evidence.js";
+import { finalizeCliRunsForSession } from "./cli-run.js";
+import { finalizeActiveEvidenceRunHandle, pruneFinalizedEvidenceRuns } from "./evidence.js";
 import { writeEvidenceReport } from "./evidence-render.js";
 import {
   ensureDir,
@@ -419,6 +420,18 @@ export async function destroySessionRecord(
     ).catch(() => undefined);
     if (finalized !== undefined) {
       await writeEvidenceReport(finalized).catch(() => {});
+    }
+    const cliFinalized = await finalizeCliRunsForSession(
+      record.projectDir,
+      record.id,
+      evidenceStatus,
+      env,
+    ).catch(() => []);
+    for (const run of cliFinalized) {
+      await writeEvidenceReport(run).catch(() => {});
+    }
+    if (cliFinalized.length > 0) {
+      await pruneFinalizedEvidenceRuns(record.projectDir, {}, env).catch(() => {});
     }
   }
   // Remove BOTH the new-home and legacy copies unconditionally. This also

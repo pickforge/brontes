@@ -373,12 +373,23 @@ describe("pickforge-lab desktop", () => {
       const manifest = JSON.parse(
         fs.readFileSync(path.join(report.runDir, "manifest.json"), "utf8"),
       );
-      expect(manifest.status).toBe("completed");
+      expect(manifest.status).toBe("running");
       expect(manifest.artifacts).toHaveLength(1);
       expect(manifest.artifacts[0].type).toBe("screenshot");
-      expect(manifest.artifacts[0].path).toBe(
-        path.join("screenshots", "screenshot.png"),
+      expect(manifest.artifacts[0].path).toMatch(/^screenshots\/.+\.png$/);
+
+      const second = await runCli(
+        ["desktop", "screenshot", "--json", "--project-dir", projectDir],
+        env,
       );
+      expect(second.code).toBe(0);
+      const secondReport = parseJson(second);
+      expect(secondReport.runId).toBe(report.runId);
+      expect(secondReport.path).not.toBe(report.path);
+      const updatedManifest = JSON.parse(
+        fs.readFileSync(path.join(report.runDir, "manifest.json"), "utf8"),
+      );
+      expect(updatedManifest.artifacts).toHaveLength(2);
 
       const out = path.join(tmpDir, "explicit", "shot.png");
       const outResult = await runCli(

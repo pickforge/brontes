@@ -1,6 +1,6 @@
 import path from "node:path";
 import {
-  AgentPermitUnavailableError, HumanControlActiveError, checkHumanLeaseBusy, appendAction, beginEvidenceRun, isEvidenceEnabled, loadConfig, ObservationTimeoutError,
+  AgentPermitUnavailableError, HumanControlActiveError, checkHumanLeaseBusy, appendAction, beginCliEvidenceRun, isEvidenceEnabled, loadConfig, ObservationTimeoutError,
   sanitizeActionTarget, sanitizeErrorText, sanitizeTypedValue, setRunCaptureGeometry, withAgentPermit, withCapturePermit,
   type EvidenceAction, type RunHandle, type SessionType,
 } from "@pickforge/lab-core";
@@ -43,6 +43,7 @@ import {
   type ScreenshotMetadata,
 } from "@pickforge/lab-desktop-linux";
 import {
+  captureCliRunScreenshot,
   captureToTarget,
   parseIntArg,
   parseSignedIntArg,
@@ -114,13 +115,25 @@ export interface DesktopFocusOptions extends DesktopCommandOptions {
   timeout?: string;
 }
 
+async function recordCliAction(
+  cliRun: { run: RunHandle; ephemeral: boolean } | undefined,
+  action: EvidenceAction,
+): Promise<void> {
+  if (cliRun === undefined) return;
+  await appendAction(cliRun.run, action);
+  if (cliRun.ephemeral) {
+    await cliRun.run.finish(action.status === "ok" ? "completed" : "failed").catch(() => {});
+  }
+}
+
 async function focusWithEvidence(
   opts: DesktopFocusOptions, sessionId: string, display: string,
 ): Promise<WindowInfo & { focused: true }> {
   const projectDir = resolveProjectDir(opts);
   const config = await loadConfig(projectDir);
-  const run = isEvidenceEnabled(config)
-    ? (await beginEvidenceRun(projectDir, sessionId)).run : undefined;
+  const cliRun = isEvidenceEnabled(config)
+    ? await beginCliEvidenceRun(projectDir, { target: { kind: "session", sessionId }, slug: "desktop" })
+    : undefined;
   const startedAt = new Date();
   const action: EvidenceAction = {
     actionId: crypto.randomUUID(), source: "cli", tool: "desktop_focus", sessionId,
@@ -140,7 +153,7 @@ async function focusWithEvidence(
     throw error;
   } finally {
     action.durationMs = Date.now() - startedAt.getTime();
-    if (run !== undefined) await appendAction(run, action);
+    await recordCliAction(cliRun, action);
   }
 }
 
@@ -240,8 +253,11 @@ async function recordInputAction(
       ...(typedValue === undefined ? {} : sanitizeTypedValue(typedValue.value, typedValue.inputType)),
     };
     if (Object.keys(sanitized).length > 0) action.target = sanitized;
-    const { run } = await beginEvidenceRun(resolveProjectDir(opts), sessionId);
-    await appendAction(run, action);
+    const cliRun = await beginCliEvidenceRun(resolveProjectDir(opts), {
+      target: { kind: "session", sessionId },
+      slug: "desktop",
+    });
+    await recordCliAction(cliRun, action);
   } catch (error) {
     reportEvidenceFailure(action.tool, error);
   }
@@ -421,13 +437,12 @@ export async function runDesktopScreenshot(
   return runReported(opts, async () => {
     const { id, display, type } = await resolveDesktop(opts);
     await assertNoHumanLease(id);
-    const target = await resolveScreenshotTarget(opts, "desktop", id);
     let tool: string | undefined;
     let windowCount: number | undefined;
     let warnings: string[] = [];
     let imageSize: ScreenshotMetadata["imageSize"] | undefined;
     let liveDisplay: ScreenshotMetadata["displaySize"] | undefined;
-    const data = await captureToTarget(target, async (outPath) => {
+    const capture = async (outPath: string): Promise<void> => {
       const result = await withCapturePermit(id, process.env, () =>
         screenshot({ display, outPath, sessionId: id }),
       );
@@ -436,7 +451,33 @@ export async function runDesktopScreenshot(
       warnings = result.warnings;
       imageSize = result.imageSize;
       liveDisplay = result.displaySize;
-    });
+    };
+
+    let data: Record<string, unknown>;
+    let outPath: string;
+    let capturedRun: RunHandle | undefined;
+    if (opts.out !== undefined || opts.run !== undefined) {
+      const target = await resolveScreenshotTarget(opts, "desktop", id);
+      data = await captureToTarget(target, capture);
+      outPath = target.outPath;
+      capturedRun = target.run;
+    } else {
+      const captured = await captureCliRunScreenshot({
+        projectDir: resolveProjectDir(opts),
+        target: { kind: "session", sessionId: id },
+        slug: "desktop",
+        tool: "desktop_screenshot",
+        sessionId: id,
+        capture,
+        captureLink: (relativePath) =>
+          imageSize === undefined
+            ? undefined
+            : { path: relativePath, phase: "after", width: imageSize.width, height: imageSize.height },
+      });
+      data = captured.data;
+      outPath = captured.outPath;
+      capturedRun = captured.run;
+    }
     data.sessionId = id;
     data.display = display;
     data.tool = tool;
@@ -449,8 +490,8 @@ export async function runDesktopScreenshot(
       liveDisplay ?? imageSize,
     );
     Object.assign(data, metadata);
-    await recordCaptureDevice(target.run, metadata, type);
-    const lines = [`screenshot saved to ${target.outPath}`];
+    await recordCaptureDevice(capturedRun, metadata, type);
+    const lines = [`screenshot saved to ${outPath}`];
     if (windowCount !== undefined) {
       lines.push(`client windows: ${windowCount}`);
     }
@@ -515,38 +556,41 @@ export interface DesktopWaitOptions extends DesktopCommandOptions {
   timeout?: string;
 }
 
+function resolveDesktopWaitMode(opts: DesktopWaitOptions) {
+  const selected = [opts.changedFrom, opts.stable, opts.window].filter(
+    (value) => value !== undefined,
+  );
+  if (selected.length !== 1) {
+    throw new Error(
+      "desktop wait requires exactly one of --changed-from, --stable, or --window",
+    );
+  }
+  if (opts.changedFrom !== undefined) {
+    return { type: "changed" as const, baselinePath: path.resolve(opts.changedFrom) };
+  }
+  if (opts.stable !== undefined) {
+    const stableMs = parseBoundedMsOption(opts.stable, "--stable", MAX_STABLE_MS) ?? 0;
+    if (stableMs < 1) {
+      throw new Error(`Invalid --stable "${opts.stable}": expected an integer between 1 and ${MAX_STABLE_MS}`);
+    }
+    return { type: "stable" as const, stableMs };
+  }
+  return { type: "window" as const, name: opts.window! };
+}
+
 export async function runDesktopWait(opts: DesktopWaitOptions): Promise<number> {
   return runReported(opts, async () => {
     const { id, display } = await resolveDesktop(opts);
-    const selected = [opts.changedFrom, opts.stable, opts.window].filter(
-      (value) => value !== undefined,
-    );
-    if (selected.length !== 1) {
-      throw new Error(
-        "desktop wait requires exactly one of --changed-from, --stable, or --window",
-      );
-    }
+    const mode = resolveDesktopWaitMode(opts);
     const timeoutMs = parseBoundedMsOption(
       opts.timeout,
       "--timeout",
       MAX_DESKTOP_WAIT_TIMEOUT_MS,
     );
-    const mode =
-      opts.changedFrom !== undefined
-        ? { type: "changed" as const, baselinePath: path.resolve(opts.changedFrom) }
-        : opts.stable !== undefined
-          ? {
-              type: "stable" as const,
-              stableMs: parseBoundedMsOption(opts.stable, "--stable", MAX_STABLE_MS) ?? 0,
-            }
-          : { type: "window" as const, name: opts.window! };
-    if (mode.type === "stable" && mode.stableMs < 1) {
-      throw new Error(`Invalid --stable "${opts.stable}": expected an integer between 1 and ${MAX_STABLE_MS}`);
-    }
     const projectDir = resolveProjectDir(opts);
     const config = await loadConfig(projectDir);
-    const run = isEvidenceEnabled(config)
-      ? (await beginEvidenceRun(projectDir, id)).run
+    const cliRun = isEvidenceEnabled(config)
+      ? await beginCliEvidenceRun(projectDir, { target: { kind: "session", sessionId: id }, slug: "desktop" })
       : undefined;
     const startedAt = new Date();
     const action: EvidenceAction = {
@@ -583,7 +627,7 @@ export async function runDesktopWait(opts: DesktopWaitOptions): Promise<number> 
       throw error;
     } finally {
       action.durationMs = Date.now() - startedAt.getTime();
-      if (run !== undefined) await appendAction(run, action);
+      await recordCliAction(cliRun, action);
     }
   });
 }
