@@ -303,4 +303,64 @@ describe("CLI run reuse", () => {
     // Idempotent second finalize returns empty
     expect(await finalizeCliRunsForSession(projectDir, session.id, "completed", ownerEnv)).toEqual([]);
   });
+
+  it("distinguishes two different agents spawned under the same Node parent", () => {
+    const procEnv: EnvLike = { ...env };
+    delete procEnv.T3CODE_THREAD_ID;
+    const sharedTree = (agentName: string, agentPid: number): ReadProcess => (pid: number) => {
+      if (pid === 9000) return { name: "sh", args: ["sh", "-c", "brontes"], ppid: agentPid, startTicks: 500 };
+      if (pid === agentPid) return { name: agentName, args: [agentName], ppid: 700, startTicks: 400 };
+      if (pid === 700) return { name: "node", args: ["node", "launcher.js"], ppid: 100, startTicks: 300 };
+      if (pid === 100) return { name: "kitty", args: ["kitty"], ppid: 1, startTicks: 1 };
+      return undefined;
+    };
+    const codex = resolveCliRunOwner(procEnv, { parentPid: 9000, readProcess: sharedTree("codex", 2001) });
+    const claude = resolveCliRunOwner(procEnv, { parentPid: 9000, readProcess: sharedTree("claude", 2002) });
+    expect(codex).toBeDefined();
+    expect(claude).toBeDefined();
+    expect(codex!.key).not.toBe(claude!.key);
+  });
+
+  it("refuses a tampered pointer to another run and rotates truncated or opportunistically expired runs", async () => {
+    const ownerA: EnvLike = { ...env, T3CODE_THREAD_ID: "thr-owner-a" };
+    const ownerB: EnvLike = { ...env, T3CODE_THREAD_ID: "thr-owner-b" };
+    const t0 = new Date("2027-01-02T10:00:00.000Z");
+    const t1 = new Date("2027-01-02T10:02:00.000Z");
+    const tExpired = new Date("2027-01-02T10:30:00.000Z");
+
+    // 1. Foreign run cannot be adopted or finalized via a tampered pointer
+    const foreign = await createRun(projectDir, "foreign", { sessionId: "desk-other", evidence: true, now: t0 }, ownerA);
+    const a1 = await beginCliRun(projectDir, { target: { kind: "session", sessionId: "desk-a" }, now: t0 }, ownerA);
+    const runsDir = path.join(projectDir, ".picklab", "runs");
+    const ptrName = fs.readdirSync(runsDir).find((n) => n.startsWith(".active-cli-"))!;
+    const ptrPath = path.join(runsDir, ptrName);
+    const rawPtr = JSON.parse(fs.readFileSync(ptrPath, "utf8")) as Record<string, unknown>;
+    fs.writeFileSync(ptrPath, `${JSON.stringify({ ...rawPtr, runId: foreign.runId })}\n`);
+    const a2 = await beginCliRun(projectDir, { target: { kind: "session", sessionId: "desk-a" }, now: t1 }, ownerA);
+    expect(a2.reused).toBe(false);
+    expect(a2.run.runId).not.toBe(foreign.runId);
+    expect((await foreign.readManifest()).status).toBe("running");
+
+    // 2. Truncated run rotates and stamps evidenceTruncated on finalization
+    fs.writeFileSync(path.join(a2.run.dir, ".evidence-truncated"), "1\n");
+    const a3 = await beginCliRun(projectDir, { target: { kind: "session", sessionId: "desk-a" }, now: t1 }, ownerA);
+    expect(a3.reused).toBe(false);
+    expect(a3.run.runId).not.toBe(a2.run.runId);
+    expect(await a2.run.readManifest()).toMatchObject({ status: "completed", evidenceTruncated: true });
+
+    // 3. Expired session-less run from Owner A is opportunistically finalized when Owner B runs later
+    const serialA = await beginCliRun(
+      projectDir,
+      { target: { kind: "android", serial: "emulator-5554" }, now: t0, idleTtlMs: 60_000 },
+      ownerA,
+    );
+    const serialB = await beginCliRun(
+      projectDir,
+      { target: { kind: "android", serial: "emulator-5556" }, now: tExpired },
+      ownerB,
+    );
+    expect(serialB.finalizedExpired.map((r) => r.runId)).toContain(serialA.run.runId);
+    expect((await serialA.run.readManifest()).status).toBe("completed");
+    expect(a1.run.runId).not.toBe(a2.run.runId);
+  });
 });

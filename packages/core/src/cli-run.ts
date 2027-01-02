@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   DirHandle,
@@ -11,11 +12,13 @@ import {
   MAX_CLAIM_ATTEMPTS,
   claimBackoff,
   unlinkIfMatchesIn,
+  withJournalLock,
 } from "./journal-lock.js";
 import type { EnvLike } from "./paths.js";
-import { identityIsAlive, readProcessStartTicks } from "./proc.js";
+import { identityIsAlive, parseProcStat, readProcessStartTicks } from "./proc.js";
 import {
   openRunDirIn,
+  withBoundRunDir,
   withExistingRunsRootDir,
   withRunsRootDir,
 } from "./run-root.js";
@@ -28,19 +31,33 @@ import {
   type RunManifest,
   type RunStatus,
 } from "./run.js";
-import {
-  detectSessionOwners,
-  type ReadProcess,
-  type SessionOwner,
-} from "./session-owner.js";
+import type { ProcessInfo, ReadProcess } from "./session-owner.js";
 
 /** Default inactivity window before a reused CLI run rotates to a fresh run. */
 export const CLI_RUN_IDLE_TTL_MS = 15 * 60 * 1000;
 /** Prefix for CLI active-run pointer files under the runs root. */
 export const CLI_RUN_POINTER_PREFIX = ".active-cli-";
 
+const TRUNCATION_SENTINEL = ".evidence-truncated";
 const MAX_FUTURE_CLOCK_SKEW_MS = 60_000;
+const MAX_ANCESTORS = 64;
 const SAFE_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
+const SAFE_SERIAL_PATTERN = /^[A-Za-z0-9._:@-]{1,128}$/;
+const SAFE_DISPLAY_PATTERN = /^:[0-9]+(?:\.[0-9]+)?$/;
+const T3_THREAD_ID = /^[A-Za-z0-9][\w:.%-]{0,511}$/;
+const T3_PROCESS = /^t3(?:$|[ -]?code)/i;
+
+const SHELLS = new Set(["bash", "zsh", "fish", "sh", "dash", "ksh", "nu"]);
+const AGENTS = new Set([
+  "claude", "codex", "opencode", "gemini", "agy", "cursor-agent", "copilot", "grok", "kimi",
+  "amp", "goose", "droid", "crush", "aider", "pi",
+]);
+const SCRIPT_RUNTIMES = new Set(["node", "bun", "MainThread"]);
+const HOSTS = new Set([
+  "systemd", "init", "login", "sshd", "sshd-session", "tmux: server", "screen", "zellij",
+  "alacritty", "foot", "kitty", "ghostty", "wezterm-gui", "konsole", "gnome-terminal-",
+  "ptyxis-agent", "kgx", "xterm", "urxvt", "tilix", "xfce4-terminal",
+]);
 
 export type CliRunTarget =
   | { kind: "session"; sessionId: string }
@@ -63,7 +80,7 @@ export interface CliRunOwner {
 export interface CliRunPointer {
   version: 1;
   runId: string;
-  targetKey: string;
+  targetHash: string;
   ownerKey: string;
   sessionId?: string;
   evidence: boolean;
@@ -78,8 +95,9 @@ export interface CliRunPointer {
 interface CliRunClaim {
   version: 1;
   claim: true;
-  targetKey: string;
+  targetHash: string;
   ownerKey: string;
+  sessionId?: string;
   ownerPid: number;
   ownerStartTicks?: number;
   claimedAt: string;
@@ -105,9 +123,11 @@ export interface BeginCliRunResult {
   reused: boolean;
   /** True when no owner could be proven, so the run is single-use and must not be shared. */
   ephemeral: boolean;
-  /** Any expired run finalized while rotating to a fresh run. */
+  /** Any expired runs finalized while rotating or sweeping stale pointers. */
   finalizedExpired: RunHandle[];
 }
+
+type Ancestor = ProcessInfo & { pid: number };
 
 function sha256Prefix(input: string): string {
   return crypto.createHash("sha256").update(input).digest("hex").slice(0, 16);
@@ -125,31 +145,72 @@ function currentPidNamespace(): string | undefined {
   }
 }
 
-function canonicalTargetKey(target: CliRunTarget): string {
+function readProcessInfo(pid: number): ProcessInfo | undefined {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const parsed = parseProcStat(stat);
+    if (parsed === undefined) return undefined;
+    const args = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").slice(0, -1);
+    const comm = stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
+    const script = SCRIPT_RUNTIMES.has(comm)
+      ? path.basename(args[1] ?? "").replace(/\.[cm]?js$/, "")
+      : "";
+    return { name: AGENTS.has(script) ? script : comm, args, ppid: parsed.ppid, startTicks: parsed.startTicks };
+  } catch {
+    return undefined;
+  }
+}
+
+function isInteractiveShell(info: ProcessInfo): boolean {
+  return (
+    SHELLS.has(info.name) &&
+    info.args.slice(1).every((arg) => arg.startsWith("--") || /^-[^c]*$/.test(arg))
+  );
+}
+
+function ancestorsBelowHost(pid: number, read: ReadProcess): Ancestor[] | undefined {
+  const chain: Ancestor[] = [];
+  for (let current = pid; current > 1; ) {
+    const info = read(current);
+    if (info === undefined || chain.length === MAX_ANCESTORS) return undefined;
+    if (HOSTS.has(info.name)) break;
+    chain.push({ ...info, pid: current });
+    current = info.ppid;
+  }
+  return chain;
+}
+
+/**
+ * Pick the nearest owning process for CLI run isolation. Preferring the
+ * innermost agent ensures two different agents (e.g. Codex and Claude) spawned
+ * under the same parent runtime never collapse to the same owner key.
+ */
+function nearestCliOwnerProcess(chain: Ancestor[] | undefined): Ancestor | undefined {
+  if (chain === undefined || chain.length === 0) return undefined;
+  const nearestAgent = chain.find((info) => AGENTS.has(info.name));
+  if (nearestAgent !== undefined) return nearestAgent;
+  const nearestProgram = chain.find((info) => !SHELLS.has(info.name));
+  if (nearestProgram !== undefined) return nearestProgram;
+  return chain.find((info) => isInteractiveShell(info));
+}
+
+function canonicalTargetHash(target: CliRunTarget): string {
   if (target.kind === "session") {
     if (!isSafeName(target.sessionId)) {
       throw new Error(`Invalid session id "${target.sessionId}"`);
     }
-    return `session:${target.sessionId}`;
+    return sha256Prefix(`session:${target.sessionId}`);
   }
   if (target.kind === "android") {
-    if (target.serial.trim() === "") {
-      throw new Error("Android target serial must not be empty");
+    if (!SAFE_SERIAL_PATTERN.test(target.serial)) {
+      throw new Error("Invalid Android target serial");
     }
-    return `android:${target.serial}`;
+    return sha256Prefix(`android:${target.serial}`);
   }
-  if (target.display.trim() === "") {
-    throw new Error("Desktop target display must not be empty");
+  if (!SAFE_DISPLAY_PATTERN.test(target.display)) {
+    throw new Error("Invalid desktop target display");
   }
-  return `desktop:${target.display}`;
-}
-
-function ownerDescriptor(owner: SessionOwner): string | undefined {
-  if (owner.kind === "unknown") return undefined;
-  if (owner.kind === "t3-thread") {
-    return `t3:${owner.id}:${owner.home ?? ""}`;
-  }
-  return `proc:${owner.pidNamespace}:${owner.pid}:${owner.startTicks}`;
+  return sha256Prefix(`desktop:${target.display}`);
 }
 
 /**
@@ -161,31 +222,64 @@ export function resolveCliRunOwner(
   env: EnvLike = process.env,
   opts: { parentPid?: number; readProcess?: ReadProcess } = {},
 ): CliRunOwner | undefined {
-  const owners = detectSessionOwners(env, opts.parentPid, opts.readProcess);
-  if (owners.length === 0) return undefined;
-  const parts: string[] = [];
-  let proc: CliRunProcessOwner | undefined;
-  for (const owner of owners) {
-    const desc = ownerDescriptor(owner);
-    if (desc === undefined) return undefined;
-    parts.push(desc);
-    if (owner.kind === "process" && proc === undefined) {
-      proc = {
-        pid: owner.pid,
-        startTicks: owner.startTicks,
-        pidNamespace: owner.pidNamespace,
-      };
+  const chain = ancestorsBelowHost(
+    opts.parentPid ?? process.ppid,
+    opts.readProcess ?? readProcessInfo,
+  );
+  const namespace = currentPidNamespace();
+  const owning = nearestCliOwnerProcess(chain);
+  const proc: CliRunProcessOwner | undefined =
+    owning === undefined || namespace === undefined
+      ? undefined
+      : { pid: owning.pid, startTicks: owning.startTicks, pidNamespace: namespace };
+
+  const threadId = env.T3CODE_THREAD_ID;
+  if (threadId !== undefined && threadId !== "") {
+    if (!T3_THREAD_ID.test(threadId)) return undefined;
+    const home = env.T3CODE_HOME ? path.resolve(env.T3CODE_HOME) : "";
+    const underT3 = chain?.some((info) => T3_PROCESS.test(info.name)) === true;
+    if (underT3) {
+      return { key: sha256Prefix(`t3:${threadId}:${home}`) };
     }
+    if (proc === undefined) return undefined;
+    const combined = `t3:${threadId}:${home}|proc:${proc.pidNamespace}:${proc.pid}:${proc.startTicks}`;
+    return { key: sha256Prefix(combined), process: proc };
   }
-  parts.sort();
+  if (proc === undefined) return undefined;
   return {
-    key: sha256Prefix(parts.join("|")),
-    ...(proc === undefined ? {} : { process: proc }),
+    key: sha256Prefix(`proc:${proc.pidNamespace}:${proc.pid}:${proc.startTicks}`),
+    process: proc,
   };
 }
 
-function cliPointerName(targetKey: string, ownerKey: string): string {
-  return `${CLI_RUN_POINTER_PREFIX}${sha256Prefix(targetKey)}-${ownerKey}.json`;
+function cliPointerName(targetHash: string, ownerKey: string): string {
+  return `${CLI_RUN_POINTER_PREFIX}${targetHash}-${ownerKey}.json`;
+}
+
+/** Read a singleton regular file without following symlinks or blocking on FIFOs. */
+async function readRegularFileIn(
+  dir: DirHandle,
+  name: string,
+): Promise<string | undefined> {
+  let handle: fs.promises.FileHandle;
+  try {
+    handle = await dir.openFile(
+      name,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.nlink !== 1) {
+      throw new RunStorageAccessError(`Unsafe file in ${dir.dir}: ${name}`);
+    }
+    return await handle.readFile("utf8");
+  } finally {
+    await handle.close();
+  }
 }
 
 function parseProcessOwner(value: unknown): CliRunProcessOwner | undefined {
@@ -204,7 +298,7 @@ function parseProcessOwner(value: unknown): CliRunProcessOwner | undefined {
 function hasValidPointerBase(c: Record<string, unknown>): boolean {
   if (c.version !== 1 || c.claim === true) return false;
   if (typeof c.runId !== "string" || !isSafeName(c.runId)) return false;
-  if (typeof c.targetKey !== "string" || typeof c.ownerKey !== "string") return false;
+  if (typeof c.targetHash !== "string" || typeof c.ownerKey !== "string") return false;
   return typeof c.evidence === "boolean";
 }
 
@@ -229,7 +323,7 @@ export function parseCliRunPointer(raw: string): CliRunPointer | undefined {
   const pointer: CliRunPointer = {
     version: 1,
     runId: c.runId as string,
-    targetKey: c.targetKey as string,
+    targetHash: c.targetHash as string,
     ownerKey: c.ownerKey as string,
     evidence: c.evidence as boolean,
     createdAt: c.createdAt as string,
@@ -259,16 +353,17 @@ function parseCliRunClaim(raw: string): CliRunClaim | undefined {
   if (typeof parsed !== "object" || parsed === null) return undefined;
   const c = parsed as Record<string, unknown>;
   if (c.version !== 1 || c.claim !== true) return undefined;
-  if (typeof c.targetKey !== "string" || typeof c.ownerKey !== "string") return undefined;
+  if (typeof c.targetHash !== "string" || typeof c.ownerKey !== "string") return undefined;
   if (typeof c.ownerPid !== "number" || typeof c.claimedAt !== "string") return undefined;
   const claim: CliRunClaim = {
     version: 1,
     claim: true,
-    targetKey: c.targetKey,
+    targetHash: c.targetHash,
     ownerKey: c.ownerKey,
     ownerPid: c.ownerPid,
     claimedAt: c.claimedAt,
   };
+  if (typeof c.sessionId === "string") claim.sessionId = c.sessionId;
   if (typeof c.ownerStartTicks === "number") {
     claim.ownerStartTicks = c.ownerStartTicks;
   }
@@ -296,10 +391,10 @@ export function isCliRunPointerAlive(
   return true;
 }
 
-async function readManifestIn(
+async function readRunStateIn(
   root: DirHandle,
   runId: string,
-): Promise<RunManifest | undefined> {
+): Promise<{ manifest: RunManifest; truncated: boolean } | undefined> {
   let runDir: DirHandle;
   try {
     runDir = await openRunDirIn(root, runId);
@@ -307,33 +402,47 @@ async function readManifestIn(
     if (error instanceof RunStorageAccessError) return undefined;
     throw error;
   }
-  let raw: string | undefined;
   try {
-    raw = await runDir.readFileIfPresent("manifest.json");
+    const raw = await readRegularFileIn(runDir, "manifest.json");
+    if (raw === undefined) return undefined;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const truncated = (await runDir.lstatChild(TRUNCATION_SENTINEL)) !== undefined;
+    return { manifest: parsed as RunManifest, truncated };
+  } catch {
+    return undefined;
   } finally {
     await runDir.close();
   }
-  if (raw === undefined) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return undefined;
-    return parsed as RunManifest;
-  } catch {
-    return undefined;
-  }
+}
+
+function manifestMatchesCliPointer(
+  manifest: RunManifest,
+  pointer: CliRunPointer,
+): boolean {
+  if (manifest.runId !== pointer.runId) return false;
+  if (manifest.sessionId !== pointer.sessionId) return false;
+  if (manifest.meta?.cliOwnerKey !== pointer.ownerKey) return false;
+  return manifest.meta?.cliTargetHash === pointer.targetHash;
 }
 
 async function finalizeRunIn(
   root: DirHandle,
-  runId: string,
+  pointer: CliRunPointer,
   manifest: RunManifest,
   status: RunStatus,
 ): Promise<RunHandle | undefined> {
   if (manifest.status !== "running") return undefined;
+  if (!manifestMatchesCliPointer(manifest, pointer)) return undefined;
   try {
-    const run = await adoptRunIn(root, runId, manifest);
+    const run = await adoptRunIn(root, pointer.runId, manifest);
+    const truncated = await withBoundRunDir(
+      run.binding,
+      async (runDir) => (await runDir.lstatChild(TRUNCATION_SENTINEL)) !== undefined,
+    );
     await run.updateManifest((latest) => {
       if (latest.status !== "running") return;
+      if (truncated) latest.evidenceTruncated = true;
       latest.status = status;
     });
     return run;
@@ -354,7 +463,7 @@ interface CliClaimCtx {
   env: EnvLike;
   root: DirHandle;
   pointerName: string;
-  targetKey: string;
+  targetHash: string;
   owner: CliRunOwner;
   sessionId: string | undefined;
   wantEvidence: boolean;
@@ -373,11 +482,12 @@ function makeClaimContent(ctx: CliClaimCtx): string {
   const claim: CliRunClaim = {
     version: 1,
     claim: true,
-    targetKey: ctx.targetKey,
+    targetHash: ctx.targetHash,
     ownerKey: ctx.owner.key,
     ownerPid: ctx.claimPid,
     claimedAt: ctx.now.toISOString(),
   };
+  if (ctx.sessionId !== undefined) claim.sessionId = ctx.sessionId;
   if (ctx.claimStartTicks !== undefined) {
     claim.ownerStartTicks = ctx.claimStartTicks;
   }
@@ -392,7 +502,7 @@ function makePointerContent(
   const pointer: CliRunPointer = {
     version: 1,
     runId,
-    targetKey: ctx.targetKey,
+    targetHash: ctx.targetHash,
     ownerKey: ctx.owner.key,
     evidence: ctx.wantEvidence,
     createdAt,
@@ -414,11 +524,11 @@ async function publishCliPointer(
   createdAt: string,
   claimContent: string,
 ): Promise<void> {
-  const current = await ctx.root.readFileIfPresent(ctx.pointerName);
+  const current = await readRegularFileIn(ctx.root, ctx.pointerName);
   if (current !== claimContent) throw new CliClaimLostError();
   const content = makePointerContent(ctx, runId, createdAt);
   await ctx.root.writeFileAtomic(ctx.pointerName, content);
-  const after = await ctx.root.readFileIfPresent(ctx.pointerName);
+  const after = await readRegularFileIn(ctx.root, ctx.pointerName);
   const parsed = after === undefined ? undefined : parseCliRunPointer(after);
   if (
     parsed === undefined ||
@@ -442,13 +552,18 @@ async function createAndPublishCliRun(
   }
   let run: RunHandle | undefined;
   try {
+    const meta: Record<string, unknown> = {
+      ...ctx.meta,
+      cliOwnerKey: ctx.owner.key,
+      cliTargetHash: ctx.targetHash,
+    };
     run = await createRun(
       ctx.projectDir,
       ctx.slug,
       {
         now: ctx.now,
         sessionId: ctx.sessionId,
-        meta: ctx.meta,
+        meta,
         device: ctx.device,
         evidence: ctx.wantEvidence,
       },
@@ -474,31 +589,93 @@ async function createAndPublishCliRun(
 function pointerMatchesRequest(
   pointer: CliRunPointer,
   manifest: RunManifest,
+  truncated: boolean,
   ctx: CliClaimCtx,
 ): boolean {
-  if (manifest.status !== "running") return false;
-  if (pointer.targetKey !== ctx.targetKey || pointer.ownerKey !== ctx.owner.key) return false;
+  if (manifest.status !== "running" || truncated) return false;
+  if (!manifestMatchesCliPointer(manifest, pointer)) return false;
+  if (pointer.targetHash !== ctx.targetHash || pointer.ownerKey !== ctx.owner.key) return false;
   if (pointer.sessionId !== ctx.sessionId || pointer.evidence !== ctx.wantEvidence) return false;
   const manifestEvidence = manifest.evidenceVersion === EVIDENCE_VERSION;
   if (manifestEvidence !== ctx.wantEvidence) return false;
   return isCliRunPointerAlive(pointer, ctx.now.getTime());
 }
 
+/**
+ * Refresh `lastUsedAt` under the run's journal lock after confirming the
+ * manifest is still `running`, so a delayed refresh can never overwrite a
+ * concurrent rotation that already finalized this run.
+ */
 async function refreshPointerLastUsed(
+  ctx: CliClaimCtx,
+  run: RunHandle,
+  pointer: CliRunPointer,
+  raw: string,
+): Promise<boolean> {
+  return withBoundRunDir(run.binding, (runDir) =>
+    withJournalLock(runDir, async () => {
+      const manifestRaw = await readRegularFileIn(runDir, "manifest.json").catch(
+        () => undefined,
+      );
+      if (manifestRaw === undefined) return false;
+      const latest = JSON.parse(manifestRaw) as RunManifest;
+      if (latest.status !== "running") return false;
+      const current = await readRegularFileIn(ctx.root, ctx.pointerName).catch(
+        () => undefined,
+      );
+      if (current !== raw) return false;
+      const updated: CliRunPointer = {
+        ...pointer,
+        lastUsedAt: ctx.now.toISOString(),
+        idleTtlMs: ctx.idleTtlMs,
+      };
+      await ctx.root.writeFileAtomic(
+        ctx.pointerName,
+        `${JSON.stringify(updated)}\n`,
+      );
+      return true;
+    }),
+  ).catch(() => false);
+}
+
+async function stepPublishedCliPointer(
   ctx: CliClaimCtx,
   pointer: CliRunPointer,
   raw: string,
-): Promise<void> {
-  const current = await ctx.root.readFileIfPresent(ctx.pointerName);
-  if (current !== raw) return;
-  const updated: CliRunPointer = {
-    ...pointer,
-    lastUsedAt: ctx.now.toISOString(),
-    idleTtlMs: ctx.idleTtlMs,
-  };
-  await ctx.root
-    .writeFileAtomic(ctx.pointerName, `${JSON.stringify(updated)}\n`)
-    .catch(() => {});
+): Promise<
+  | { kind: "adopted"; result: BeginCliRunResult }
+  | { kind: "retry" }
+> {
+  const state = await readRunStateIn(ctx.root, pointer.runId);
+  if (state !== undefined && pointerMatchesRequest(pointer, state.manifest, state.truncated, ctx)) {
+    const run = await adoptRunIn(ctx.root, pointer.runId, state.manifest);
+    const refreshed = await refreshPointerLastUsed(ctx, run, pointer, raw);
+    if (!refreshed) return { kind: "retry" };
+    return {
+      kind: "adopted",
+      result: {
+        run,
+        reused: true,
+        ephemeral: false,
+        finalizedExpired: ctx.finalizedExpired,
+      },
+    };
+  }
+  if (
+    state !== undefined &&
+    pointer.targetHash === ctx.targetHash &&
+    pointer.ownerKey === ctx.owner.key
+  ) {
+    const finalized = await finalizeRunIn(
+      ctx.root,
+      pointer,
+      state.manifest,
+      "completed",
+    );
+    if (finalized !== undefined) ctx.finalizedExpired.push(finalized);
+  }
+  await unlinkIfMatchesIn(ctx.root, ctx.pointerName, raw);
+  return { kind: "retry" };
 }
 
 async function handleExistingCliPointer(
@@ -509,7 +686,7 @@ async function handleExistingCliPointer(
   | { kind: "retry" }
   | { kind: "wait" }
 > {
-  const raw = await ctx.root.readFileIfPresent(ctx.pointerName);
+  const raw = await readRegularFileIn(ctx.root, ctx.pointerName);
   if (raw === undefined) return { kind: "retry" };
   if (raw.trim() === "") {
     if (attempt >= EMPTY_CLAIM_GRACE_ATTEMPTS) {
@@ -530,36 +707,7 @@ async function handleExistingCliPointer(
     await unlinkIfMatchesIn(ctx.root, ctx.pointerName, raw);
     return { kind: "retry" };
   }
-  const manifest = await readManifestIn(ctx.root, pointer.runId);
-  if (manifest !== undefined && pointerMatchesRequest(pointer, manifest, ctx)) {
-    const run = await adoptRunIn(ctx.root, pointer.runId, manifest);
-    await refreshPointerLastUsed(ctx, pointer, raw);
-    return {
-      kind: "adopted",
-      result: {
-        run,
-        reused: true,
-        ephemeral: false,
-        finalizedExpired: ctx.finalizedExpired,
-      },
-    };
-  }
-  if (
-    manifest !== undefined &&
-    manifest.status === "running" &&
-    pointer.targetKey === ctx.targetKey &&
-    pointer.ownerKey === ctx.owner.key
-  ) {
-    const finalized = await finalizeRunIn(
-      ctx.root,
-      pointer.runId,
-      manifest,
-      "completed",
-    );
-    if (finalized !== undefined) ctx.finalizedExpired.push(finalized);
-  }
-  await unlinkIfMatchesIn(ctx.root, ctx.pointerName, raw);
-  return { kind: "retry" };
+  return stepPublishedCliPointer(ctx, pointer, raw);
 }
 
 async function tryAcquireCliRunIn(
@@ -586,8 +734,53 @@ async function acquireCliRunIn(ctx: CliClaimCtx): Promise<BeginCliRunResult> {
     if (step === "wait") await delay(claimBackoff(attempt));
   }
   throw new Error(
-    `Failed to acquire a CLI run for ${ctx.targetKey} within ${CLAIM_TOTAL_DEADLINE_MS}ms`,
+    `Failed to acquire a CLI run within ${CLAIM_TOTAL_DEADLINE_MS}ms`,
   );
+}
+
+async function listCliPointerNames(root: DirHandle): Promise<string[]> {
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(root.dir, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return entries
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        entry.name.startsWith(CLI_RUN_POINTER_PREFIX) &&
+        entry.name.endsWith(".json"),
+    )
+    .map((entry) => entry.name);
+}
+
+/**
+ * Opportunistically finalize any expired or dead-owner CLI pointers in `root`
+ * so session-less runs from finished agents do not remain `running` forever.
+ */
+async function reapExpiredCliRunsIn(
+  root: DirHandle,
+  nowMs: number,
+  skipPointerName?: string,
+): Promise<RunHandle[]> {
+  const names = await listCliPointerNames(root);
+  const finalized: RunHandle[] = [];
+  for (const name of names) {
+    if (name === skipPointerName) continue;
+    const raw = await readRegularFileIn(root, name).catch(() => undefined);
+    if (raw === undefined) continue;
+    const pointer = parseCliRunPointer(raw);
+    if (pointer === undefined || isCliRunPointerAlive(pointer, nowMs)) continue;
+    const state = await readRunStateIn(root, pointer.runId);
+    if (state !== undefined) {
+      const run = await finalizeRunIn(root, pointer, state.manifest, "completed");
+      if (run !== undefined) finalized.push(run);
+    }
+    await unlinkIfMatchesIn(root, name, raw).catch(() => {});
+  }
+  return finalized;
 }
 
 /**
@@ -600,7 +793,7 @@ export async function beginCliRun(
   opts: BeginCliRunOptions,
   env: EnvLike = process.env,
 ): Promise<BeginCliRunResult> {
-  const targetKey = canonicalTargetKey(opts.target);
+  const targetHash = canonicalTargetHash(opts.target);
   const sessionId =
     opts.target.kind === "session" ? opts.target.sessionId : undefined;
   const wantEvidence = opts.evidence !== false;
@@ -631,14 +824,16 @@ export async function beginCliRun(
     return { run, reused: false, ephemeral: true, finalizedExpired: [] };
   }
 
-  return withRunsRootDir(projectDir, env, (root) => {
+  return withRunsRootDir(projectDir, env, async (root) => {
+    const pointerName = cliPointerName(targetHash, owner.key);
+    const reaped = await reapExpiredCliRunsIn(root, now.getTime(), pointerName);
     const claimPid = process.pid;
     return acquireCliRunIn({
       projectDir,
       env,
       root,
-      pointerName: cliPointerName(targetKey, owner.key),
-      targetKey,
+      pointerName,
+      targetHash,
       owner,
       sessionId,
       wantEvidence,
@@ -650,30 +845,27 @@ export async function beginCliRun(
       claimPid,
       claimStartTicks: readProcessStartTicks(claimPid),
       deadline: Date.now() + CLAIM_TOTAL_DEADLINE_MS,
-      finalizedExpired: [],
+      finalizedExpired: reaped,
     });
   });
 }
 
-async function listCliPointerNames(root: DirHandle): Promise<string[]> {
-  let entries: fs.Dirent[];
-  try {
-    entries = await fs.promises.readdir(root.dir, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
+function cliEntryActiveForSession(
+  raw: string,
+  sessionId: string,
+  nowMs: number,
+): boolean {
+  if (raw.trim() === "") return true;
+  const claim = parseCliRunClaim(raw);
+  if (claim !== undefined) {
+    return claim.sessionId === sessionId && identityIsAlive(claim.ownerPid, claim.ownerStartTicks);
   }
-  return entries
-    .filter(
-      (entry) =>
-        entry.isFile() &&
-        entry.name.startsWith(CLI_RUN_POINTER_PREFIX) &&
-        entry.name.endsWith(".json"),
-    )
-    .map((entry) => entry.name);
+  const pointer = parseCliRunPointer(raw);
+  if (pointer === undefined) return true;
+  return pointer.sessionId === sessionId && isCliRunPointerAlive(pointer, nowMs);
 }
 
-/** @internal Check whether any live CLI pointer still references this session. */
+/** @internal Check whether any live CLI pointer or claim still references this session. */
 export async function hasActiveCliRunForSessionIn(
   root: DirHandle,
   sessionId: string,
@@ -681,11 +873,15 @@ export async function hasActiveCliRunForSessionIn(
 ): Promise<boolean> {
   const names = await listCliPointerNames(root);
   for (const name of names) {
-    const raw = await root.readFileIfPresent(name).catch(() => undefined);
-    if (raw === undefined) continue;
-    const pointer = parseCliRunPointer(raw);
-    if (pointer === undefined || pointer.sessionId !== sessionId) continue;
-    if (isCliRunPointerAlive(pointer, nowMs)) return true;
+    let raw: string | undefined;
+    try {
+      raw = await readRegularFileIn(root, name);
+    } catch {
+      return true;
+    }
+    if (raw !== undefined && cliEntryActiveForSession(raw, sessionId, nowMs)) {
+      return true;
+    }
   }
   return false;
 }
@@ -708,13 +904,13 @@ export async function finalizeCliRunsForSession(
     const names = await listCliPointerNames(root);
     const finalized: RunHandle[] = [];
     for (const name of names) {
-      const raw = await root.readFileIfPresent(name).catch(() => undefined);
+      const raw = await readRegularFileIn(root, name).catch(() => undefined);
       if (raw === undefined) continue;
       const pointer = parseCliRunPointer(raw);
       if (pointer === undefined || pointer.sessionId !== sessionId) continue;
-      const manifest = await readManifestIn(root, pointer.runId);
-      if (manifest !== undefined && manifest.status === "running") {
-        const run = await finalizeRunIn(root, pointer.runId, manifest, status);
+      const state = await readRunStateIn(root, pointer.runId);
+      if (state !== undefined) {
+        const run = await finalizeRunIn(root, pointer, state.manifest, status);
         if (run !== undefined) finalized.push(run);
       }
       await unlinkIfMatchesIn(root, name, raw).catch(() => {});

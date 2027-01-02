@@ -1846,7 +1846,10 @@ export async function recoverySessionMayBeWritingIn(
     }
     if (raw.trim() === "") return true;
     const claim = parseClaim(raw);
-    if (claim !== undefined) return identityIsAlive(claim.ownerPid, claim.ownerStartTicks);
+    if (claim !== undefined) {
+      if (identityIsAlive(claim.ownerPid, claim.ownerStartTicks)) return true;
+      return await hasActiveCliRunForSessionIn(root, sessionId);
+    }
     const pointer = parsePointer(raw);
     if (pointer === undefined) return true;
     const dir = await openRunDirIn(root, pointer.runId);
@@ -1856,7 +1859,8 @@ export async function recoverySessionMayBeWritingIn(
     } finally {
       await dir.close();
     }
-    return identityIsAlive(pointer.ownerPid, pointer.ownerStartTicks);
+    if (identityIsAlive(pointer.ownerPid, pointer.ownerStartTicks)) return true;
+    return await hasActiveCliRunForSessionIn(root, sessionId);
   } catch (error) {
     if (error instanceof RunStorageAccessError || error instanceof SyntaxError) return true;
     const code = (error as NodeJS.ErrnoException).code;

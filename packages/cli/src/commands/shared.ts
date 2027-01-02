@@ -147,6 +147,37 @@ export interface CliRunScreenshotOptions {
   captureLink?: (relativePath: string) => EvidenceCaptureLink | undefined;
 }
 
+async function recordScreenshotAction(
+  run: RunHandle,
+  tool: string,
+  action: EvidenceAction,
+): Promise<boolean> {
+  const appended = await appendAction(run, action);
+  if (appended.outcome !== "capped") return false;
+  process.stderr.write(
+    `[pickforge-lab evidence] ${tool}: run ${run.runId} reached the evidence cap; next action will start a fresh run\n`,
+  );
+  return true;
+}
+
+async function recordScreenshotFailure(
+  cliRun: { run: RunHandle; ephemeral: boolean },
+  evidenceEnabled: boolean,
+  baseAction: Omit<EvidenceAction, "status" | "durationMs">,
+  startedAt: Date,
+  error: unknown,
+): Promise<void> {
+  if (evidenceEnabled) {
+    await appendAction(cliRun.run, {
+      ...baseAction,
+      durationMs: Date.now() - startedAt.getTime(),
+      status: "error",
+      error: sanitizeErrorText(error instanceof Error ? error.message : String(error)),
+    }).catch(() => {});
+  }
+  if (cliRun.ephemeral) await cliRun.run.finish("failed").catch(() => {});
+}
+
 export async function captureCliRunScreenshot(
   opts: CliRunScreenshotOptions,
 ): Promise<{ data: Record<string, unknown>; outPath: string; run: RunHandle }> {
@@ -170,40 +201,31 @@ export async function captureCliRunScreenshot(
     startedAt: startedAt.toISOString(),
   };
   try {
-    const outPath = await captureRunArtifact(
-      cliRun.run,
-      "screenshots",
-      fileName,
-      opts.capture,
-    );
+    const outPath = await captureRunArtifact(cliRun.run, "screenshots", fileName, opts.capture);
     await cliRun.run.addArtifact("screenshot", fileName, outPath);
-    if (evidenceEnabled) {
-      const link = opts.captureLink?.(relative);
-      const action: EvidenceAction = {
-        ...baseAction,
-        durationMs: Date.now() - startedAt.getTime(),
-        status: "ok",
-        artifacts: [relative],
-        ...(link === undefined ? {} : { captures: [link] }),
-      };
-      await appendAction(cliRun.run, action);
-    }
+    const link = opts.captureLink?.(relative);
+    const truncated = evidenceEnabled
+      ? await recordScreenshotAction(cliRun.run, opts.tool, {
+          ...baseAction,
+          durationMs: Date.now() - startedAt.getTime(),
+          status: "ok",
+          artifacts: [relative],
+          ...(link === undefined ? {} : { captures: [link] }),
+        })
+      : false;
     if (cliRun.ephemeral) await cliRun.run.finish("completed");
     return {
-      data: { path: outPath, runId: cliRun.run.runId, runDir: cliRun.run.dir },
+      data: {
+        path: outPath,
+        runId: cliRun.run.runId,
+        runDir: cliRun.run.dir,
+        ...(truncated ? { evidenceTruncated: true } : {}),
+      },
       outPath,
       run: cliRun.run,
     };
   } catch (error) {
-    if (evidenceEnabled) {
-      await appendAction(cliRun.run, {
-        ...baseAction,
-        durationMs: Date.now() - startedAt.getTime(),
-        status: "error",
-        error: sanitizeErrorText(error instanceof Error ? error.message : String(error)),
-      }).catch(() => {});
-    }
-    if (cliRun.ephemeral) await cliRun.run.finish("failed").catch(() => {});
+    await recordScreenshotFailure(cliRun, evidenceEnabled, baseAction, startedAt, error);
     throw error;
   }
 }

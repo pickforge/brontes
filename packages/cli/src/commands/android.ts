@@ -102,10 +102,12 @@ function progressToStderr(message: string): void {
 interface AndroidTarget {
   serial: string;
   sessionId?: string;
+  /** Session that owns `serial` when resolved via `--serial`. */
+  ownedSessionId?: string;
 }
 
 /** Marks the session behind a raw serial as used, or every one that could be behind it. */
-async function holdSerialUse(serial: string): Promise<void> {
+async function holdSerialUse(serial: string): Promise<string | undefined> {
   const owned = await findOwnedAndroidSessionForSerial(serial, process.env, async ({ id }) => {
     await holdPossibleSession(id, process.env);
   }).catch((error: unknown) => {
@@ -113,7 +115,11 @@ async function holdSerialUse(serial: string): Promise<void> {
     if (!(error instanceof HumanControlActiveError)) throw error;
     return undefined;
   });
-  if (owned !== undefined) await holdSessionUse(owned.id);
+  if (owned !== undefined) {
+    await holdSessionUse(owned.id);
+    return owned.id;
+  }
+  return undefined;
 }
 
 async function resolveAndroidTarget(
@@ -123,8 +129,8 @@ async function resolveAndroidTarget(
     throw new Error("Pass either --session or --serial, not both");
   }
   if (opts.serial !== undefined) {
-    await holdSerialUse(opts.serial);
-    return { serial: opts.serial };
+    const ownedSessionId = await holdSerialUse(opts.serial);
+    return { serial: opts.serial, ...(ownedSessionId === undefined ? {} : { ownedSessionId }) };
   }
   // The commands that work on a phone branch off before this.
   if (isPhoneSessionId(opts.session)) throw new PhoneError("unsupported_on_phone");
@@ -232,19 +238,20 @@ export async function runAndroidScreenshot(
       data = await captureToTarget(destination, capture);
       outPath = destination.outPath;
     } else {
-      const cliTarget = target.sessionId !== undefined
-        ? { kind: "session" as const, sessionId: target.sessionId }
+      const effectiveSessionId = target.sessionId ?? target.ownedSessionId;
+      const cliTarget = effectiveSessionId !== undefined
+        ? { kind: "session" as const, sessionId: effectiveSessionId }
         : { kind: "android" as const, serial: target.serial };
       const captured = await captureCliRunScreenshot({
         projectDir: resolveProjectDir(opts),
         target: cliTarget,
         slug: "android",
         tool: "android_screenshot",
-        sessionId: target.sessionId,
-        device: target.sessionId === undefined
+        sessionId: effectiveSessionId,
+        device: effectiveSessionId === undefined
           ? { kind: target.serial.startsWith("emulator-") ? "emulator" : "physical" }
           : undefined,
-        actionTarget: { serial: target.serial },
+        actionTarget: { serial: redactSecrets(target.serial) },
         capture,
       });
       data = captured.data;
