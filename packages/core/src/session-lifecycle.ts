@@ -1,9 +1,11 @@
 import { isAutoCloseDeciding, isSessionInputClosed, markSessionCleanupPendingIfInputClosed } from "./takeover.js";
 import type { EnvLike } from "./paths.js";
+import { identityIsAlive } from "./proc.js";
 import {
   REAPER_CLEANUP_PENDING_META_KEY,
   destroySessionRecord,
   desktopHomePolicy,
+  getSession,
   isSessionProcessAlive,
   listSessions,
   titleField,
@@ -447,6 +449,36 @@ async function isInterruptedTeardown(id: string, env: EnvLike): Promise<boolean>
     await isSessionInputClosed(id, env);
 }
 
+function hasDeadCreator(record: SessionRecord): boolean {
+  return (
+    record.status === "starting" &&
+    record.creator !== undefined &&
+    !identityIsAlive(record.creator.pid, record.creator.startTicks)
+  );
+}
+
+async function isDeadCreatorStart(record: SessionRecord, env: EnvLike): Promise<boolean> {
+  if (!hasDeadCreator(record)) return false;
+  // Re-read after confirming the creator exited: a creator that finished
+  // starting and exited normally already moved the record out of starting.
+  const current = await getSession(record.id, env).catch(() => undefined);
+  return current !== undefined && hasDeadCreator(current);
+}
+
+async function shouldReapSession(
+  record: SessionRecord,
+  env: EnvLike,
+  isAlive: SessionLivenessCheck,
+): Promise<boolean> {
+  // An interrupted teardown leaves the marker on a running or starting
+  // record. A completed rollback is an error record kept for inspection.
+  const retryPending = record.status === "error"
+    ? record.meta?.[REAPER_CLEANUP_PENDING_META_KEY] === true
+    : await isInterruptedTeardown(record.id, env);
+  if (retryPending || (await isDeadCreatorStart(record, env))) return true;
+  return record.status === "running" && !(await isAlive(record));
+}
+
 export async function reapDeadRunningSessions(
   env: EnvLike,
   runtime: LocalSessionTeardownRuntime,
@@ -454,14 +486,8 @@ export async function reapDeadRunningSessions(
 ): Promise<SessionRecord[]> {
   const reaped: SessionRecord[] = [];
   for (const record of await listSessions(env)) {
-    // An interrupted teardown leaves the marker on a running or starting
-    // record. A completed rollback is an error record kept for inspection.
-    const retryPending = record.status === "error"
-      ? record.meta?.[REAPER_CLEANUP_PENDING_META_KEY] === true
-      : await isInterruptedTeardown(record.id, env);
-    if (record.status !== "running" && !retryPending) continue;
     if (!canTeardownLocalSession(record, runtime)) continue;
-    if (!retryPending && (await isAlive(record))) continue;
+    if (!(await shouldReapSession(record, env, isAlive))) continue;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REAPER_TEARDOWN_TIMEOUT_MS);
     try {

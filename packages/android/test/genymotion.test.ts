@@ -4,14 +4,19 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
+  createSession,
   getSession,
   isPidAlive,
+  listSessions,
   readProcessStartTicks,
+  reapDeadRunningSessions,
   REAPER_CLEANUP_PENDING_META_KEY,
+  updateSession,
   type EnvLike,
 } from "@pickforge/lab-core";
 import {
   ANDROID_BACKEND_META_KEY,
+  GENYMOTION_UUID_META_KEY,
   createAndroidSession,
   destroyAndroidSession,
   findGenymotionPlayer,
@@ -24,6 +29,7 @@ import {
   selectAndroidBackend,
   startGenymotionDevice,
   stopGenymotionDevice,
+  teardownAndroidSession,
 } from "../src/index.js";
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pickforge-genymotion-"));
@@ -87,6 +93,9 @@ case "$1 $2" in
       "$FAKE_PLAYER" --vm-name "$vm" > /dev/null 2>&1 &
       echo $! > "$state/player.pid"
     fi
+    if [ "$FAKE_GM_START_HOLD" = 1 ]; then
+      sleep 20
+    fi
     echo "Started $3 api_key=start-secret-456"
     ;;
   "admin stop")
@@ -102,7 +111,7 @@ const ADB_SCRIPT = String.raw`#!/bin/sh
 PATH=/usr/bin:/bin
 echo "$*" >> "$FAKE_GM_STATE/adb-calls"
 case "$*" in
-  *getprop*) echo 1 ;;
+  *getprop*) [ "$FAKE_ADB_BOOT" = 0 ] && echo 0 || echo 1 ;;
   connect*) echo "connected to $2" ;;
   devices) printf "List of devices attached\n%s\tdevice\n" "$FAKE_GM_SERIAL" ;;
 esac
@@ -640,6 +649,162 @@ describe("createAndroidSession with the Genymotion backend", () => {
     );
     expect(reserveGenymotionDevice("Alpha", stateEnv)).toBeUndefined();
     expect(fs.existsSync(lockPath)).toBe(true);
+  });
+
+  it("lets destroy stop a Genymotion device that is still booting", async () => {
+    const fixture = makeFixture(["Alpha|u-a|Off|0.0.0.0"], { FAKE_ADB_BOOT: "0" });
+    const registryEnv: EnvLike = { ...process.env, PICKFORGE_HOME: path.join(fixture.state, "home") };
+    const projectDir = path.join(fixture.state, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const controller = new AbortController();
+    const creating = createAndroidSession({
+      projectDir,
+      registryEnv,
+      env: fixture.env,
+      sdk: fixture.sdk,
+      bootPollIntervalMs: 3_000,
+      bootTimeoutMs: 20_000,
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    try {
+      await expect.poll(async () => (await listSessions(registryEnv))[0]?.android?.emulatorPid).toBeGreaterThan(0);
+      trackPlayer(fixture.state);
+      const booting = (await listSessions(registryEnv))[0]!;
+      expect(booting.status).toBe("starting");
+      const pid = booting.android!.emulatorPid!;
+      expect(isPidAlive(pid)).toBe(true);
+      expect(booting.android!.emulatorStartTimeTicks).toBe(readProcessStartTicks(pid));
+      expect(booting.android!.serial).toBeUndefined();
+      expect(booting.meta?.[GENYMOTION_UUID_META_KEY]).toBe("u-a");
+      await destroyAndroidSession(booting.id, registryEnv, { env: fixture.env, sdk: fixture.sdk, timeoutMs: 5_000 });
+      expect(isPidAlive(pid)).toBe(false);
+      expect(fixture.calls()).toContainEqual(["admin", "stop", "Alpha"]);
+      expect(await getSession(booting.id, registryEnv)).toBeUndefined();
+    } finally {
+      controller.abort();
+      expect(await creating).toBeInstanceOf(Error);
+    }
+  }, 20_000);
+
+  it("records the Genymotion player while gmtool admin start is still running and reaps a dead creator", async () => {
+    const fixture = makeFixture(["Alpha|u-a|Off|0.0.0.0"], { FAKE_GM_START_HOLD: "1" });
+    const registryEnv: EnvLike = { ...process.env, PICKFORGE_HOME: path.join(fixture.state, "home") };
+    const projectDir = path.join(fixture.state, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const controller = new AbortController();
+    const creating = createAndroidSession({
+      projectDir,
+      registryEnv,
+      env: fixture.env,
+      sdk: fixture.sdk,
+      bootTimeoutMs: 20_000,
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    try {
+      await expect.poll(async () => (await listSessions(registryEnv))[0]?.android?.emulatorPid).toBeGreaterThan(0);
+      trackPlayer(fixture.state);
+      const booting = (await listSessions(registryEnv))[0]!;
+      const pid = booting.android!.emulatorPid!;
+      expect(booting.status).toBe("starting");
+      expect(booting.meta?.[GENYMOTION_UUID_META_KEY]).toBe("u-a");
+      expect(booting.android!.serial).toBeUndefined();
+      // Simulate the creator CLI having been killed while gmtool admin start was still running.
+      await updateSession(booting.id, { creator: { pid: 4_194_304, startTicks: 1 } }, registryEnv);
+      const reaped = await reapDeadRunningSessions(registryEnv, {
+        android: {
+          teardown: (id, finalize, options) =>
+            teardownAndroidSession(id, registryEnv, { env: fixture.env, sdk: fixture.sdk, timeoutMs: 5_000 }, finalize, options),
+        },
+      });
+      expect(reaped.map((record) => record.id)).toEqual([booting.id]);
+      expect(isPidAlive(pid)).toBe(false);
+      expect(fixture.calls()).toContainEqual(["admin", "stop", "Alpha"]);
+      expect(await getSession(booting.id, registryEnv)).toBeUndefined();
+    } finally {
+      controller.abort();
+      expect(await creating).toBeInstanceOf(Error);
+    }
+  }, 20_000);
+
+  it("ignores a pre-existing exiting player and records the newly started Genymotion player", async () => {
+    const fixture = makeFixture(["Alpha|u-prev|Off|0.0.0.0"], { FAKE_GM_START_HOLD: "1" });
+    const registryEnv: EnvLike = { ...process.env, PICKFORGE_HOME: path.join(fixture.state, "home") };
+    const projectDir = path.join(fixture.state, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    // Spawn an old player that lingers briefly while gmtool admin start launches the new one.
+    const oldPlayer = spawn(PLAYER, ["--vm-name", "u-prev"], { stdio: "ignore" });
+    startedPids.push(oldPlayer.pid!);
+    const controller = new AbortController();
+    const creating = createAndroidSession({
+      projectDir,
+      registryEnv,
+      env: fixture.env,
+      sdk: fixture.sdk,
+      bootTimeoutMs: 20_000,
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    try {
+      await expect.poll(async () => (await listSessions(registryEnv))[0]?.android?.emulatorPid).toBeGreaterThan(0);
+      trackPlayer(fixture.state);
+      const booting = (await listSessions(registryEnv))[0]!;
+      const newPid = booting.android!.emulatorPid!;
+      expect(newPid).not.toBe(oldPlayer.pid);
+      oldPlayer.kill("SIGKILL");
+      await destroyAndroidSession(booting.id, registryEnv, { env: fixture.env, sdk: fixture.sdk, timeoutMs: 5_000 });
+      expect(isPidAlive(newPid)).toBe(false);
+      expect(await getSession(booting.id, registryEnv)).toBeUndefined();
+    } finally {
+      oldPlayer.kill("SIGKILL");
+      controller.abort();
+      expect(await creating).toBeInstanceOf(Error);
+    }
+  }, 20_000);
+
+  it("keeps a no-PID starting Genymotion record when the device is On, and removes it when confirmed Off", async () => {
+    const onFixture = makeFixture(["Alpha|u-a|On|127.0.0.1:6555"]);
+    const onRegistry: EnvLike = { ...process.env, PICKFORGE_HOME: path.join(onFixture.state, "home") };
+    const onProject = path.join(onFixture.state, "project");
+    fs.mkdirSync(onProject, { recursive: true });
+    const runningRecord = await createSession(
+      {
+        type: "android",
+        projectDir: onProject,
+        android: { avdName: "Alpha" },
+        meta: { [ANDROID_BACKEND_META_KEY]: "genymotion" },
+        creator: { pid: 4_194_304, startTicks: 1 },
+      },
+      onRegistry,
+    );
+    const onReaped = await reapDeadRunningSessions(onRegistry, {
+      android: {
+        teardown: (id, finalize, options) =>
+          teardownAndroidSession(id, onRegistry, { env: onFixture.env, sdk: onFixture.sdk, timeoutMs: 2_000 }, finalize, options),
+      },
+    });
+    expect(onReaped).toEqual([]);
+    expect(onFixture.calls().filter((call) => call[1] === "stop")).toEqual([]);
+    const retained = await getSession(runningRecord.id, onRegistry);
+    expect(retained?.status).toBe("error");
+    expect(retained?.meta?.[REAPER_CLEANUP_PENDING_META_KEY]).toBe(true);
+
+    // When gmtool confirms the device is Off and no player runs, destroy/reap removes it cleanly.
+    const offFixture = makeFixture(["Alpha|u-a|Off|0.0.0.0"]);
+    const offRegistry: EnvLike = { ...process.env, PICKFORGE_HOME: path.join(offFixture.state, "home") };
+    const offProject = path.join(offFixture.state, "project");
+    fs.mkdirSync(offProject, { recursive: true });
+    const offRecord = await createSession(
+      {
+        type: "android",
+        projectDir: offProject,
+        android: { avdName: "Alpha" },
+        meta: { [ANDROID_BACKEND_META_KEY]: "genymotion" },
+        creator: { pid: 4_194_304, startTicks: 1 },
+      },
+      offRegistry,
+    );
+    await destroyAndroidSession(offRecord.id, offRegistry, { env: offFixture.env, sdk: offFixture.sdk, timeoutMs: 2_000 });
+    expect(offFixture.calls().filter((call) => call[1] === "stop")).toEqual([]);
+    expect(await getSession(offRecord.id, offRegistry)).toBeUndefined();
   });
 
   it("fails an explicit genymotion request without creating a session", async () => {

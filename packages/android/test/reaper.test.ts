@@ -28,9 +28,11 @@ import {
   destroySessionRecord,
   getSession,
   isPidAlive,
+  listSessions,
   reapDeadRunningSessions,
   sessionDataDir,
   teardownLocalSession,
+  updateSession,
   withSessionVncLock,
   type EnvLike,
 } from "@pickforge/lab-core";
@@ -149,6 +151,56 @@ describe("android reaper tracking", () => {
         await fs.promises.readFile(path.join(run.dir, "manifest.json"), "utf8"),
       ),
     ).toMatchObject({ status: "failed" });
+  }, 20_000);
+
+  it("reaps a booting android session whose creator died and stops its emulator", async () => {
+    const sdk = path.join(tmpRoot, "sdk-booting");
+    writeExecutable(
+      path.join(sdk, "emulator", "emulator"),
+      "#!/bin/sh\nPATH=/usr/bin:/bin\nexec sleep 60\n",
+    );
+    writeExecutable(
+      path.join(sdk, "platform-tools", "adb"),
+      [
+        "#!/bin/sh",
+        'case "$*" in',
+        "  *getprop*) echo 0 ;;",
+        '  *"emu kill"*) exit 0 ;;',
+        "esac",
+        "exit 0",
+      ].join("\n"),
+    );
+    const isolatedEnv: EnvLike = { ...process.env, PICKFORGE_HOME: path.join(tmpRoot, "home-dead-creator") };
+    const controller = new AbortController();
+    const creating = createAndroidSession({
+      projectDir,
+      registryEnv: isolatedEnv,
+      sdk,
+      port: basePort(),
+      env: toolEnv,
+      bootPollIntervalMs: 3_000,
+      bootTimeoutMs: 20_000,
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    try {
+      await expect.poll(async () => (await listSessions(isolatedEnv))[0]?.android?.emulatorPid).toBeGreaterThan(0);
+      const booting = (await listSessions(isolatedEnv))[0]!;
+      const pid = booting.android!.emulatorPid!;
+      // Simulate the creator CLI having been killed before boot finished.
+      await updateSession(booting.id, { creator: { pid: 4_194_304, startTicks: 1 } }, isolatedEnv);
+      const reaped = await reapDeadRunningSessions(isolatedEnv, {
+        android: {
+          teardown: (id, finalize, options) =>
+            teardownAndroidSession(id, isolatedEnv, { sdk, env: toolEnv, timeoutMs: 300 }, finalize, options),
+        },
+      });
+      expect(reaped.map((record) => record.id)).toEqual([booting.id]);
+      expect(isPidAlive(pid)).toBe(false);
+      expect(await getSession(booting.id, isolatedEnv)).toBeUndefined();
+    } finally {
+      controller.abort();
+      expect(await creating).toBeInstanceOf(Error);
+    }
   }, 20_000);
 });
 
