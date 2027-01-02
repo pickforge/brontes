@@ -567,11 +567,7 @@ fn parse_reported_version(output: &str) -> Option<&str> {
 }
 
 fn probe_installed_version(binary: &Path) -> Option<String> {
-    let output = Command::new(binary)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let output = run_version(binary).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -589,7 +585,7 @@ fn run_version(binary: &Path) -> io::Result<std::process::Output> {
             .stdin(Stdio::null())
             .output()
         {
-            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 20 => {
+            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 40 => {
                 attempt += 1;
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -626,8 +622,9 @@ fn write_executable(path: &Path, data: &[u8]) -> Result<(), UpdateError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        file.set_permissions(fs::Permissions::from_mode(0o755))?;
     }
+    drop(file);
     Ok(())
 }
 
@@ -1075,5 +1072,29 @@ mod tests {
         let fetcher = FakeFetcher { responses };
         let err = latest_release(&fetcher, UPDATE_PUBLIC_KEY).unwrap_err();
         assert!(err.to_string().contains("minisign"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn version_probes_retry_on_etxtbsy_until_writer_closes() {
+        let temp = TempDir::new().unwrap();
+        let script = temp.path().join("brontes");
+        write_executable(&script, TEST_BINARY).unwrap();
+
+        let hold_writer = |path: &Path| {
+            let writer = OpenOptions::new().write(true).open(path).unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                drop(writer);
+            })
+        };
+
+        let staged_holder = hold_writer(&script);
+        probe_staged_version(&script, "0.9.0").unwrap();
+        staged_holder.join().unwrap();
+
+        let installed_holder = hold_writer(&script);
+        assert_eq!(probe_installed_version(&script).as_deref(), Some("0.9.0"));
+        installed_holder.join().unwrap();
     }
 }
