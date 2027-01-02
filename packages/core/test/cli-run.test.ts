@@ -502,8 +502,13 @@ describe("CLI run reuse", () => {
       idleTtlMs: 60_000,
       claimPid: process.pid,
     };
+    expect(parseCliRunPointer(JSON.stringify({ ...base, targetHash: 123 }))).toBeUndefined();
+    expect(parseCliRunPointer(JSON.stringify({ ...base, createdAt: 123 }))).toBeUndefined();
     expect(parseCliRunPointer(JSON.stringify({ ...base, idleTtlMs: 0 }))).toBeUndefined();
+    expect(parseCliRunPointer(JSON.stringify({ ...base, idleTtlMs: "60000" }))).toBeUndefined();
     expect(parseCliRunPointer(JSON.stringify({ ...base, sessionId: 42 }))).toBeUndefined();
+    expect(parseCliRunPointer(JSON.stringify({ ...base, ownerProcess: null }))).toBeUndefined();
+    expect(parseCliRunPointer(JSON.stringify({ ...base, ownerProcess: { pid: 1.5, startTicks: 1, pidNamespace: "ns" } }))).toBeUndefined();
     expect(parseCliRunPointer(JSON.stringify({ ...base, ownerProcess: { pid: -1, startTicks: 1, pidNamespace: "ns" } }))).toBeUndefined();
     expect(parseCliRunPointer(JSON.stringify({ ...base, ownerProcess: { pid: 1, startTicks: 1, pidNamespace: "" } }))).toBeUndefined();
 
@@ -520,6 +525,8 @@ describe("CLI run reuse", () => {
     const nowMs = Date.parse("2027-01-02T10:00:30.000Z");
     // Dead/mismatched startTicks ownerProcess -> not alive
     expect(isCliRunPointerAlive(valid!, nowMs)).toBe(false);
+    // Valid pointer without ownerProcess -> alive within TTL
+    expect(isCliRunPointerAlive({ ...valid!, ownerProcess: undefined }, nowMs)).toBe(true);
     // Invalid lastUsedAt or future clock skew -> not alive
     expect(isCliRunPointerAlive({ ...valid!, ownerProcess: undefined, lastUsedAt: "invalid" }, nowMs)).toBe(false);
     expect(isCliRunPointerAlive({ ...valid!, ownerProcess: undefined, lastUsedAt: "2027-01-02T10:05:00.000Z" }, nowMs)).toBe(false);
@@ -578,6 +585,32 @@ describe("CLI run reuse", () => {
     const r6 = await beginCliRun(projectDir, { target, now: t0, evidence: true }, ownerEnv);
     expect(r6.reused).toBe(false);
     expect(r1.run.runId).not.toBe(r6.run.runId);
+
+    // 6. Corrupt manifest JSON behind pointer recovers cleanly
+    fs.writeFileSync(path.join(r6.run.dir, "manifest.json"), "{corrupt");
+    const r7 = await beginCliRun(projectDir, { target, now: t0, evidence: true }, ownerEnv);
+    expect(r7.reused).toBe(false);
+
+    // 7. Tampered manifest owner key or already-completed manifest rotates cleanly
+    const manifestPath = path.join(r7.run.dir, "manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, meta: { ...manifest.meta, cliOwnerKey: "other-owner" } }));
+    const r8 = await beginCliRun(projectDir, { target, now: t0, evidence: true }, ownerEnv);
+    expect(r8.reused).toBe(false);
+
+    await r8.run.finish("completed");
+    const r9 = await beginCliRun(projectDir, { target, now: t0, evidence: true }, ownerEnv);
+    expect(r9.reused).toBe(false);
+
+    // 8. Malformed claim shapes and mismatched pointer targetHash recover cleanly
+    fs.writeFileSync(ptrPath, JSON.stringify({ version: 1, claim: true, targetHash: 1, ownerKey: "y" }));
+    const r10 = await beginCliRun(projectDir, { target, now: t0, evidence: true }, ownerEnv);
+    expect(r10.reused).toBe(false);
+
+    const validPtr = JSON.parse(fs.readFileSync(ptrPath, "utf8"));
+    fs.writeFileSync(ptrPath, JSON.stringify({ ...validPtr, targetHash: "wrong-target-hash" }));
+    const r11 = await beginCliRun(projectDir, { target, now: t0, evidence: true }, ownerEnv);
+    expect(r11.reused).toBe(false);
   });
 
   it("checks active session pointers and claims conservatively", async () => {
