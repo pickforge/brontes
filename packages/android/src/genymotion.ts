@@ -66,11 +66,21 @@ export interface GenymotionStatus {
   error?: string;
 }
 
+export interface GenymotionSpawnedDevice {
+  deviceName: string;
+  pid: number;
+  startTicks?: number;
+  uuid?: string;
+  serial?: string;
+}
+
 export interface StartGenymotionOptions extends GenymotionToolOptions {
   deviceName: string;
   logPath: string;
   sdk?: string | null;
   timeoutMs?: number;
+  /** Awaited as soon as the started player is identified, including while `gmtool admin start` runs. */
+  onSpawn?: (device: GenymotionSpawnedDevice) => Promise<void>;
   /** Test seam: the /proc directory to scan for the player process. */
   procRoot?: string;
 }
@@ -352,6 +362,8 @@ function realDir(file: string): string {
 export interface GenymotionPlayerMatcher {
   gmtool?: string | null;
   env?: EnvLike;
+  /** Existing player instances (e.g. a lingering old player) to ignore. */
+  exclude?: readonly GenymotionPlayerProcess[];
 }
 
 function isPlayerProcess(exe: string | undefined, argv: readonly string[], matcher: GenymotionPlayerMatcher): boolean {
@@ -374,6 +386,39 @@ export interface GenymotionPlayerProcess {
   startTicks?: number;
 }
 
+function isExcludedPlayer(
+  candidate: GenymotionPlayerProcess,
+  exclude: readonly GenymotionPlayerProcess[] | undefined,
+): boolean {
+  return exclude !== undefined && exclude.some((entry) => isSamePlayer(candidate, entry));
+}
+
+function findGenymotionPlayers(
+  device: Pick<GenymotionDevice, "name" | "uuid">,
+  procRoot = "/proc",
+  matcher: GenymotionPlayerMatcher = {},
+): GenymotionPlayerProcess[] {
+  const keys = deviceKeys(device);
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(procRoot);
+  } catch {
+    return [];
+  }
+  const pids = entries
+    .filter((entry) => /^\d+$/.test(entry) && Number(entry) !== process.pid)
+    .sort((a, b) => Number(a) - Number(b));
+  const matches: GenymotionPlayerProcess[] = [];
+  for (const pid of pids) {
+    const argv = readCmdline(procRoot, pid);
+    if (!namesVm(argv, keys) || !isPlayerProcess(readExe(procRoot, pid), argv, matcher)) continue;
+    const startTicks = readStartTicks(procRoot, pid);
+    const candidate = startTicks === undefined ? { pid: Number(pid) } : { pid: Number(pid), startTicks };
+    if (!isExcludedPlayer(candidate, matcher.exclude)) matches.push(candidate);
+  }
+  return matches;
+}
+
 /**
  * Finds the Genymotion player process (`player --vm-name <name|uuid>`). The
  * executable must be the Genymotion player, so an unrelated process with a
@@ -385,23 +430,7 @@ export function findGenymotionPlayer(
   procRoot = "/proc",
   matcher: GenymotionPlayerMatcher = {},
 ): GenymotionPlayerProcess | undefined {
-  const keys = deviceKeys(device);
-  let entries: string[];
-  try {
-    entries = fs.readdirSync(procRoot);
-  } catch {
-    return undefined;
-  }
-  const pids = entries
-    .filter((entry) => /^\d+$/.test(entry) && Number(entry) !== process.pid)
-    .sort((a, b) => Number(a) - Number(b));
-  for (const pid of pids) {
-    const argv = readCmdline(procRoot, pid);
-    if (!namesVm(argv, keys) || !isPlayerProcess(readExe(procRoot, pid), argv, matcher)) continue;
-    const startTicks = readStartTicks(procRoot, pid);
-    return startTicks === undefined ? { pid: Number(pid) } : { pid: Number(pid), startTicks };
-  }
-  return undefined;
+  return findGenymotionPlayers(device, procRoot, matcher)[0];
 }
 
 /**
@@ -602,7 +631,7 @@ async function findStartedDevice(
 }
 
 /** Fails without side effects unless the device exists and is stopped. */
-async function assertStillStopped(gmtool: string, opts: StartGenymotionOptions): Promise<void> {
+async function assertStillStopped(gmtool: string, opts: StartGenymotionOptions): Promise<GenymotionDevice> {
   const devices = await listGenymotionDevices({ ...opts, gmtool });
   const device = devices.find((entry) => entry.name === opts.deviceName);
   if (device?.state !== "off") {
@@ -610,6 +639,7 @@ async function assertStillStopped(gmtool: string, opts: StartGenymotionOptions):
       `Genymotion device "${opts.deviceName}" is missing or no longer stopped`,
     );
   }
+  return device;
 }
 
 function throwIfCancelled(opts: StartGenymotionOptions): void {
@@ -632,17 +662,22 @@ async function issueStart(gmtool: string, opts: StartGenymotionOptions): Promise
   }
 }
 
+function isSamePlayer(a: GenymotionPlayerProcess, b: GenymotionPlayerProcess): boolean {
+  return a.pid === b.pid && a.startTicks === b.startTicks;
+}
+
 /** Stops a start this process just issued while holding the device reservation. */
 async function stopOwnedStart(
   gmtool: string,
   opts: StartGenymotionOptions,
   owned: GenymotionPartialOwnership,
+  exclude?: readonly GenymotionPlayerProcess[],
 ): Promise<boolean> {
   if (owned.pid === undefined) {
     const player = findGenymotionPlayer(
       { name: owned.deviceName, uuid: owned.uuid },
       opts.procRoot,
-      { gmtool, env: opts.env },
+      { gmtool, env: opts.env, exclude },
     );
     if (player !== undefined) {
       owned.pid = player.pid;
@@ -664,9 +699,70 @@ async function rollBack(
   opts: StartGenymotionOptions,
   owned: GenymotionPartialOwnership,
   error: unknown,
+  exclude?: readonly GenymotionPlayerProcess[],
 ): Promise<never> {
-  const stopped = await stopOwnedStart(gmtool, opts, owned).catch(() => false);
+  const stopped = await stopOwnedStart(gmtool, opts, owned, exclude).catch(() => false);
   throw new GenymotionStartError(error, stopped ? undefined : owned);
+}
+
+function spawnedDevice(owned: GenymotionPartialOwnership, pid: number, startTicks?: number): GenymotionSpawnedDevice {
+  return {
+    deviceName: owned.deviceName,
+    pid,
+    ...(startTicks === undefined ? {} : { startTicks }),
+    ...(owned.uuid === undefined ? {} : { uuid: owned.uuid }),
+  };
+}
+
+async function watchForGenymotionPlayer(
+  gmtool: string,
+  opts: StartGenymotionOptions,
+  owned: GenymotionPartialOwnership,
+  exclude: readonly GenymotionPlayerProcess[],
+  isDone: () => boolean,
+): Promise<{ notified?: GenymotionPlayerProcess; error?: unknown }> {
+  while (!isDone()) {
+    const player = findGenymotionPlayer(
+      { name: owned.deviceName, uuid: owned.uuid },
+      opts.procRoot,
+      { gmtool, env: opts.env, exclude },
+    );
+    if (player !== undefined) {
+      owned.pid = player.pid;
+      if (player.startTicks !== undefined) owned.startTicks = player.startTicks;
+      try {
+        await opts.onSpawn?.(spawnedDevice(owned, player.pid, player.startTicks));
+        return { notified: player };
+      } catch (error) {
+        return { notified: player, error };
+      }
+    }
+    await sleep(PLAYER_EXIT_POLL_MS);
+  }
+  return {};
+}
+
+async function issueStartWatchingPlayer(
+  gmtool: string,
+  opts: StartGenymotionOptions,
+  owned: GenymotionPartialOwnership,
+  exclude: readonly GenymotionPlayerProcess[],
+): Promise<GenymotionPlayerProcess | undefined> {
+  if (opts.onSpawn === undefined) {
+    await issueStart(gmtool, opts);
+    return undefined;
+  }
+  let done = false;
+  const poll = watchForGenymotionPlayer(gmtool, opts, owned, exclude, () => done);
+  let result: { notified?: GenymotionPlayerProcess; error?: unknown };
+  try {
+    await issueStart(gmtool, opts);
+  } finally {
+    done = true;
+    result = await poll;
+  }
+  if (result.error !== undefined) throw result.error;
+  return result.notified;
 }
 
 /**
@@ -683,20 +779,33 @@ export async function startGenymotionDevice(
   assertGenymotionDeviceName(opts.deviceName);
   const gmtool = requireGmtool(opts);
   throwIfCancelled(opts);
-  await assertStillStopped(gmtool, opts);
+  const initial = await assertStillStopped(gmtool, opts);
   throwIfCancelled(opts);
-  const owned: GenymotionPartialOwnership = { deviceName: opts.deviceName };
+  const owned: GenymotionPartialOwnership = {
+    deviceName: opts.deviceName,
+    ...(initial.uuid === undefined ? {} : { uuid: initial.uuid }),
+  };
+  const previousPlayers = findGenymotionPlayers(
+    { name: opts.deviceName, uuid: initial.uuid },
+    opts.procRoot,
+    { gmtool, env: opts.env },
+  );
   let device: GenymotionDevice;
+  let notified: GenymotionPlayerProcess | undefined;
   try {
-    await issueStart(gmtool, opts);
+    notified = await issueStartWatchingPlayer(gmtool, opts, owned, previousPlayers);
     device = await findStartedDevice(gmtool, opts);
   } catch (error) {
-    return rollBack(gmtool, opts, owned, error);
+    return rollBack(gmtool, opts, owned, error, previousPlayers);
   }
   owned.serial = device.serial;
   if (device.uuid !== undefined) owned.uuid = device.uuid;
   try {
-    const player = findGenymotionPlayer(device, opts.procRoot, { gmtool, env: opts.env });
+    const player = findGenymotionPlayer(device, opts.procRoot, {
+      gmtool,
+      env: opts.env,
+      exclude: previousPlayers,
+    });
     if (player === undefined) {
       throw new GenymotionError(
         `Could not find the Genymotion player process for "${opts.deviceName}"`,
@@ -704,10 +813,14 @@ export async function startGenymotionDevice(
     }
     owned.pid = player.pid;
     if (player.startTicks !== undefined) owned.startTicks = player.startTicks;
+    const handle: GenymotionHandle = { ...owned, serial: device.serial as string, pid: player.pid };
+    if (notified === undefined || !isSamePlayer(notified, player)) {
+      await opts.onSpawn?.(handle);
+    }
     await connectAdb(device.serial as string, opts);
-    return { ...owned, serial: device.serial as string, pid: player.pid };
+    return handle;
   } catch (error) {
-    return rollBack(gmtool, opts, owned, error);
+    return rollBack(gmtool, opts, owned, error, previousPlayers);
   }
 }
 
@@ -745,19 +858,34 @@ async function requestStop(opts: StopGenymotionOptions): Promise<boolean> {
   return result?.ok === true;
 }
 
+async function isConfirmedStoppedWithoutPid(opts: StopGenymotionOptions): Promise<boolean> {
+  if (opts.deviceName === undefined) return false;
+  const gmtool = opts.gmtool ?? resolveGmtool(opts.env ?? process.env);
+  if (gmtool === null) return false;
+  const devices = await listGenymotionDevices({ ...opts, gmtool }).catch(() => null);
+  const device = devices?.find((entry) => entry.name === opts.deviceName);
+  if (device?.state !== "off") return false;
+  const player = findGenymotionPlayer(
+    { name: opts.deviceName, uuid: opts.uuid ?? device.uuid },
+    opts.procRoot,
+    { gmtool, env: opts.env },
+  );
+  return player === undefined;
+}
+
 /**
  * Stops a Genymotion device with `gmtool admin stop`, then waits for the
  * player to exit and signals it if it does not. Returns whether cleanup is
  * complete. Requires a recorded `pid` to prove start-instance ownership:
  * without a `pid`, refuses destructive stop/disconnect by name and returns
- * `false` so callers retain the pending cleanup record. When a recorded player
- * is already dead or replaced by a different instance, nothing is stopped or
- * disconnected and the result is `true`.
+ * `true` only when `gmtool` confirms the device is off with no player running.
+ * When a recorded player is already dead or replaced by a different instance,
+ * nothing is stopped or disconnected and the result is `true`.
  */
 export async function stopGenymotionDevice(opts: StopGenymotionOptions): Promise<boolean> {
   const timeoutMs = opts.timeoutMs ?? GMTOOL_STOP_TIMEOUT_MS;
   if (opts.pid === undefined) {
-    return false;
+    return isConfirmedStoppedWithoutPid(opts);
   }
   if (opts.deviceName === undefined) return !isPidAlive(opts.pid);
   const owner = {

@@ -5,7 +5,6 @@ import {
   retainSessionLogs,
   getSession,
   identityIsAlive,
-  isPidAlive,
   reapDeadRunningSessions,
   REAPER_CLEANUP_PENDING_META_KEY,
   sessionDataDir,
@@ -48,6 +47,7 @@ import {
   startGenymotionDevice,
   stopGenymotionDevice,
   type GenymotionPartialOwnership,
+  type StartGenymotionOptions,
 } from "./genymotion.js";
 
 /** Session record `meta` key that keeps the last emulator start diagnostics. */
@@ -140,6 +140,19 @@ interface LeftoverDevice {
   uuid?: string;
 }
 
+function leftoverGenymotion(owned: GenymotionPartialOwnership): LeftoverDevice {
+  return {
+    gone: false,
+    info: {
+      avdName: owned.deviceName,
+      ...(owned.serial === undefined ? {} : { serial: owned.serial, consolePort: adbPortOf(owned.serial) }),
+      ...(owned.pid === undefined ? {} : { emulatorPid: owned.pid }),
+      ...(owned.startTicks === undefined ? {} : { emulatorStartTimeTicks: owned.startTicks }),
+    },
+    ...(owned.uuid === undefined ? {} : { uuid: owned.uuid }),
+  };
+}
+
 async function leftoverDevice(
   avdName: string,
   started: StartedDevice | undefined,
@@ -159,24 +172,14 @@ async function leftoverDevice(
       ...(started.uuid === undefined ? {} : { uuid: started.uuid }),
     };
   }
+  // The Genymotion start already tried its rollback; keep what it still owns.
+  const owned = error instanceof GenymotionStartError ? error.ownership : undefined;
+  if (owned !== undefined) return leftoverGenymotion(owned);
   if (spawned?.emulatorPid !== undefined) {
     // The emulator start already tried to stop it.
     return { gone: !identityIsAlive(spawned.emulatorPid, spawned.emulatorStartTimeTicks), info: spawned };
   }
-  // The Genymotion start already tried its rollback; keep what it still owns.
-  const owned: GenymotionPartialOwnership | undefined =
-    error instanceof GenymotionStartError ? error.ownership : undefined;
-  if (owned === undefined) return { gone: true };
-  return {
-    gone: false,
-    info: {
-      avdName: owned.deviceName,
-      ...(owned.serial === undefined ? {} : { serial: owned.serial, consolePort: adbPortOf(owned.serial) }),
-      ...(owned.pid === undefined ? {} : { emulatorPid: owned.pid }),
-      ...(owned.startTicks === undefined ? {} : { emulatorStartTimeTicks: owned.startTicks }),
-    },
-    ...(owned.uuid === undefined ? {} : { uuid: owned.uuid }),
-  };
+  return { gone: true };
 }
 
 async function recordStartFailure(
@@ -261,6 +264,7 @@ async function startGenymotionBackend(
   gmtool: string,
   logDir: string,
   opts: CreateAndroidSessionOptions,
+  onSpawn: StartGenymotionOptions["onSpawn"],
 ): Promise<StartedDevice> {
   const logPath = path.join(logDir, "genymotion.log");
   opts.onProgress?.(`starting Genymotion device "${deviceName}"`);
@@ -271,6 +275,7 @@ async function startGenymotionBackend(
     sdk: opts.sdk,
     env: opts.env,
     timeoutMs: opts.bootTimeoutMs,
+    onSpawn,
     signal: opts.signal,
   });
   return {
@@ -412,7 +417,30 @@ async function createWithBackend(
   let spawned: AndroidSessionInfo | undefined;
   try {
     if (choice.backend === "genymotion") {
-      started = await startGenymotionBackend(choice.deviceName, choice.gmtool, logDir, opts);
+      // Recorded before connecting adb and waiting for boot, so destroy and
+      // dead-creator cleanup can stop a Genymotion device whose create was killed.
+      // The serial waits for the boot: commands accept any session that has one.
+      started = await startGenymotionBackend(
+        choice.deviceName,
+        choice.gmtool,
+        logDir,
+        opts,
+        async ({ pid, startTicks, uuid, serial }) => {
+          spawned = {
+            avdName,
+            emulatorPid: pid,
+            ...(startTicks === undefined ? {} : { emulatorStartTimeTicks: startTicks }),
+            ...(serial === undefined ? {} : { consolePort: adbPortOf(serial) }),
+          };
+          const current = await getSession(record.id, registryEnv);
+          if (current === undefined) throw new Error(`Session not found: ${record.id}`);
+          const meta =
+            uuid === undefined
+              ? {}
+              : { meta: { ...current.meta, [GENYMOTION_UUID_META_KEY]: uuid } };
+          await updateSession(record.id, { android: spawned, ...meta }, registryEnv);
+        },
+      );
       await waitForGenymotionBoot(started, opts);
     } else {
       // Recorded before the boot wait, so destroy can stop the emulator of a killed create.
@@ -498,11 +526,12 @@ function stopRecordedDevice(
 function hasRecordedDevice(record: SessionRecord): boolean {
   const android = record.android;
   if (android?.emulatorPid !== undefined || android?.serial !== undefined) return true;
-  // A Genymotion start whose rollback failed may know only the device name.
+  // A Genymotion start that failed rollback or was killed before recording a PID
+  // may still have a player running; refuse silent cleanup without a PID.
   return (
     androidSessionBackend(record) === "genymotion" &&
-    record.status === "error" &&
-    record.meta?.[REAPER_CLEANUP_PENDING_META_KEY] === true
+    (record.status === "starting" ||
+      (record.status === "error" && record.meta?.[REAPER_CLEANUP_PENDING_META_KEY] === true))
   );
 }
 
@@ -856,7 +885,8 @@ export async function getAndroidSessionStatus(
   }
   const android = record.android;
   const emulatorAlive =
-    android?.emulatorPid !== undefined && isPidAlive(android.emulatorPid);
+    android?.emulatorPid !== undefined &&
+    identityIsAlive(android.emulatorPid, android.emulatorStartTimeTicks);
 
   let deviceState: string | null = null;
   if (android?.serial !== undefined) {

@@ -1058,8 +1058,40 @@ it("preserves late startup ownership across closure and stops its real Xvfb", as
 it("keeps a completed rollback's error record for inspection", async () => {
   const record = await createSession({ type: "desktop", projectDir: "/proj", status: "starting" }, env);
   const failed = await updateSession(record.id, { status: "error", meta: { startFailure: "x11vnc missing" } }, env);
+  expect(failed.creator).toBeUndefined();
   // Rollback closed input and finished cleanup, so no retry flag remains.
   fs.writeFileSync(path.join(path.dirname(sessionDataDir(record.id, env)), sessionInputClosedName(record.id)), "");
   expect(await reapDeadRunningSessions(env)).toEqual([]);
   expect(await getSession(record.id, env)).toEqual(failed);
+});
+
+it("reaps a starting session whose creator died or had its pid reused, but keeps a live creator", async () => {
+  const self = readProcessIdentity(process.pid);
+  if (self === undefined) throw new Error("self identity missing");
+
+  const live = await createSession({ type: "android", projectDir: "/proj" }, env);
+  const dead = await createSession(
+    { type: "android", projectDir: "/proj", creator: { pid: 4_194_304, startTicks: 1 } },
+    env,
+  );
+  const deadDesktop = await createSession(
+    {
+      type: "desktop",
+      projectDir: "/proj",
+      desktop: { display: ":91", xvfbPid: 4_194_305 },
+      creator: { pid: 4_194_304, startTicks: 1 },
+    },
+    env,
+  );
+  const reused = await createSession(
+    { type: "android", projectDir: "/proj", creator: { pid: self.pid, startTicks: self.startTicks + 1 } },
+    env,
+  );
+
+  const reaped = await reapDeadRunningSessions(env, () => true);
+  expect(reaped.map((record) => record.id).sort()).toEqual([dead.id, deadDesktop.id, reused.id].sort());
+  expect(await getSession(live.id, env)).toBeDefined();
+  expect(await getSession(dead.id, env)).toBeUndefined();
+  expect(await getSession(deadDesktop.id, env)).toBeUndefined();
+  expect(await getSession(reused.id, env)).toBeUndefined();
 });

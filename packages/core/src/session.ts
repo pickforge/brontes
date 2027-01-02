@@ -11,7 +11,13 @@ import {
   writeFileAtomic,
   type EnvLike,
 } from "./paths.js";
-import { identityIsAlive, isPidAlive, processIdentityMatches } from "./proc.js";
+import {
+  identityIsAlive,
+  isPidAlive,
+  processIdentityMatches,
+  readProcessIdentity,
+  type ProcessIdentity,
+} from "./proc.js";
 import { awaitAutoCloseWatcherExit } from "./session-auto-close.js";
 import type { ContainmentScope } from "./containment.js";
 
@@ -107,6 +113,8 @@ export interface SessionRecord {
   projectDir: string;
   /** What the session is doing, for the person watching. The id stays the agent's tag. */
   title?: string;
+  /** Process creating the session while `status === "starting"`; lets the reaper clean up a killed create. */
+  creator?: ProcessIdentity;
   desktop?: DesktopSessionInfo;
   android?: AndroidSessionInfo;
   browser?: BrowserSessionInfo;
@@ -119,6 +127,7 @@ export interface CreateSessionInput {
   projectDir: string;
   title?: string;
   status?: SessionStatus;
+  creator?: ProcessIdentity;
   desktop?: DesktopSessionInfo;
   android?: AndroidSessionInfo;
   browser?: BrowserSessionInfo;
@@ -208,25 +217,38 @@ function isSessionIdReserved(id: string, env: EnvLike): boolean {
     .some((name) => fs.existsSync(path.join(root, name)));
 }
 
+function buildSessionRecord(
+  input: CreateSessionInput,
+  status: SessionStatus,
+  creator: ProcessIdentity | undefined,
+): SessionRecord {
+  const record: SessionRecord = {
+    id: newSessionId(input.type),
+    type: input.type,
+    createdAt: new Date().toISOString(),
+    status,
+    projectDir: input.projectDir,
+    ...titleField(input.title),
+    ...(creator === undefined ? {} : { creator }),
+  };
+  for (const key of ["desktop", "android", "browser", "phone", "meta"] as const) {
+    if (input[key] !== undefined) Object.assign(record, { [key]: input[key] });
+  }
+  return record;
+}
+
 export async function createSession(
   input: CreateSessionInput,
   env: EnvLike = process.env,
 ): Promise<SessionRecord> {
   await ensureDir(sessionsDir(env));
+  const status = input.status ?? "starting";
+  const creator =
+    input.creator ?? (status === "starting" ? readProcessIdentity(process.pid) : undefined);
   for (let attempt = 0; attempt < MAX_ID_ATTEMPTS; attempt += 1) {
-    const record: SessionRecord = {
-      id: newSessionId(input.type),
-      type: input.type,
-      createdAt: new Date().toISOString(),
-      status: input.status ?? "starting",
-      projectDir: input.projectDir,
-      ...titleField(input.title),
-    };
+    const record = buildSessionRecord(input, status, creator);
     // Retained directories and markers inside their horizon reserve IDs.
     if (isSessionIdReserved(record.id, env)) continue;
-    for (const key of ["desktop", "android", "browser", "phone", "meta"] as const) {
-      if (input[key] !== undefined) Object.assign(record, { [key]: input[key] });
-    }
     try {
       await fs.promises.writeFile(sessionPath(record.id, env), serialize(record), {
         encoding: "utf8",
@@ -397,6 +419,9 @@ export async function updateSession(
     type: existing.type,
     createdAt: existing.createdAt,
   };
+  if (patch.status !== undefined && patch.status !== "starting" && patch.creator === undefined) {
+    delete updated.creator;
+  }
   await writeFileAtomic(sessionPathForRead(id, env), serialize(updated));
   return updated;
 }
