@@ -170,6 +170,9 @@ function shareScreenshotPathReason(relative: string): string | undefined {
   const unsafe = "Unsafe or unsupported screenshot path; only screenshots/*.png are included";
   if (path.isAbsolute(relative) || relative.includes("\\") || relative.includes("\0")) return unsafe;
   if (relative.split("/").some((part) => part === "" || part === "." || part === "..")) return unsafe;
+  if (/^videos\/[A-Za-z0-9._-]+\.mp4$/.test(relative)) {
+    return "Video attachment not embedded in standalone share report";
+  }
   if (!relative.startsWith("screenshots/")) return "Not a screenshot; only screenshots/*.png are embedded";
   return safeScreenshotPath(relative) ? undefined : unsafe;
 }

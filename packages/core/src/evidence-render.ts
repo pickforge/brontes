@@ -1066,6 +1066,7 @@ function renderStep(
   step: number,
   captures: readonly Capture[],
   fallback: Lens,
+  share = false,
 ): string {
   if (isTruncationRecord(record)) {
     return `<article class="step status-truncated" data-search="${searchAttribute([`step ${step}`, "evidence truncated"])}">
@@ -1104,7 +1105,12 @@ function renderStep(
     mine.length === 0
       ? ""
       : `<p class="shots">${mine.map((capture) => `<a href="#${capture.id}">${escapeHtml(capture.path)}</a>`).join("")}</p>`;
-  const videoLink = video === undefined ? "" : `<p class="shots"><a href="${escapeHtml(video.path)}">${escapeHtml(video.path)}</a></p>`;
+  const videoLink =
+    video === undefined
+      ? ""
+      : share
+        ? `<p class="shots"><span>${escapeHtml(video.path)} (not included in standalone share report)</span></p>`
+        : `<p class="shots"><a href="${escapeHtml(video.path)}">${escapeHtml(video.path)}</a></p>`;
   const scenarios = [...new Set(mine.flatMap((capture) => capture.scenarios))].sort(
     (left, right) => left - right,
   );
@@ -1237,7 +1243,7 @@ export function renderEvidenceHtml(
   if (share !== undefined) appendShareCaptures(captures, share, outcomes, fallback);
   const script = share === undefined ? REPORT_SCRIPT : SHARE_REPORT_SCRIPT;
   const steps = ordered
-    .map((record, index) => renderStep(record, index + 1, captures, fallback))
+    .map((record, index) => renderStep(record, index + 1, captures, fallback, share !== undefined))
     .join("\n");
   const gallery =
     captures.length === 0

@@ -410,6 +410,16 @@ export async function destroySessionRecord(
     throw invalidSessionIdError(id);
   }
   const record = await getSession(id, env);
+  // Remove BOTH the new-home and legacy copies before finalizing evidence so a
+  // concurrent writer cannot see a running session after the active pointer is
+  // cleared. This also cleans up duplicate records left by older releases.
+  const legacyPaths = legacySessionsDirs(env).map((dir) =>
+    path.join(dir, `${id}.json`),
+  );
+  await fs.promises.rm(sessionPath(id, env), { force: true });
+  for (const legacyPath of legacyPaths) {
+    await fs.promises.rm(legacyPath, { force: true });
+  }
   if (record !== undefined) {
     const finalized = await finalizeActiveEvidenceRunHandle(
       record.projectDir,
@@ -420,16 +430,6 @@ export async function destroySessionRecord(
     if (finalized !== undefined) {
       await writeEvidenceReport(finalized).catch(() => {});
     }
-  }
-  // Remove BOTH the new-home and legacy copies unconditionally. This also
-  // cleans up duplicate records left by older releases that wrote updates to
-  // the new home after reading a session from a legacy home.
-  const legacyPaths = legacySessionsDirs(env).map((dir) =>
-    path.join(dir, `${id}.json`),
-  );
-  await fs.promises.rm(sessionPath(id, env), { force: true });
-  for (const legacyPath of legacyPaths) {
-    await fs.promises.rm(legacyPath, { force: true });
   }
   await awaitAutoCloseWatcherExit(id, env).catch(() => {});
 }
