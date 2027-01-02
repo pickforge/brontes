@@ -412,26 +412,34 @@ export function isCliRunPointerAlive(
   return true;
 }
 
+type RunStateResult =
+  | { kind: "ok"; manifest: RunManifest; truncated: boolean }
+  | { kind: "missing" }
+  | { kind: "transient-error" };
+
 async function readRunStateIn(
   root: DirHandle,
   runId: string,
-): Promise<{ manifest: RunManifest; truncated: boolean } | undefined> {
+): Promise<RunStateResult> {
   let runDir: DirHandle;
   try {
     runDir = await openRunDirIn(root, runId);
   } catch (error) {
-    if (error instanceof RunStorageAccessError) return undefined;
-    throw error;
+    if (error instanceof RunStorageAccessError) return { kind: "missing" };
+    return { kind: "transient-error" };
   }
   try {
     const raw = await readRegularFileIn(runDir, "manifest.json");
-    if (raw === undefined) return undefined;
+    if (raw === undefined) return { kind: "missing" };
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return undefined;
+    if (typeof parsed !== "object" || parsed === null) return { kind: "missing" };
     const truncated = (await runDir.lstatChild(TRUNCATION_SENTINEL)) !== undefined;
-    return { manifest: parsed as RunManifest, truncated };
-  } catch {
-    return undefined;
+    return { kind: "ok", manifest: parsed as RunManifest, truncated };
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof RunStorageAccessError) {
+      return { kind: "missing" };
+    }
+    return { kind: "transient-error" };
   } finally {
     await runDir.close();
   }
@@ -685,7 +693,8 @@ async function stepPublishedCliPointer(
   | { kind: "wait" }
 > {
   const state = await readRunStateIn(ctx.root, pointer.runId);
-  if (state !== undefined && pointerMatchesRequest(pointer, state.manifest, state.truncated, ctx)) {
+  if (state.kind === "transient-error") return { kind: "wait" };
+  if (state.kind === "ok" && pointerMatchesRequest(pointer, state.manifest, state.truncated, ctx)) {
     const run = await adoptRunIn(ctx.root, pointer.runId, state.manifest);
     const refreshed = await refreshPointerLastUsed(ctx, run, pointer, raw);
     if (!refreshed) return { kind: "retry" };
@@ -700,7 +709,7 @@ async function stepPublishedCliPointer(
     };
   }
   if (
-    state !== undefined &&
+    state.kind === "ok" &&
     pointer.targetHash === ctx.targetHash &&
     pointer.ownerKey === ctx.owner.key
   ) {
@@ -806,8 +815,9 @@ async function reapOneCliPointerIn(
   const pointer = parseCliRunPointer(raw);
   if (pointer === undefined || isCliRunPointerAlive(pointer, nowMs)) return undefined;
   const state = await readRunStateIn(root, pointer.runId);
+  if (state.kind === "transient-error") return undefined;
   let finalized: RunHandle | undefined;
-  if (state !== undefined) {
+  if (state.kind === "ok") {
     const outcome = await finalizeRunIn(root, name, raw, pointer, state.manifest, "completed");
     if (outcome.kind === "keep-pointer") return undefined;
     if (outcome.kind === "finalized") finalized = outcome.run;
@@ -938,6 +948,28 @@ export async function hasActiveCliRunForSessionIn(
   return false;
 }
 
+async function finalizeOneSessionCliPointerIn(
+  root: DirHandle,
+  name: string,
+  sessionId: string,
+  status: RunStatus,
+): Promise<RunHandle | undefined> {
+  const raw = await readRegularFileIn(root, name).catch(() => undefined);
+  if (raw === undefined) return undefined;
+  const pointer = parseCliRunPointer(raw);
+  if (pointer === undefined || pointer.sessionId !== sessionId) return undefined;
+  const state = await readRunStateIn(root, pointer.runId);
+  if (state.kind === "transient-error") return undefined;
+  let finalized: RunHandle | undefined;
+  if (state.kind === "ok") {
+    const outcome = await finalizeRunIn(root, name, raw, pointer, state.manifest, status);
+    if (outcome.kind === "keep-pointer") return undefined;
+    if (outcome.kind === "finalized") finalized = outcome.run;
+  }
+  await unlinkIfMatchesIn(root, name, raw).catch(() => {});
+  return finalized;
+}
+
 /**
  * Finalize all open CLI runs associated with `sessionId` and clear their
  * pointers. Returns the finalized `RunHandle`s so callers can render reports.
@@ -956,17 +988,8 @@ export async function finalizeCliRunsForSession(
     const names = await listCliPointerNames(root);
     const finalized: RunHandle[] = [];
     for (const name of names) {
-      const raw = await readRegularFileIn(root, name).catch(() => undefined);
-      if (raw === undefined) continue;
-      const pointer = parseCliRunPointer(raw);
-      if (pointer === undefined || pointer.sessionId !== sessionId) continue;
-      const state = await readRunStateIn(root, pointer.runId);
-      if (state !== undefined) {
-        const outcome = await finalizeRunIn(root, name, raw, pointer, state.manifest, status);
-        if (outcome.kind === "keep-pointer") continue;
-        if (outcome.kind === "finalized") finalized.push(outcome.run);
-      }
-      await unlinkIfMatchesIn(root, name, raw).catch(() => {});
+      const run = await finalizeOneSessionCliPointerIn(root, name, sessionId, status);
+      if (run !== undefined) finalized.push(run);
     }
     return finalized;
   });
