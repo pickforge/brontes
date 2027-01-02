@@ -42,7 +42,7 @@ const TRUNCATION_SENTINEL = ".evidence-truncated";
 const MAX_FUTURE_CLOCK_SKEW_MS = 60_000;
 const MAX_ANCESTORS = 64;
 const SAFE_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
-const SAFE_SERIAL_PATTERN = /^[A-Za-z0-9._:@-]{1,128}$/;
+const SAFE_SERIAL_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const SAFE_DISPLAY_PATTERN = /^:[0-9]+(?:\.[0-9]+)?$/;
 const T3_THREAD_ID = /^[A-Za-z0-9][\w:.%-]{0,511}$/;
 const T3_PROCESS = /^t3(?:$|[ -]?code)/i;
@@ -213,6 +213,29 @@ function canonicalTargetHash(target: CliRunTarget): string {
   return sha256Prefix(`desktop:${target.display}`);
 }
 
+function resolveT3CliOwner(
+  threadId: string,
+  env: EnvLike,
+  chain: Ancestor[] | undefined,
+  namespace: string | undefined,
+  proc: CliRunProcessOwner | undefined,
+): CliRunOwner | undefined {
+  if (!T3_THREAD_ID.test(threadId)) return undefined;
+  const home = env.T3CODE_HOME ? path.resolve(env.T3CODE_HOME) : "";
+  const underT3 = chain?.some((info) => T3_PROCESS.test(info.name)) === true;
+  const nearestAgent = chain?.find((info) => AGENTS.has(info.name));
+  if (underT3 && nearestAgent === undefined) {
+    return { key: sha256Prefix(`t3:${threadId}:${home}`) };
+  }
+  const agentProc: CliRunProcessOwner | undefined =
+    nearestAgent !== undefined && namespace !== undefined
+      ? { pid: nearestAgent.pid, startTicks: nearestAgent.startTicks, pidNamespace: namespace }
+      : proc;
+  if (agentProc === undefined) return undefined;
+  const combined = `t3:${threadId}:${home}|proc:${agentProc.pidNamespace}:${agentProc.pid}:${agentProc.startTicks}`;
+  return { key: sha256Prefix(combined), process: agentProc };
+}
+
 /**
  * Derive a stable owner identity for the current CLI invocation. Returns
  * `undefined` when ownership cannot be proven so callers fail closed and never
@@ -235,15 +258,7 @@ export function resolveCliRunOwner(
 
   const threadId = env.T3CODE_THREAD_ID;
   if (threadId !== undefined && threadId !== "") {
-    if (!T3_THREAD_ID.test(threadId)) return undefined;
-    const home = env.T3CODE_HOME ? path.resolve(env.T3CODE_HOME) : "";
-    const underT3 = chain?.some((info) => T3_PROCESS.test(info.name)) === true;
-    if (underT3) {
-      return { key: sha256Prefix(`t3:${threadId}:${home}`) };
-    }
-    if (proc === undefined) return undefined;
-    const combined = `t3:${threadId}:${home}|proc:${proc.pidNamespace}:${proc.pid}:${proc.startTicks}`;
-    return { key: sha256Prefix(combined), process: proc };
+    return resolveT3CliOwner(threadId, env, chain, namespace, proc);
   }
   if (proc === undefined) return undefined;
   return {
@@ -261,25 +276,31 @@ async function readRegularFileIn(
   dir: DirHandle,
   name: string,
 ): Promise<string | undefined> {
-  let handle: fs.promises.FileHandle;
-  try {
-    handle = await dir.openFile(
-      name,
-      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
-    );
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.nlink !== 1) {
-      throw new RunStorageAccessError(`Unsafe file in ${dir.dir}: ${name}`);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let handle: fs.promises.FileHandle;
+    try {
+      handle = await dir.openFile(
+        name,
+        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
     }
-    return await handle.readFile("utf8");
-  } finally {
-    await handle.close();
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.nlink > 1) {
+        throw new RunStorageAccessError(`Unsafe file in ${dir.dir}: ${name}`);
+      }
+      // Atomic rename can leave an opened descriptor briefly unlinked (nlink === 0);
+      // re-open to read the freshly published replacement instead of misclassifying.
+      if (stat.nlink === 0 && attempt < 2) continue;
+      return await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
   }
+  return undefined;
 }
 
 function parseProcessOwner(value: unknown): CliRunProcessOwner | undefined {
@@ -428,6 +449,8 @@ function manifestMatchesCliPointer(
 
 async function finalizeRunIn(
   root: DirHandle,
+  pointerName: string,
+  expectedRaw: string,
   pointer: CliRunPointer,
   manifest: RunManifest,
   status: RunStatus,
@@ -440,12 +463,18 @@ async function finalizeRunIn(
       run.binding,
       async (runDir) => (await runDir.lstatChild(TRUNCATION_SENTINEL)) !== undefined,
     );
-    await run.updateManifest((latest) => {
+    let finalized = false;
+    await run.updateManifest(async (latest) => {
       if (latest.status !== "running") return;
+      // Re-verify the pointer under the run's journal lock so we never finalize
+      // a run whose pointer was concurrently refreshed by another CLI action.
+      const current = await readRegularFileIn(root, pointerName).catch(() => undefined);
+      if (current !== expectedRaw) return;
       if (truncated) latest.evidenceTruncated = true;
       latest.status = status;
+      finalized = true;
     });
-    return run;
+    return finalized ? run : undefined;
   } catch {
     return undefined;
   }
@@ -668,6 +697,8 @@ async function stepPublishedCliPointer(
   ) {
     const finalized = await finalizeRunIn(
       ctx.root,
+      ctx.pointerName,
+      raw,
       pointer,
       state.manifest,
       "completed",
@@ -749,7 +780,6 @@ async function listCliPointerNames(root: DirHandle): Promise<string[]> {
   return entries
     .filter(
       (entry) =>
-        entry.isFile() &&
         entry.name.startsWith(CLI_RUN_POINTER_PREFIX) &&
         entry.name.endsWith(".json"),
     )
@@ -775,7 +805,7 @@ async function reapExpiredCliRunsIn(
     if (pointer === undefined || isCliRunPointerAlive(pointer, nowMs)) continue;
     const state = await readRunStateIn(root, pointer.runId);
     if (state !== undefined) {
-      const run = await finalizeRunIn(root, pointer, state.manifest, "completed");
+      const run = await finalizeRunIn(root, name, raw, pointer, state.manifest, "completed");
       if (run !== undefined) finalized.push(run);
     }
     await unlinkIfMatchesIn(root, name, raw).catch(() => {});
@@ -910,7 +940,7 @@ export async function finalizeCliRunsForSession(
       if (pointer === undefined || pointer.sessionId !== sessionId) continue;
       const state = await readRunStateIn(root, pointer.runId);
       if (state !== undefined) {
-        const run = await finalizeRunIn(root, pointer, state.manifest, status);
+        const run = await finalizeRunIn(root, name, raw, pointer, state.manifest, status);
         if (run !== undefined) finalized.push(run);
       }
       await unlinkIfMatchesIn(root, name, raw).catch(() => {});

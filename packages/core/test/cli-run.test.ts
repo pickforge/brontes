@@ -319,6 +319,27 @@ describe("CLI run reuse", () => {
     expect(codex).toBeDefined();
     expect(claude).toBeDefined();
     expect(codex!.key).not.toBe(claude!.key);
+
+    // Also distinguish two agents inheriting the same T3CODE_THREAD_ID under a T3 ancestor
+    const t3Env: EnvLike = { ...env, T3CODE_THREAD_ID: "thr-shared" };
+    const t3Tree = (agentName: string, agentPid: number): ReadProcess => (pid: number) => {
+      if (pid === 9000) return { name: "sh", args: ["sh", "-c", "brontes"], ppid: agentPid, startTicks: 500 };
+      if (pid === agentPid) return { name: agentName, args: [agentName], ppid: 700, startTicks: 400 };
+      if (pid === 700) return { name: "t3-code", args: ["t3-code"], ppid: 100, startTicks: 300 };
+      if (pid === 100) return { name: "kitty", args: ["kitty"], ppid: 1, startTicks: 1 };
+      return undefined;
+    };
+    const t3Codex = resolveCliRunOwner(t3Env, { parentPid: 9000, readProcess: t3Tree("codex", 2001) });
+    const t3Claude = resolveCliRunOwner(t3Env, { parentPid: 9000, readProcess: t3Tree("claude", 2002) });
+    expect(t3Codex!.key).not.toBe(t3Claude!.key);
+  });
+
+  it("rejects invalid Android serial characters before creating a run", async () => {
+    const ownerEnv: EnvLike = { ...env, T3CODE_THREAD_ID: "thr-serial-check" };
+    await expect(
+      beginCliRun(projectDir, { target: { kind: "android", serial: "user@secret" } }, ownerEnv),
+    ).rejects.toThrow(/Invalid Android target serial/);
+    expect(await listRuns(projectDir, ownerEnv)).toHaveLength(0);
   });
 
   it("refuses a tampered pointer to another run and rotates truncated or opportunistically expired runs", async () => {

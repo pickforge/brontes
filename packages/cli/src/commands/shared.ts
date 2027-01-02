@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import type { PhoneError } from "@pickforge/lab-android";
 import {
@@ -147,19 +148,6 @@ export interface CliRunScreenshotOptions {
   captureLink?: (relativePath: string) => EvidenceCaptureLink | undefined;
 }
 
-async function recordScreenshotAction(
-  run: RunHandle,
-  tool: string,
-  action: EvidenceAction,
-): Promise<boolean> {
-  const appended = await appendAction(run, action);
-  if (appended.outcome !== "capped") return false;
-  process.stderr.write(
-    `[pickforge-lab evidence] ${tool}: run ${run.runId} reached the evidence cap; next action will start a fresh run\n`,
-  );
-  return true;
-}
-
 async function recordScreenshotFailure(
   cliRun: { run: RunHandle; ephemeral: boolean },
   evidenceEnabled: boolean,
@@ -176,6 +164,30 @@ async function recordScreenshotFailure(
     }).catch(() => {});
   }
   if (cliRun.ephemeral) await cliRun.run.finish("failed").catch(() => {});
+}
+
+async function rotateCappedScreenshot(
+  opts: CliRunScreenshotOptions,
+  fileName: string,
+  prevRun: RunHandle,
+  prevPath: string,
+  action: EvidenceAction,
+): Promise<{ run: RunHandle; outPath: string; truncated: boolean }> {
+  const bytes = await fs.promises.readFile(prevPath);
+  await prevRun.removeArtifact("screenshots", fileName).catch(() => {});
+  const next = await beginCliEvidenceRun(opts.projectDir, {
+    target: opts.target,
+    slug: opts.slug,
+    evidence: true,
+    ...(opts.device === undefined ? {} : { device: opts.device }),
+  });
+  const outPath = await captureRunArtifact(next.run, "screenshots", fileName, async (dest) => {
+    await fs.promises.writeFile(dest, bytes);
+  });
+  await next.run.addArtifact("screenshot", fileName, outPath);
+  const appended = await appendAction(next.run, action);
+  if (next.ephemeral) await next.run.finish("completed");
+  return { run: next.run, outPath, truncated: appended.outcome === "capped" };
 }
 
 export async function captureCliRunScreenshot(
@@ -201,28 +213,41 @@ export async function captureCliRunScreenshot(
     startedAt: startedAt.toISOString(),
   };
   try {
-    const outPath = await captureRunArtifact(cliRun.run, "screenshots", fileName, opts.capture);
-    await cliRun.run.addArtifact("screenshot", fileName, outPath);
+    let run = cliRun.run;
+    let outPath = await captureRunArtifact(run, "screenshots", fileName, opts.capture);
     const link = opts.captureLink?.(relative);
-    const truncated = evidenceEnabled
-      ? await recordScreenshotAction(cliRun.run, opts.tool, {
-          ...baseAction,
-          durationMs: Date.now() - startedAt.getTime(),
-          status: "ok",
-          artifacts: [relative],
-          ...(link === undefined ? {} : { captures: [link] }),
-        })
-      : false;
-    if (cliRun.ephemeral) await cliRun.run.finish("completed");
+    const action: EvidenceAction = {
+      ...baseAction,
+      durationMs: Date.now() - startedAt.getTime(),
+      status: "ok",
+      artifacts: [relative],
+      ...(link === undefined ? {} : { captures: [link] }),
+    };
+    let truncated = false;
+    if (evidenceEnabled) {
+      const appended = await appendAction(run, action);
+      if (appended.outcome === "capped" && cliRun.reused) {
+        const rotated = await rotateCappedScreenshot(opts, fileName, run, outPath, action);
+        run = rotated.run;
+        outPath = rotated.outPath;
+        truncated = rotated.truncated;
+      } else {
+        await run.addArtifact("screenshot", fileName, outPath);
+        truncated = appended.outcome === "capped";
+      }
+    } else {
+      await run.addArtifact("screenshot", fileName, outPath);
+    }
+    if (cliRun.ephemeral) await run.finish("completed");
     return {
       data: {
         path: outPath,
-        runId: cliRun.run.runId,
-        runDir: cliRun.run.dir,
+        runId: run.runId,
+        runDir: run.dir,
         ...(truncated ? { evidenceTruncated: true } : {}),
       },
       outPath,
-      run: cliRun.run,
+      run,
     };
   } catch (error) {
     await recordScreenshotFailure(cliRun, evidenceEnabled, baseAction, startedAt, error);
